@@ -15,6 +15,7 @@ const STYLE_ID = "imberio-notif-bell-css";
 
 const STORAGE_FEED = "imberio_notif_feed_v1";
 const STORAGE_KNOWN_PLUGINS = "imberio_notif_known_plugins_v1";
+const STORAGE_DISMISSED = "imberio_notif_dismissed_v1";
 const POLL_INTERVAL_MS = 60_000;
 const MAX_FEED_ITEMS = 30;
 
@@ -62,6 +63,7 @@ let initialized = false;
 let popoverOpen = false;
 let activeTab: NotifTab = "plugins";
 let feed: NotifItem[] = [];
+let dismissedIds: Set<string> = new Set();
 let pollInFlight = false;
 let lastPollAt = 0;
 
@@ -159,8 +161,28 @@ function getInstalledPluginsMap(): Map<string, { name: string; version: string }
     return map;
 }
 
+function loadDismissed(): Set<string> {
+    try {
+        const raw = localStorage.getItem(STORAGE_DISMISSED);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+    } catch {
+        return new Set();
+    }
+}
+
+function saveDismissed(): void {
+    try {
+        const arr = Array.from(dismissedIds).slice(-200);
+        dismissedIds = new Set(arr);
+        localStorage.setItem(STORAGE_DISMISSED, JSON.stringify(arr));
+    } catch {
+        // ignore
+    }
+}
+
 function upsertNotif(item: NotifItem): boolean {
-    if (feed.some((x) => x.id === item.id)) return false;
+    if (dismissedIds.has(item.id) || feed.some((x) => x.id === item.id)) return false;
     feed.unshift(item);
     return true;
 }
@@ -314,24 +336,22 @@ function togglePopover(): void {
 }
 
 function markAllRead(): void {
-    let changed = false;
+    if (!feed.length) return;
     for (const item of feed) {
-        if (item.unread) {
-            item.unread = false;
-            changed = true;
-        }
+        dismissedIds.add(item.id);
     }
-    if (changed) saveFeed();
+    feed = [];
+    saveDismissed();
+    saveFeed();
     syncBellBadge();
     if (popoverOpen) renderPopover();
 }
 
 function openPluginFromNotif(itemId: string): void {
-    const item = feed.find((x) => x.id === itemId);
-    if (item && item.unread) {
-        item.unread = false;
-        saveFeed();
-    }
+    dismissedIds.add(itemId);
+    feed = feed.filter((x) => x.id !== itemId);
+    saveDismissed();
+    saveFeed();
     closePopover();
     location.hash = "#/settings/enhanced/plugins";
 }
@@ -822,6 +842,24 @@ async function pollRealtimeNotifications(respectThrottle: boolean): Promise<void
             if (currentFileNames.length) {
                 saveKnownPlugins(known ? [...known, ...currentFileNames] : currentFileNames);
             }
+
+            // Auto-prune deleted Hub plugins or already-installed plugins/updates from feed
+            const currentSet = new Set(currentFileNames);
+            const beforeLen = feed.length;
+            feed = feed.filter((item) => {
+                if (item.tab === "plugins") {
+                    return currentSet.has(item.fileName) && !installed.has(item.fileName);
+                }
+                if (item.tab === "updates" && item.kind === "plugin") {
+                    const m = item.id.match(/^plugin-upd:(.+):([^:]+)$/);
+                    if (m) {
+                        const inst = installed.get(m[1]);
+                        if (inst && compareSemver(inst.version, m[2]) >= 0) return false;
+                    }
+                }
+                return true;
+            });
+            if (feed.length !== beforeLen) changed = true;
         }
     } catch (err) {
         logger.warn(`Registry poll skipped: ${(err as Error).message}`);
@@ -851,6 +889,14 @@ async function pollRealtimeNotifications(respectThrottle: boolean): Promise<void
                     changed = true;
                 }
             }
+            const beforeAppLen = feed.length;
+            feed = feed.filter((item) => {
+                if (item.tab === "updates" && item.kind === "app") {
+                    return compareSemver(item.toVersion, currentVer) > 0;
+                }
+                return true;
+            });
+            if (feed.length !== beforeAppLen) changed = true;
         }
     } catch (err) {
         logger.warn(`App version poll skipped: ${(err as Error).message}`);
@@ -870,6 +916,7 @@ export function setupNotificationsBell(): void {
     initialized = true;
 
     feed = loadFeed();
+    dismissedIds = loadDismissed();
 
     onNavbarChange(() => {
         mountBellButton();
