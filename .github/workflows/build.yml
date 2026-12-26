@@ -87,27 +87,20 @@ jobs:
       - name: Generate release notes
         shell: pwsh
         run: |
-          $prevTag = (git tag -l "v*" --sort=-creatordate | Where-Object { $_ -notmatch '-beta' -and $_ -ne 'beta-latest' } | Select-Object -First 1)
-          if ($prevTag) {
-            $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" --no-merges -n 25
+          if ((Test-Path "RELEASE_NOTES.md") -and ((Get-Content "RELEASE_NOTES.md" -Raw).Trim().Length -gt 0)) {
+            Copy-Item -Path "RELEASE_NOTES.md" -Destination "release-notes.md" -Force
           } else {
-            $commits = git log -n 15 --pretty=format:"- %s (%h)" --no-merges
+            $prevTag = (git tag -l "v*" --sort=-creatordate | Where-Object { $_ -notmatch '-beta' -and $_ -ne 'beta-latest' -and $_ -ne "v${{ steps.tag.outputs.version }}" } | Select-Object -First 1)
+            if ($prevTag) {
+              $commits = git log "$prevTag..HEAD" --pretty=format:"- %s" --no-merges -n 15
+            } else {
+              $commits = git log -n 10 --pretty=format:"- %s" --no-merges
+            }
+            if (-not $commits) {
+              $commits = "- General improvements and bug fixes."
+            }
+            Set-Content -Path release-notes.md -Value ($commits -join "`n") -Encoding utf8
           }
-          if (-not $commits) {
-            $commits = "- Automated release build ($($env:GITHUB_SHA.Substring(0, 7)))"
-          }
-          $notesBody = @(
-            "## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr & iMAboud)"
-            ""
-            '### Highlights'
-            '- **Cleaner Settings & Account Pages**: Moved `Content` into the collapsible **iMBerio** menu, embedded **Manage profiles** (expanded) directly below email/Log out in **Account**, and placed **Help and about** (collapsed by default) below Account deletion.'
-            '- **Collapsible `iMBerio` Settings Menu**: All iMBerio settings sections live inside a clean collapsible **iMBerio** menu that always starts collapsed on relaunch.'
-            '- **Fast Atomic Updates**: App updates hot-swap a ~660 KB `app.asar.gz` in under a second (`485ms` verified) and update installed plugins together.'
-            ""
-            '### Recent Changes'
-            $commits
-          ) -join "`n"
-          Set-Content -Path release-notes.md -Value $notesBody -Encoding utf8
 
       - name: Typecheck, bundle & copy assets
         run: npm run dist

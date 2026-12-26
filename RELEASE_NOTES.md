@@ -1,0 +1,3 @@
+- [new] Clean, minimal update summaries with color-coded dots so you can see what changed in 2 seconds.
+- [fixed] Clicking Read all in Notifications now clears all items from the list immediately.
+- [fixed] Deleted plugins and already-installed updates now clear automatically from Notifications.

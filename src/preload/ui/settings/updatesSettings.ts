@@ -82,9 +82,48 @@ const patchNotesMarked = new Marked({
     },
 });
 
+function classifyMinimalBullet(rawLine: string): { dotColor: string; text: string } {
+    let text = rawLine.replace(/^\s*[-*•]\s+/, "").trim();
+    let dotColor = "#7b5bf5"; // purple = new/default
+
+    const tagMatch = text.match(/^\[(new|added|improved|updated|fixed|fix|removed)\]\s*/i);
+    if (tagMatch) {
+        const tag = tagMatch[1].toLowerCase();
+        text = text.slice(tagMatch[0].length).trim();
+        if (tag === "fixed" || tag === "fix" || tag === "removed") dotColor = "#34d399";
+        else if (tag === "improved" || tag === "updated") dotColor = "#38bdf8";
+        else dotColor = "#7b5bf5";
+        return { dotColor, text };
+    }
+
+    if (/^(fixed|fix|removed|resolved)\b/i.test(text)) {
+        dotColor = "#34d399";
+    } else if (/^(improved|redesigned|unified|updated|cleaner|faster)\b/i.test(text)) {
+        dotColor = "#38bdf8";
+    }
+    return { dotColor, text };
+}
+
 export function renderPatchNotesMarkdown(markdown?: string): string {
     if (!markdown || !markdown.trim()) {
         return `<div style="color:rgba(255,255,255,0.55);font-style:italic;">No release notes provided for this release.</div>`;
+    }
+
+    const lines = markdown
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+    // Option 3: Ultra-Compact Minimal — when all non-empty lines are clean bullets
+    if (lines.length > 0 && lines.every((l) => /^[-*•]\s+/.test(l))) {
+        const rows = lines
+            .map((line) => {
+                const { dotColor, text } = classifyMinimalBullet(line);
+                const inlineHtml = escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+                return `<div class="min-note-row"><span class="min-note-dot" style="background:${dotColor};box-shadow:0 0 8px ${dotColor}55;"></span><span class="min-note-txt">${inlineHtml}</span></div>`;
+            })
+            .join("");
+        return `<div class="enhanced-markdown min-notes-list">${rows}</div>`;
     }
 
     const rendered = patchNotesMarked.parse(markdown) as string;
@@ -628,6 +667,35 @@ function getUpdateDrawerShadowStyles(): string {
             text-decoration: none;
         }
         .notes a:hover { text-decoration: underline; }
+        .min-notes-list {
+            display: flex;
+            flex-direction: column;
+            gap: 11px;
+            padding: 2px 0;
+        }
+        .min-note-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            font-size: 13px;
+            line-height: 1.5;
+            color: rgba(255, 255, 255, 0.86);
+        }
+        .min-note-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-top: 6px;
+            flex: 0 0 auto;
+        }
+        .min-note-txt {
+            flex: 1;
+            min-width: 0;
+        }
+        .min-note-txt strong {
+            color: #ffffff;
+            font-weight: 700;
+        }
         .foot {
             flex: 0 0 auto;
             display: flex;
