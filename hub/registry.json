@@ -4,7 +4,7 @@
       "name": "Addon Toggle",
       "author": "iiMBdr",
       "description": "Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/AddonToggle.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js",
       "default": true

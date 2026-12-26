@@ -1,10 +1,10 @@
 /**
  * @name Addon Toggle
  * @description Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.
- * @version 1.0.0
+ * @version 1.0.1
  * @author iiMBdr
  * @default true
- * @changelog Initial release (Option 1 — Inline Native Toggle): disable any installed addon without deleting its config, dims disabled addons cleanly in-place with a Disabled badge, and re-enables with 1 click.
+ * @changelog Fixed disabled addon cards shrinking (now matches exact native Stremio card dimensions) and fixed active addon toggle switches visually showing OFF when React reuses DOM rows.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js
  */
 
@@ -118,11 +118,11 @@
                 transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
             }
             .imberio-at-sw.on {
-                background: var(--accent-color, #7b5bf5);
-                border-color: rgba(167, 139, 250, 0.55);
+                background: #7b5bf5 !important;
+                border-color: rgba(167, 139, 250, 0.55) !important;
             }
             .imberio-at-sw.on::after {
-                transform: translateX(18px);
+                transform: translateX(18px) !important;
             }
             .imberio-at-sw:hover:not(:disabled) {
                 filter: brightness(1.1);
@@ -132,18 +132,19 @@
                 cursor: wait;
             }
 
-            /* Disabled addon card matching Stremio's native installed addon card */
+            /* Disabled addon card matching Stremio's EXACT native installed addon card dimensions */
             .imberio-at-disabled-card {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 20px;
+                gap: 24px;
                 width: 100%;
-                padding: 18px 22px;
-                margin-bottom: 12px;
+                min-height: 146px;
+                padding: 24px 28px;
+                margin-bottom: 14px;
                 border-radius: 14px;
-                background: rgba(255, 255, 255, 0.025);
-                border: 1px solid rgba(255, 255, 255, 0.07);
+                background: rgba(255, 255, 255, 0.028);
+                border: 1px solid rgba(255, 255, 255, 0.075);
                 opacity: 0.58;
                 box-sizing: border-box;
                 transition: opacity 180ms ease, border-color 180ms ease, background-color 180ms ease;
@@ -151,19 +152,19 @@
             .imberio-at-disabled-card:hover {
                 opacity: 0.88;
                 border-color: rgba(167, 139, 250, 0.28);
-                background: rgba(255, 255, 255, 0.04);
+                background: rgba(255, 255, 255, 0.045);
             }
             .imberio-at-left {
                 display: flex;
                 align-items: center;
-                gap: 18px;
+                gap: 24px;
                 min-width: 0;
                 flex: 1;
             }
             .imberio-at-ico {
-                width: 56px;
-                height: 56px;
-                border-radius: 12px;
+                width: 78px;
+                height: 78px;
+                border-radius: 14px;
                 background: rgba(255, 255, 255, 0.07);
                 display: flex;
                 align-items: center;
@@ -172,7 +173,7 @@
                 flex: 0 0 auto;
                 filter: grayscale(1);
                 color: rgba(255, 255, 255, 0.72);
-                font-size: 20px;
+                font-size: 24px;
                 font-weight: 800;
             }
             .imberio-at-ico img {
@@ -184,64 +185,62 @@
             .imberio-at-info {
                 display: flex;
                 flex-direction: column;
-                gap: 4px;
+                gap: 6px;
                 min-width: 0;
                 flex: 1;
             }
             .imberio-at-title-row {
                 display: flex;
                 align-items: center;
-                gap: 8px;
+                gap: 10px;
                 flex-wrap: wrap;
             }
             .imberio-at-name {
-                font-size: 16px;
+                font-size: 20px;
                 font-weight: 700;
                 color: rgba(255, 255, 255, 0.92);
                 line-height: 1.25;
             }
             .imberio-at-ver {
-                font-size: 12.5px;
+                font-size: 13.5px;
                 color: rgba(255, 255, 255, 0.45);
             }
             .imberio-at-badge {
-                padding: 2px 8px;
+                padding: 2px 9px;
                 border-radius: 999px;
                 background: rgba(245, 158, 11, 0.15);
                 border: 1px solid rgba(251, 191, 36, 0.34);
                 color: #fcd34d;
-                font-size: 10.5px;
+                font-size: 11px;
                 font-weight: 700;
                 letter-spacing: 0.02em;
             }
             .imberio-at-types {
-                font-size: 12.5px;
+                font-size: 13.5px;
                 color: rgba(255, 255, 255, 0.48);
                 line-height: 1.3;
             }
             .imberio-at-desc {
-                font-size: 13px;
-                color: rgba(255, 255, 255, 0.62);
-                line-height: 1.35;
-                display: -webkit-box;
-                -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical;
-                overflow: hidden;
+                font-size: 14px;
+                color: rgba(255, 255, 255, 0.65);
+                line-height: 1.45;
+                overflow-wrap: anywhere;
             }
             .imberio-at-right {
                 display: flex;
                 align-items: center;
-                gap: 12px;
+                gap: 14px;
                 flex: 0 0 auto;
             }
             .imberio-at-del {
-                height: 38px;
-                padding: 0 22px;
+                height: 44px;
+                min-width: 132px;
+                padding: 0 26px;
                 border-radius: 999px;
                 border: 1px solid rgba(255, 255, 255, 0.22);
                 background: transparent;
-                color: rgba(255, 255, 255, 0.78);
-                font-size: 13px;
+                color: rgba(255, 255, 255, 0.82);
+                font-size: 14px;
                 font-weight: 600;
                 font-family: inherit;
                 cursor: pointer;
@@ -505,8 +504,12 @@
                 });
                 actionRow.insertBefore(sw, actionRow.firstChild);
             } else {
+                const isBusy = busyUrls.has(addon.transportUrl);
                 sw.setAttribute(SW_ATTR, addon.transportUrl);
-                sw.disabled = busyUrls.has(addon.transportUrl);
+                sw.disabled = isBusy;
+                if (!isBusy) {
+                    sw.classList.add("on");
+                }
             }
         }
 
