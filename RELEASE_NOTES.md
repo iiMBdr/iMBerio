@@ -1,3 +1,2 @@
-- [new] Pre-installed default Stremio addons (Torrentio, TorrentsDB, opensubtitles PRO, Streaming Catalogs & Anime Kitsu) for fresh installs and guest accounts without duplicating existing setups.
-- [fixed] Relaunch crash caused by integer streamingServerWarningDismissed timestamp in Stremio profile (now writes RFC 3339 date string and auto-repairs).
-- [new] Portable isolated data directory mode via imberio-portable-data.flag or IMBERIO_DATA_DIR.
+- [improved] Removed the header divider line in the update popup for a cleaner look.
+- [new] Hovering over any colored update dot now smoothly morphs it into a New, Improved, or Fixed pill.

@@ -82,26 +82,38 @@ const patchNotesMarked = new Marked({
     },
 });
 
-function classifyMinimalBullet(rawLine: string): { dotColor: string; text: string } {
+function classifyMinimalBullet(rawLine: string): { dotColor: string; textColor: string; label: string; text: string } {
     let text = rawLine.replace(/^\s*[-*•]\s+/, "").trim();
-    let dotColor = "#7b5bf5"; // purple = new/default
+    let dotColor = "#7b5bf5";
+    let textColor = "#d8ccff";
+    let label = "New";
 
     const tagMatch = text.match(/^\[(new|added|improved|updated|fixed|fix|removed)\]\s*/i);
     if (tagMatch) {
         const tag = tagMatch[1].toLowerCase();
         text = text.slice(tagMatch[0].length).trim();
-        if (tag === "fixed" || tag === "fix" || tag === "removed") dotColor = "#34d399";
-        else if (tag === "improved" || tag === "updated") dotColor = "#38bdf8";
-        else dotColor = "#7b5bf5";
-        return { dotColor, text };
+        if (tag === "fixed" || tag === "fix" || tag === "removed") {
+            dotColor = "#34d399";
+            textColor = "#6ee7b7";
+            label = "Fixed";
+        } else if (tag === "improved" || tag === "updated") {
+            dotColor = "#38bdf8";
+            textColor = "#7dd3fc";
+            label = "Improved";
+        }
+        return { dotColor, textColor, label, text };
     }
 
     if (/^(fixed|fix|removed|resolved)\b/i.test(text)) {
         dotColor = "#34d399";
+        textColor = "#6ee7b7";
+        label = "Fixed";
     } else if (/^(improved|redesigned|unified|updated|cleaner|faster)\b/i.test(text)) {
         dotColor = "#38bdf8";
+        textColor = "#7dd3fc";
+        label = "Improved";
     }
-    return { dotColor, text };
+    return { dotColor, textColor, label, text };
 }
 
 export function renderPatchNotesMarkdown(markdown?: string): string {
@@ -114,13 +126,13 @@ export function renderPatchNotesMarkdown(markdown?: string): string {
         .map((l) => l.trim())
         .filter(Boolean);
 
-    // Option 3: Ultra-Compact Minimal — when all non-empty lines are clean bullets
+    // Option 3: Ultra-Compact Minimal + Soft Glass Capsule dot-to-text morph on hover
     if (lines.length > 0 && lines.every((l) => /^[-*•]\s+/.test(l))) {
         const rows = lines
             .map((line) => {
-                const { dotColor, text } = classifyMinimalBullet(line);
+                const { dotColor, textColor, label, text } = classifyMinimalBullet(line);
                 const inlineHtml = escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-                return `<div class="min-note-row"><span class="min-note-dot" style="background:${dotColor};box-shadow:0 0 8px ${dotColor}55;"></span><span class="min-note-txt">${inlineHtml}</span></div>`;
+                return `<div class="min-note-row"><span class="min-note-dot" style="--mc:${dotColor};--mct:${textColor};"><span>${label}</span></span><span class="min-note-txt">${inlineHtml}</span></div>`;
             })
             .join("");
         return `<div class="enhanced-markdown min-notes-list">${rows}</div>`;
@@ -450,8 +462,7 @@ function getUpdateDrawerShadowStyles(): string {
             align-items: center;
             justify-content: space-between;
             gap: 14px;
-            padding: 18px 22px 16px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 18px 22px 10px;
         }
         .hd-left {
             display: flex;
@@ -670,23 +681,72 @@ function getUpdateDrawerShadowStyles(): string {
         .min-notes-list {
             display: flex;
             flex-direction: column;
-            gap: 11px;
+            gap: 4px;
             padding: 2px 0;
         }
         .min-note-row {
             display: flex;
             align-items: flex-start;
             gap: 10px;
+            padding: 6px 8px;
+            margin: 0 -8px;
+            border-radius: 10px;
+            background: transparent;
             font-size: 13px;
             line-height: 1.5;
             color: rgba(255, 255, 255, 0.86);
+            cursor: default;
+            transition: background-color 180ms ease;
+        }
+        .min-note-row:hover {
+            background: rgba(255, 255, 255, 0.045);
         }
         .min-note-dot {
-            width: 8px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             height: 8px;
-            border-radius: 50%;
+            min-width: 8px;
+            max-width: 8px;
             margin-top: 6px;
+            padding: 0;
+            border-radius: 999px;
+            background: var(--mc, #7b5bf5);
+            border: 1px solid transparent;
+            box-shadow: 0 0 8px color-mix(in srgb, var(--mc, #7b5bf5) 55%, transparent);
+            overflow: hidden;
             flex: 0 0 auto;
+            transition:
+                max-width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+                height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+                margin-top 240ms cubic-bezier(0.22, 1, 0.36, 1),
+                padding 260ms cubic-bezier(0.22, 1, 0.36, 1),
+                background-color 220ms ease,
+                border-color 220ms ease;
+        }
+        .min-note-dot span {
+            font-size: 9.5px;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: var(--mct, #d8ccff);
+            white-space: nowrap;
+            opacity: 0;
+            transform: translateX(-4px);
+            transition: opacity 170ms ease 55ms, transform 220ms cubic-bezier(0.22, 1, 0.36, 1) 45ms;
+        }
+        .min-note-row:hover .min-note-dot {
+            max-width: 84px;
+            height: 19px;
+            margin-top: 0;
+            padding: 0 8px;
+            background: color-mix(in srgb, var(--mc, #7b5bf5) 20%, transparent);
+            border-color: color-mix(in srgb, var(--mc, #7b5bf5) 48%, transparent);
+            box-shadow: none;
+        }
+        .min-note-row:hover .min-note-dot span {
+            opacity: 1;
+            transform: translateX(0);
         }
         .min-note-txt {
             flex: 1;
