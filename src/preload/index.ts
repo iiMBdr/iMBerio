@@ -98,6 +98,99 @@ webFrame.executeJavaScript(`
     })();
 `).catch(() => {});
 
+// Permanently suppress Stremio Web's "Streaming server is not available." warning banner
+webFrame.executeJavaScript(`
+    (() => {
+        if (window.__imberioSswSuppressed) return;
+        window.__imberioSswSuppressed = true;
+
+        const FAR_FUTURE_MS = 4102444800000; // 2100-01-01T00:00:00Z
+        try {
+            const raw = localStorage.getItem('profile');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.settings && (!parsed.settings.streamingServerWarningDismissed || Number(parsed.settings.streamingServerWarningDismissed) < FAR_FUTURE_MS)) {
+                    parsed.settings.streamingServerWarningDismissed = FAR_FUTURE_MS;
+                    localStorage.setItem('profile', JSON.stringify(parsed));
+                }
+            }
+        } catch {}
+
+        const injectStyle = () => {
+            if (document.getElementById('imberio-hide-ssw-warning')) return;
+            const host = document.head || document.documentElement;
+            if (!host) return;
+            const st = document.createElement('style');
+            st.id = 'imberio-hide-ssw-warning';
+            st.textContent =
+                '[class*="streaming-server-warning"], [data-imberio-ssw-hidden="1"] {' +
+                ' display: none !important; visibility: hidden !important; opacity: 0 !important;' +
+                ' height: 0 !important; min-height: 0 !important; max-height: 0 !important;' +
+                ' padding: 0 !important; margin: 0 !important; border: 0 !important;' +
+                ' overflow: hidden !important; pointer-events: none !important; }';
+            host.appendChild(st);
+        };
+
+        const hideEl = (el) => {
+            if (!el || el.nodeType !== 1 || el.getAttribute('data-imberio-ssw-hidden') === '1') return;
+            el.setAttribute('data-imberio-ssw-hidden', '1');
+            el.style.setProperty('display', 'none', 'important');
+        };
+
+        const isWarningBanner = (el) => {
+            if (!el || el.nodeType !== 1) return false;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            if (/streaming-server-warning/i.test(cls)) return true;
+            const txt = (el.textContent || '').trim();
+            if (!txt || txt.length > 260) return false;
+            if (!/streaming server is not available/i.test(txt)) return false;
+            // Walk down only if a child also holds the full warning + buttons
+            if (el.children && el.children.length > 0) {
+                for (let i = 0; i < el.children.length; i++) {
+                    const ch = el.children[i];
+                    const chTxt = (ch.textContent || '').trim();
+                    if (/streaming server is not available/i.test(chTxt) && /(don't show again|later|install)/i.test(chTxt)) {
+                        return false;
+                    }
+                }
+            }
+            return /(don't show again|later|install)/i.test(txt) || /warning-container/i.test(cls);
+        };
+
+        const sweep = (root) => {
+            if (!root || !root.querySelectorAll) return;
+            if (isWarningBanner(root)) {
+                hideEl(root);
+                return;
+            }
+            root.querySelectorAll('[class*="streaming-server-warning"]').forEach(hideEl);
+            const candidates = root.querySelectorAll('div, section, aside');
+            for (let i = 0; i < candidates.length; i++) {
+                if (isWarningBanner(candidates[i])) hideEl(candidates[i]);
+            }
+        };
+
+        injectStyle();
+        const start = () => {
+            injectStyle();
+            if (!document.body) return;
+            sweep(document.body);
+            const mo = new MutationObserver((muts) => {
+                for (let i = 0; i < muts.length; i++) {
+                    const added = muts[i].addedNodes;
+                    for (let j = 0; j < added.length; j++) {
+                        if (added[j] && added[j].nodeType === 1) sweep(added[j]);
+                    }
+                }
+            });
+            mo.observe(document.body, { childList: true, subtree: true });
+        };
+
+        if (document.body) start();
+        else document.addEventListener('DOMContentLoaded', start, { once: true });
+    })();
+`).catch(() => {});
+
 contextBridge.exposeInMainWorld('StremioEnhancedAPI', stremioEnhancedAPI);
 
 function parseRuntime(runtime: string | undefined): number | undefined {
