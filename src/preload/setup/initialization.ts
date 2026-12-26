@@ -10,6 +10,7 @@ import { modController } from "../ui/mod/modController";
 import { setupRouteModals } from "../ui/mod/routeModal";
 import { setupPluginUpdateBadge } from "../ui/mod/pluginUpdateBadge";
 import { setupNotificationsBell } from "../ui/updates/notificationsBell";
+import { setupProfilesEditButton } from "../ui/profilesEditButton";
 import { setupDefaultStremioAddons } from "./defaultAddons";
 import { getPluginIcon } from "../../utils/icons";
 
@@ -90,6 +91,7 @@ export function loadEnabledPlugins(): void {
     setupRouteModals();
     setupPluginUpdateBadge();
     setupNotificationsBell();
+    setupProfilesEditButton();
 }
 
 let accountMenuObserverStarted = false;

@@ -1,2 +1,1 @@
-- [improved] Removed the header divider line in the update popup for a cleaner look.
-- [new] Hovering over any colored update dot now smoothly morphs it into a New, Improved, or Fixed pill.
+- [new] Added an Edit profiles button next to Log out on the Switch Profile screen matching native Stremio styling.
