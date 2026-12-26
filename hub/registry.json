@@ -7,7 +7,8 @@
       "version": "1.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/AddonToggle.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/AddonToggle.plugin.js",
-      "default": true
+      "default": true,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/addon-toggle.png"
     },
     {
       "name": "Board Catalog Switcher",
@@ -16,7 +17,8 @@
       "version": "1.1.4",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
-      "default": false
+      "default": false,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/board-catalog-switcher.png"
     },
     {
       "name": "Continue Watching Spotlight",
@@ -25,7 +27,8 @@
       "version": "1.1.6",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js",
-      "default": false
+      "default": false,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/continue-watching-spotlight.png"
     },
     {
       "name": "Discover Series New",
@@ -34,7 +37,8 @@
       "version": "1.0.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/DiscoverSeriesNew.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/DiscoverSeriesNew.plugin.js",
-      "default": true
+      "default": true,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/discover-series-new.png"
     },
     {
       "name": "Popup Panels",
@@ -43,7 +47,8 @@
       "version": "2.3.2",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/PopupPanels.plugin.js",
-      "default": false
+      "default": false,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/popup-panels.png"
     },
     {
       "name": "StremioSync",
@@ -52,7 +57,8 @@
       "version": "2.0.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/StremioSync.plugin.js",
-      "default": true
+      "default": true,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/stremio-sync.png"
     },
     {
       "name": "TVTime Calendar",
@@ -61,7 +67,8 @@
       "version": "3.1.5",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/TVTimeCalendar.plugin.js",
-      "default": true
+      "default": true,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/tvtime-calendar.png"
     },
     {
       "name": "Windows Native Title Bar",
@@ -70,7 +77,8 @@
       "version": "1.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/WindowsTitleBar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/WindowsTitleBar.plugin.js",
-      "default": false
+      "default": false,
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/windows-title-bar.png"
     }
   ],
   "themes": [
