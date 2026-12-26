@@ -1,3 +1,3 @@
-- [new] Clean, minimal update summaries with color-coded dots so you can see what changed in 2 seconds.
-- [fixed] Clicking Read all in Notifications now clears all items from the list immediately.
-- [fixed] Deleted plugins and already-installed updates now clear automatically from Notifications.
+- [new] Pre-installed default Stremio addons (Torrentio, TorrentsDB, opensubtitles PRO, Streaming Catalogs & Anime Kitsu) for fresh installs and guest accounts without duplicating existing setups.
+- [fixed] Relaunch crash caused by integer streamingServerWarningDismissed timestamp in Stremio profile (now writes RFC 3339 date string and auto-repairs).
+- [new] Portable isolated data directory mode via imberio-portable-data.flag or IMBERIO_DATA_DIR.

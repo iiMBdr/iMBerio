@@ -10,6 +10,7 @@ import { modController } from "../ui/mod/modController";
 import { setupRouteModals } from "../ui/mod/routeModal";
 import { setupPluginUpdateBadge } from "../ui/mod/pluginUpdateBadge";
 import { setupNotificationsBell } from "../ui/updates/notificationsBell";
+import { setupDefaultStremioAddons } from "./defaultAddons";
 import { getPluginIcon } from "../../utils/icons";
 
 export function initializeUserSettings(): void {
@@ -84,6 +85,7 @@ export function loadEnabledPlugins(): void {
 
     // Install missing @default true plugins on first launch (never silently auto-update installed plugins)
     void syncMissingDefaultHubPlugins(true);
+    setupDefaultStremioAddons();
     setupAccountMenuPluginsShortcut();
     setupRouteModals();
     setupPluginUpdateBadge();

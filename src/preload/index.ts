@@ -104,14 +104,19 @@ webFrame.executeJavaScript(`
         if (window.__imberioSswSuppressed) return;
         window.__imberioSswSuppressed = true;
 
-        const FAR_FUTURE_MS = 4102444800000; // 2100-01-01T00:00:00Z
+        const FAR_FUTURE_ISO = '2100-01-01T00:00:00.000Z';
+        const FAR_FUTURE_MS = 4102444800000;
         try {
             const raw = localStorage.getItem('profile');
             if (raw) {
                 const parsed = JSON.parse(raw);
-                if (parsed && parsed.settings && (!parsed.settings.streamingServerWarningDismissed || Number(parsed.settings.streamingServerWarningDismissed) < FAR_FUTURE_MS)) {
-                    parsed.settings.streamingServerWarningDismissed = FAR_FUTURE_MS;
-                    localStorage.setItem('profile', JSON.stringify(parsed));
+                if (parsed && parsed.settings) {
+                    const cur = parsed.settings.streamingServerWarningDismissed;
+                    const curMs = typeof cur === 'string' ? Date.parse(cur) : NaN;
+                    if (typeof cur !== 'string' || Number.isNaN(curMs) || curMs < FAR_FUTURE_MS) {
+                        parsed.settings.streamingServerWarningDismissed = FAR_FUTURE_ISO;
+                        localStorage.setItem('profile', JSON.stringify(parsed));
+                    }
                 }
             }
         } catch {}

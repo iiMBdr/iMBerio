@@ -41,6 +41,12 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 app.setName(CHANNEL.userDataName);
+if (Properties.isolatedDataPath) {
+    mkdirSync(Properties.isolatedDataPath, { recursive: true });
+    process.env.IMBERIO_DATA_DIR = Properties.isolatedDataPath;
+    app.setPath("userData", Properties.isolatedDataPath);
+    app.setPath("sessionData", Properties.isolatedDataPath);
+}
 const userDataPath = app.getPath('userData');
 
 export let mainWindow: BrowserWindow | null;
@@ -452,7 +458,7 @@ app.on("ready", async () => {
         handleStremioURL(url);
     });
 
-    if (!process.env.FLATPAK_ID && !app.isDefaultProtocolClient('stremio')) {
+    if (!Properties.isolatedDataPath && !process.env.FLATPAK_ID && !app.isDefaultProtocolClient('stremio')) {
         app.setAsDefaultProtocolClient('stremio');
     }
 
