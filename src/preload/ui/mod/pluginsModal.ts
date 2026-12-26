@@ -21,6 +21,7 @@ interface InstalledPluginEntry {
     version: string;
     description: string;
     author: string;
+    icon?: string;
     enabled: boolean;
     update?: {
         newVersion: string;
@@ -547,10 +548,36 @@ function getShadowStyles(): string {
             justify-content: space-between;
             gap: 12px;
         }
+        .card-head {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+            flex: 1;
+        }
+        .plugin-icon {
+            width: 44px;
+            height: 44px;
+            border-radius: 11px;
+            object-fit: cover;
+            display: block;
+            flex: 0 0 auto;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.1);
+            transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .card:hover .plugin-icon {
+            transform: scale(1.05);
+        }
+        .card-meta-row {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            flex-wrap: wrap;
+        }
         .name-col {
             display: flex;
             flex-direction: column;
-            gap: 6px;
+            gap: 5px;
             min-width: 0;
             flex: 1;
         }
@@ -695,9 +722,18 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
             ModManager.checkAllInstalledPluginUpdates(checkUpdates).catch(() => []),
         ]);
 
+        const iconByFile = new Map<string, string>();
+        for (const raw of (modsData.plugins || []) as Array<ModMetaData & { icon?: string }>) {
+            if (raw?.download && typeof raw.icon === "string" && raw.icon.trim()) {
+                iconByFile.set(Helpers.getFileNameFromUrl(raw.download), raw.icon.trim());
+            }
+        }
+
         const updateByFile = new Map(batchUpdates.map((u) => [u.fileName, u]));
         let updateCount = 0;
         installedEntries.forEach((item) => {
+            const hubIcon = iconByFile.get(item.fileName);
+            if (hubIcon) item.icon = hubIcon;
             const u = updateByFile.get(item.fileName);
             if (u) {
                 item.update = {
@@ -1182,18 +1218,24 @@ function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
                         (p) => `
                         <div class="card installed">
                             <div class="card-top">
-                                <div class="name-col">
-                                    <div class="name-row">
-                                        <span class="status-dot ${p.enabled ? "on" : ""}" title="${p.enabled ? "Active" : "Disabled"}"></span>
-                                        <span class="name">${escapeHtml(p.name)}</span>
-                                        <span class="ver">v${escapeHtml(p.version)}</span>
+                                <div class="card-head">
+                                    ${p.icon ? `<img class="plugin-icon" src="${escapeHtml(p.icon)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+                                    <div class="name-col">
+                                        <div class="name-row">
+                                            <span class="status-dot ${p.enabled ? "on" : ""}" title="${p.enabled ? "Active" : "Disabled"}"></span>
+                                            <span class="name">${escapeHtml(p.name)}</span>
+                                        </div>
+                                        <div class="card-meta-row">
+                                            <span class="ver">v${escapeHtml(p.version)}</span>
+                                            <span class="author">By ${escapeHtml(p.author)}</span>
+                                        </div>
                                     </div>
-                                    <div class="desc" title="${escapeHtml(p.description)}">${escapeHtml(p.description)}</div>
                                 </div>
                                 <button type="button" class="switch ${p.enabled ? "on" : ""}" data-pm-toggle="${escapeHtml(p.fileName)}" title="${p.enabled ? "Disable plugin" : "Enable plugin"}"></button>
                             </div>
+                            <div class="desc" title="${escapeHtml(p.description)}">${escapeHtml(p.description)}</div>
                             <div class="card-ft">
-                                <span class="author">By ${escapeHtml(p.author)}</span>
+                                <span class="author">${p.enabled ? "Active" : "Disabled"}</span>
                                 <div class="acts">
                                     ${
                                         p.update
@@ -1217,24 +1259,33 @@ function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
             <div class="grid">
                 ${available
                     .map(
-                        (a) => `
+                        (a) => {
+                            const modIcon = (a.mod as ModMetaData & { icon?: string }).icon;
+                            return `
                         <div class="card">
                             <div class="card-top">
-                                <div class="name-col">
-                                    <div class="name-row">
-                                        <span class="name">${escapeHtml(a.mod.name || a.fileName)}</span>
-                                        <span class="ver">v${escapeHtml(a.mod.version || "1.0.0")}</span>
+                                <div class="card-head">
+                                    ${modIcon ? `<img class="plugin-icon" src="${escapeHtml(modIcon)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+                                    <div class="name-col">
+                                        <div class="name-row">
+                                            <span class="name">${escapeHtml(a.mod.name || a.fileName)}</span>
+                                        </div>
+                                        <div class="card-meta-row">
+                                            <span class="ver">v${escapeHtml(a.mod.version || "1.0.0")}</span>
+                                            <span class="author">By ${escapeHtml(a.mod.author || "Unknown")}</span>
+                                        </div>
                                     </div>
-                                    <div class="desc" title="${escapeHtml(a.mod.description || "")}">${escapeHtml(a.mod.description || "No description provided.")}</div>
                                 </div>
                             </div>
+                            <div class="desc" title="${escapeHtml(a.mod.description || "")}">${escapeHtml(a.mod.description || "No description provided.")}</div>
                             <div class="card-ft">
-                                <span class="author">By ${escapeHtml(a.mod.author || "Unknown")}</span>
+                                <span class="author">Available</span>
                                 <div class="acts">
                                     <button type="button" class="btn install" data-pm-install="${escapeHtml(a.fileName)}">${ICON_DOWNLOAD} Install</button>
                                 </div>
                             </div>
-                        </div>`
+                        </div>`;
+                        }
                     )
                     .join("")}
             </div>

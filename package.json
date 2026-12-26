@@ -1,6 +1,10 @@
 {
 	"name": "stremio-enhanced",
+<<<<<<< HEAD
 	"version": "2.7.20",
+=======
+	"version": "2.7.19",
+>>>>>>> e812650 (Release iMBerio v2.7.19: Option 1 unified 3D glass signature icons for all iiMBdr plugins)
 	"description": "Electron-based Stremio client with plugins and themes support.",
 	"main": "./dist/main.js",
 	"scripts": {
