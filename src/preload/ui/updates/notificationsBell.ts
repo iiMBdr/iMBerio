@@ -212,18 +212,25 @@ function injectBellStyles(): void {
             border: 0;
             border-radius: 50%;
             background: transparent;
-            color: #636179;
+            color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
             display: inline-flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
             outline: none;
-            transition: color 150ms ease, background-color 150ms ease, transform 120ms ease;
+            transition: background-color 150ms ease, transform 120ms ease;
+        }
+        .imberio-bell-btn svg {
+            opacity: 0.36;
+            transition: opacity 150ms ease;
         }
         .imberio-bell-btn:hover,
         .imberio-bell-btn.open {
-            color: #e9e6ff;
-            background: rgba(255, 255, 255, 0.07);
+            background: var(--surface-background-color, rgba(255, 255, 255, 0.07));
+        }
+        .imberio-bell-btn:hover svg,
+        .imberio-bell-btn.open svg {
+            opacity: 0.8;
         }
         .imberio-bell-btn:active {
             transform: scale(0.95);
@@ -264,7 +271,20 @@ function findStreakNode(anchor: HTMLElement): HTMLElement | null {
     return null;
 }
 
+function hasActiveNotifications(): boolean {
+    return feed.length > 0 && getUnreadCount() > 0;
+}
+
 function mountBellButton(): void {
+    if (!hasActiveNotifications()) {
+        if (popoverOpen) {
+            popoverOpen = false;
+            document.getElementById(POPOVER_HOST_ID)?.remove();
+        }
+        document.getElementById(BELL_WRAP_ID)?.remove();
+        return;
+    }
+
     injectBellStyles();
     const anchor = findVisibleNavbarAnchor();
     if (!anchor) return;
@@ -274,7 +294,7 @@ function mountBellButton(): void {
         wrap = document.createElement("div");
         wrap.id = BELL_WRAP_ID;
         wrap.innerHTML = `
-            <button type="button" class="imberio-bell-btn" id="imberio-bell-btn" title="Notifications" aria-label="Notifications">
+            <button type="button" class="imberio-bell-btn" id="imberio-bell-btn" aria-label="Notifications">
                 ${ICON_BELL}
                 <span class="imberio-bell-dot" id="imberio-bell-dot"></span>
             </button>
@@ -307,13 +327,28 @@ function mountBellButton(): void {
 }
 
 function syncBellBadge(): void {
+    if (!hasActiveNotifications()) {
+        if (popoverOpen) {
+            popoverOpen = false;
+            document.getElementById(POPOVER_HOST_ID)?.remove();
+        }
+        document.getElementById(BELL_WRAP_ID)?.remove();
+        return;
+    }
+
+    if (!document.getElementById(BELL_WRAP_ID)) {
+        mountBellButton();
+        return;
+    }
+
     const unread = getUnreadCount();
     const dot = document.getElementById("imberio-bell-dot");
     const btn = document.getElementById("imberio-bell-btn");
     if (dot) dot.classList.toggle("show", unread > 0);
     if (btn) {
         btn.classList.toggle("open", popoverOpen);
-        btn.title = unread > 0 ? `Notifications (${unread} unread)` : "Notifications";
+        btn.removeAttribute("title");
+        btn.setAttribute("aria-label", unread > 0 ? `Notifications (${unread} unread)` : "Notifications");
     }
 }
 

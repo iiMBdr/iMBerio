@@ -1,1 +1,3 @@
-- [new] Added an Edit profiles button next to Log out on the Switch Profile screen matching native Stremio styling.
+- [new] Circular + Add profile button on the Switch Profile screen with an in-place modal for name, avatars, Gravatar, and optional PIN.
+- [improved] Notification bell now automatically hides when empty or all notifications are read.
+- [fixed] Notification bell and watch streak icons now blend seamlessly with native Fullscreen and Watch Party navbar icons over all themes and hero banners.

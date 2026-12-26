@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.1
+ * @version 3.2.2
  * @author iiMBdr
  * @default true
- * @changelog Match top-right watch streak badge color (#636179, white on hover) to native Fullscreen and Watch Party navbar icons.
+ * @changelog Match watch streak badge blending to native Stremio navbar icons across all themes and hero banners via var(--foreground-color-primary) at 0.36 opacity.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4202,7 +4202,8 @@
                 margin-right: 6px;
                 border: 0;
                 background: transparent;
-                color: #636179;
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
+                opacity: 0.36;
                 font-family: inherit;
                 font-size: 13.5px;
                 font-weight: 700;
@@ -4211,11 +4212,11 @@
                 cursor: pointer;
                 user-select: none;
                 flex: none;
-                transition: transform 0.14s ease, color 0.14s ease;
+                transition: transform 0.14s ease, opacity 0.14s ease;
                 outline: none;
             }
             .tvtc-streak-badge:hover {
-                color: var(--primary-foreground-color, #ffffff);
+                opacity: 0.8;
                 transform: scale(1.06);
             }
             .tvtc-streak-badge svg {
