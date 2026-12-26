@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.3.0
+ * @version 2.3.1
  * @author iiMBdr
  * @default false
- * @changelog Unified Settings, Addons, and Plugins as native routes inside one Cinema Floating Sheet with centered 3-column Plugins grid and zero duplicate modals.
+ * @changelog Fixed Add Addon button and external addon install dialogs being pushed off-screen by Popup Panels CSS.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -230,10 +230,25 @@
                 pointer-events: auto !important;
             }
 
-            html.imberio-route-modal-active .route-container:last-child > .route-content > div:not(#${HEADER_HOST_ID}) {
+            html.imberio-route-modal-active .route-container:last-child > .route-content > div:not(#${HEADER_HOST_ID}):not([class*="modal"]) {
                 width: 100% !important;
                 height: 100% !important;
                 position: relative !important;
+            }
+
+            /* Keep Stremio's inner modals (Add Addon, external stremio:// addon install dialog, etc.) visible above the popup */
+            html.imberio-route-modal-active .route-container:last-child [class*="modals-container"] {
+                position: fixed !important;
+                inset: 0 !important;
+                z-index: 90 !important;
+                pointer-events: none !important;
+            }
+            html.imberio-route-modal-active .route-container:last-child [class*="modals-container"] > *,
+            html.imberio-route-modal-active .route-container:last-child [class*="modal-dialog-container"] {
+                position: fixed !important;
+                inset: 0 !important;
+                z-index: 91 !important;
+                pointer-events: auto !important;
             }
 
             html.imberio-route-modal-active .route-container:last-child > .route-content [class*="vertical-nav-bar"],
