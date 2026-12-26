@@ -504,13 +504,8 @@ function getShadowStyles(): string {
         }
         .grid {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 16px;
-        }
-        @media (max-width: 1120px) {
-            .grid {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-            }
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 14px;
         }
         @media (max-width: 720px) {
             .grid {
@@ -518,47 +513,45 @@ function getShadowStyles(): string {
             }
         }
 
-        /* Cards */
+        /* Option 4: Ultra-Minimal 2-Column Cards (No Footer Divider) */
         .card {
             display: flex;
-            flex-direction: column;
+            flex-direction: row;
+            align-items: center;
             justify-content: space-between;
             gap: 14px;
-            padding: 16px 18px;
+            padding: 15px 16px;
             border-radius: 15px;
             background: rgba(255, 255, 255, 0.032);
-            border: 1px solid rgba(255, 255, 255, 0.075);
-            transition: border-color 0.16s ease, background 0.16s ease;
-            min-height: 134px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            transition: border-color 0.16s ease, background 0.16s ease, opacity 0.16s ease, box-shadow 0.16s ease;
+            min-height: 92px;
         }
         .card:hover {
             background: rgba(255, 255, 255, 0.052);
-            border-color: rgba(123, 91, 245, 0.38);
+            border-color: rgba(167, 139, 250, 0.48);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
         }
         .card.installed {
-            background: linear-gradient(180deg, rgba(123, 91, 245, 0.06) 0%, rgba(255, 255, 255, 0.028) 100%);
-            border-color: rgba(123, 91, 245, 0.2);
+            background: linear-gradient(180deg, rgba(123, 91, 245, 0.065) 0%, rgba(255, 255, 255, 0.025) 100%);
+            border-color: rgba(123, 91, 245, 0.22);
+        }
+        .card.installed.is-off {
+            opacity: 0.72;
+            background: rgba(255, 255, 255, 0.025);
+            border-color: rgba(255, 255, 255, 0.075);
+        }
+        .card.installed.is-off:hover {
+            opacity: 1;
+            border-color: rgba(167, 139, 250, 0.38);
         }
         .card.installed:hover {
-            border-color: rgba(123, 91, 245, 0.48);
-        }
-        .card-top {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            gap: 12px;
-        }
-        .card-head {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            min-width: 0;
-            flex: 1;
+            border-color: rgba(167, 139, 250, 0.5);
         }
         .plugin-icon {
-            width: 44px;
-            height: 44px;
-            border-radius: 11px;
+            width: 48px;
+            height: 48px;
+            border-radius: 12px;
             object-fit: cover;
             display: block;
             flex: 0 0 auto;
@@ -568,70 +561,70 @@ function getShadowStyles(): string {
         .card:hover .plugin-icon {
             transform: scale(1.05);
         }
-        .card-meta-row {
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            flex-wrap: wrap;
-        }
-        .name-col {
+        .card-mid {
             display: flex;
             flex-direction: column;
-            gap: 5px;
+            gap: 4px;
             min-width: 0;
             flex: 1;
         }
         .name-row {
             display: flex;
             align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
+            gap: 7px;
+            min-width: 0;
         }
         .status-dot {
             width: 7px;
             height: 7px;
             border-radius: 50%;
-            background: rgba(255, 255, 255, 0.22);
+            background: rgba(255, 255, 255, 0.24);
             flex: 0 0 auto;
             transition: background 0.18s ease, box-shadow 0.18s ease;
         }
         .status-dot.on {
             background: #22c55e;
-            box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+            box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
         }
         .name {
-            font-size: 15px;
+            font-size: 14.5px;
             font-weight: 700;
             color: #ffffff;
             letter-spacing: -0.01em;
-            line-height: 1.3;
+            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
         }
         .ver {
             font-size: 11px;
             font-weight: 600;
-            padding: 2px 8px;
-            border-radius: 99px;
-            background: rgba(123, 91, 245, 0.16);
-            color: #c4b5fd;
-            border: 1px solid rgba(123, 91, 245, 0.26);
-            line-height: 1.3;
+            color: rgba(199, 184, 255, 0.82);
+            flex: 0 0 auto;
+            line-height: 1.2;
         }
         .desc {
-            font-size: 13px;
-            color: rgba(255, 255, 255, 0.66);
-            line-height: 1.5;
+            font-size: 12.5px;
+            color: rgba(255, 255, 255, 0.58);
+            line-height: 1.42;
             display: -webkit-box;
             -webkit-line-clamp: 2;
             -webkit-box-orient: vertical;
             overflow: hidden;
         }
-        .card-ft {
+        .card-right {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            justify-content: center;
+            gap: 8px;
+            flex: 0 0 auto;
+        }
+        .card-right-acts {
             display: flex;
             align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding-top: 10px;
-            border-top: 1px solid rgba(255, 255, 255, 0.055);
+            gap: 6px;
         }
         .author {
             font-size: 12px;
@@ -1016,7 +1009,9 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
             }
             toggleBtn.classList.toggle("on", entry.enabled);
             toggleBtn.title = entry.enabled ? "Disable plugin" : "Enable plugin";
-            const dot = toggleBtn.closest(".card")?.querySelector(".status-dot");
+            const card = toggleBtn.closest(".card");
+            if (card) card.classList.toggle("is-off", !entry.enabled);
+            const dot = card?.querySelector(".status-dot");
             if (dot) dot.classList.toggle("on", entry.enabled);
             const subEl = shadow.getElementById("pm-sub");
             if (subEl) subEl.textContent = modalState.statusText;
@@ -1216,30 +1211,22 @@ function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
                 ${installed
                     .map(
                         (p) => `
-                        <div class="card installed">
-                            <div class="card-top">
-                                <div class="card-head">
-                                    ${p.icon ? `<img class="plugin-icon" src="${escapeHtml(p.icon)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
-                                    <div class="name-col">
-                                        <div class="name-row">
-                                            <span class="status-dot ${p.enabled ? "on" : ""}" title="${p.enabled ? "Active" : "Disabled"}"></span>
-                                            <span class="name">${escapeHtml(p.name)}</span>
-                                        </div>
-                                        <div class="card-meta-row">
-                                            <span class="ver">v${escapeHtml(p.version)}</span>
-                                            <span class="author">By ${escapeHtml(p.author)}</span>
-                                        </div>
-                                    </div>
+                        <div class="card installed${p.enabled ? "" : " is-off"}">
+                            ${p.icon ? `<img class="plugin-icon" src="${escapeHtml(p.icon)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+                            <div class="card-mid">
+                                <div class="name-row">
+                                    <span class="status-dot ${p.enabled ? "on" : ""}" title="${p.enabled ? "Active" : "Disabled"}"></span>
+                                    <span class="name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+                                    <span class="ver">v${escapeHtml(p.version)}</span>
                                 </div>
-                                <button type="button" class="switch ${p.enabled ? "on" : ""}" data-pm-toggle="${escapeHtml(p.fileName)}" title="${p.enabled ? "Disable plugin" : "Enable plugin"}"></button>
+                                <div class="desc" title="${escapeHtml(p.description)}">${escapeHtml(p.description)}</div>
                             </div>
-                            <div class="desc" title="${escapeHtml(p.description)}">${escapeHtml(p.description)}</div>
-                            <div class="card-ft">
-                                <span class="author">${p.enabled ? "Active" : "Disabled"}</span>
-                                <div class="acts">
+                            <div class="card-right">
+                                <button type="button" class="switch ${p.enabled ? "on" : ""}" data-pm-toggle="${escapeHtml(p.fileName)}" title="${p.enabled ? "Disable plugin" : "Enable plugin"}"></button>
+                                <div class="card-right-acts">
                                     ${
                                         p.update
-                                            ? `<button type="button" class="btn update" data-pm-update="${escapeHtml(p.fileName)}">Update v${escapeHtml(p.update.newVersion)}</button>`
+                                            ? `<button type="button" class="btn update" data-pm-update="${escapeHtml(p.fileName)}">v${escapeHtml(p.update.newVersion)}</button>`
                                             : ""
                                     }
                                     <button type="button" class="btn icon-only" data-pm-delete="${escapeHtml(p.fileName)}" title="Delete plugin">${ICON_TRASH}</button>
@@ -1263,26 +1250,16 @@ function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
                             const modIcon = (a.mod as ModMetaData & { icon?: string }).icon;
                             return `
                         <div class="card">
-                            <div class="card-top">
-                                <div class="card-head">
-                                    ${modIcon ? `<img class="plugin-icon" src="${escapeHtml(modIcon)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
-                                    <div class="name-col">
-                                        <div class="name-row">
-                                            <span class="name">${escapeHtml(a.mod.name || a.fileName)}</span>
-                                        </div>
-                                        <div class="card-meta-row">
-                                            <span class="ver">v${escapeHtml(a.mod.version || "1.0.0")}</span>
-                                            <span class="author">By ${escapeHtml(a.mod.author || "Unknown")}</span>
-                                        </div>
-                                    </div>
+                            ${modIcon ? `<img class="plugin-icon" src="${escapeHtml(modIcon)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+                            <div class="card-mid">
+                                <div class="name-row">
+                                    <span class="name" title="${escapeHtml(a.mod.name || a.fileName)}">${escapeHtml(a.mod.name || a.fileName)}</span>
+                                    <span class="ver">v${escapeHtml(a.mod.version || "1.0.0")}</span>
                                 </div>
+                                <div class="desc" title="${escapeHtml(a.mod.description || "")}">${escapeHtml(a.mod.description || "No description provided.")}</div>
                             </div>
-                            <div class="desc" title="${escapeHtml(a.mod.description || "")}">${escapeHtml(a.mod.description || "No description provided.")}</div>
-                            <div class="card-ft">
-                                <span class="author">Available</span>
-                                <div class="acts">
-                                    <button type="button" class="btn install" data-pm-install="${escapeHtml(a.fileName)}">${ICON_DOWNLOAD} Install</button>
-                                </div>
+                            <div class="card-right">
+                                <button type="button" class="btn install" data-pm-install="${escapeHtml(a.fileName)}">${ICON_DOWNLOAD} Install</button>
                             </div>
                         </div>`;
                         }
