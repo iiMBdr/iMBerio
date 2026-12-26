@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.3.1
+ * @version 2.3.2
  * @author iiMBdr
  * @default false
- * @changelog Fixed Add Addon button and external addon install dialogs being pushed off-screen by Popup Panels CSS.
+ * @changelog Styled Stremio inner addon modals (Add Addon / Install Addon) as compact, centered minimal cards inside the Addons sheet instead of stretching full-screen.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -236,19 +236,55 @@
                 position: relative !important;
             }
 
-            /* Keep Stremio's inner modals (Add Addon, external stremio:// addon install dialog, etc.) visible above the popup */
+            /* Keep Stremio's inner modals (Add Addon, external stremio:// addon install dialog, etc.) compact, minimal & centered inside the Addons sheet */
             html.imberio-route-modal-active .route-container:last-child [class*="modals-container"] {
                 position: fixed !important;
                 inset: 0 !important;
                 z-index: 90 !important;
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                padding: 28px !important;
                 pointer-events: none !important;
             }
-            html.imberio-route-modal-active .route-container:last-child [class*="modals-container"] > *,
-            html.imberio-route-modal-active .route-container:last-child [class*="modal-dialog-container"] {
+            html.imberio-route-modal-active .route-container:last-child [class*="modals-container"] > * {
                 position: fixed !important;
                 inset: 0 !important;
                 z-index: 91 !important;
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                padding: 28px !important;
+                background: rgba(6, 5, 14, 0.56) !important;
+                backdrop-filter: blur(8px) !important;
+                -webkit-backdrop-filter: blur(8px) !important;
                 pointer-events: auto !important;
+            }
+            html.imberio-route-modal-active .route-container:last-child [class*="modal-dialog-container"] {
+                position: relative !important;
+                inset: auto !important;
+                top: auto !important;
+                left: auto !important;
+                right: auto !important;
+                bottom: auto !important;
+                width: min(540px, 84vw) !important;
+                max-width: 540px !important;
+                height: auto !important;
+                max-height: min(600px, 74vh) !important;
+                margin: auto !important;
+                border-radius: 20px !important;
+                background:
+                    radial-gradient(360px 140px at 50% 0%, rgba(123, 91, 245, 0.16), transparent 72%),
+                    #141226 !important;
+                border: 1px solid rgba(167, 139, 250, 0.22) !important;
+                box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.04) inset !important;
+                overflow: hidden !important;
+                pointer-events: auto !important;
+            }
+            html.imberio-route-modal-active .route-container:last-child [class*="modal-dialog-content"] {
+                max-height: min(460px, 56vh) !important;
+                overflow-y: auto !important;
+                overflow-wrap: anywhere !important;
             }
 
             html.imberio-route-modal-active .route-container:last-child > .route-content [class*="vertical-nav-bar"],
