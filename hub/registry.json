@@ -5,7 +5,6 @@
       "author": "iiMBdr",
       "description": "Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.",
       "version": "1.0.1",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/addon-toggle.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/AddonToggle.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js",
       "default": true
@@ -15,7 +14,6 @@
       "author": "iiMBdr",
       "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
       "version": "1.1.4",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalog-switcher.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "default": false
@@ -25,7 +23,6 @@
       "author": "iiMBdr",
       "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
       "version": "1.1.6",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/continue-watching-spotlight.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "default": false
@@ -35,7 +32,6 @@
       "author": "iiMBdr",
       "description": "Opens Stremio Discover directly on Series → New (latest year) instead of Movie → Popular.",
       "version": "1.0.0",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/discover-series-new.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSeriesNew.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesNew.plugin.js",
       "default": true
@@ -45,7 +41,6 @@
       "author": "iiMBdr",
       "description": "Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.",
       "version": "2.3.2",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/popup-panels.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js",
       "default": false
@@ -54,8 +49,7 @@
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
-      "version": "2.0.0",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/stremio-sync.png",
+      "version": "2.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
       "default": true
@@ -65,7 +59,6 @@
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
       "version": "3.2.2",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/tvtime-calendar.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
       "default": true
@@ -75,7 +68,6 @@
       "author": "iiMBdr",
       "description": "Replaces the colored title bar strips with authentic Windows 11 window controls that automatically match your Windows Dark/Light theme and Accent Color in real time.",
       "version": "1.0.1",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/windows-title-bar.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/WindowsTitleBar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/WindowsTitleBar.plugin.js",
       "default": false

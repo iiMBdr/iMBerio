@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.0.0
+ * @version 2.0.1
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Reworked Friends menu (Option B): ambient profile header on top with avatar, display name, @handle & collapsible Edit drawer; removed Watch Together title; Friends / Create / Join underline tabs defaulting to Friends; Online & Offline friend grouping.
+ * @changelog Option 3 Ultra-Round Pill Menu overhaul: vertical 3-dot friend menu with floating pill popover, unified clickable avatar + name profile opens, bold Nickname with dimmer (@username), pill-shaped inputs across all tabs, and modern rounded playback dropdown.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -8937,8 +8937,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
 .pace{font-size:13px;font-weight:700;line-height:1;min-width:5.4em;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;color:var(--ss-fg);transition:color 600ms ease}
 .dot.ok{background:var(--ss-action);box-shadow:0 0 8px var(--ss-action)} .dot.wait{background:var(--ss-warning);animation:pulse 1s infinite} .dot.bad{background:var(--ss-danger)}
 @keyframes pulse{50%{opacity:.35}}
-.panel{position:fixed;z-index:2147483001;width:340px;max-height:min(620px,calc(100vh - 24px));overflow:auto;border-radius:var(--ss-radius);padding:20px 20px 18px;
- background:var(--ss-modal);color:var(--ss-fg);font-size:13.5px;line-height:1.4;box-shadow:var(--ss-glow)}
+.panel{position:fixed;z-index:2147483001;width:344px;max-height:min(620px,calc(100vh - 24px));overflow:auto;border-radius:24px;padding:20px 20px 18px;
+ background:var(--ss-modal);color:var(--ss-fg);font-size:13.5px;line-height:1.4;border:1px solid rgba(255,255,255,.09);box-shadow:var(--ss-glow)}
 .panel.inplayer{max-height:calc(100vh - 13rem);box-shadow:0 0 2.7rem var(--drop-shadow-color,rgba(0,0,0,.5));backdrop-filter:blur(15px)}
 .panel.ohide{opacity:0;transition:opacity 200ms}
 /* opens like Stremio's profile menu */
@@ -8955,16 +8955,16 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
 .x{background:none;border:0;color:var(--ss-dim);font-size:18px;cursor:pointer;line-height:1;padding:4px 6px;border-radius:8px;transition:background-color var(--ss-ease),color var(--ss-ease)}
 .x:hover{color:var(--ss-fg);background:var(--ss-surface)}
 label{display:block;font-size:11px;font-weight:600;color:var(--ss-dim);margin:16px 0 7px;text-transform:uppercase;letter-spacing:.6px}
-input,select{width:100%;height:40px;border-radius:var(--ss-radius);border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-fg);padding:0 12px;font-size:13.5px;outline:none;transition:border-color var(--ss-ease)}
+input,select{width:100%;height:40px;border-radius:999px;border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-fg);padding:0 16px;font-size:13.5px;outline:none;transition:border-color var(--ss-ease),background-color var(--ss-ease)}
 input::placeholder{color:var(--ss-faint)}
 input.masked{-webkit-text-security:disc}
 input:focus,select:focus{border-color:var(--ss-accent)}
 select option{background:var(--ss-modal)}
-.seg{display:flex;background:var(--ss-surface);border-radius:var(--ss-radius);padding:3px;gap:3px}
-.seg button{flex:1;height:34px;border:0;border-radius:calc(var(--ss-radius) - 3px);background:none;color:var(--ss-dim);font-weight:600;font-size:13px;cursor:pointer;transition:background-color var(--ss-ease),color var(--ss-ease)}
+.seg{display:flex;background:var(--ss-surface);border-radius:999px;padding:3px;gap:3px}
+.seg button{flex:1;height:34px;border:0;border-radius:999px;background:none;color:var(--ss-dim);font-weight:600;font-size:13px;cursor:pointer;transition:background-color var(--ss-ease),color var(--ss-ease)}
 .seg button:hover{background:var(--ss-surface);color:var(--ss-fg)}
 .seg button.on{background:var(--ss-surface);color:var(--ss-accent)}
-.btn{width:100%;height:42px;margin-top:16px;border:0;border-radius:var(--ss-radius);background:var(--ss-accent);color:var(--ss-fg);font-weight:700;font-size:14px;cursor:pointer;transition:background-color var(--ss-ease),filter var(--ss-ease)}
+.btn{width:100%;height:42px;margin-top:16px;border:0;border-radius:999px;background:var(--ss-accent);color:var(--ss-fg);font-weight:700;font-size:14px;cursor:pointer;transition:background-color var(--ss-ease),filter var(--ss-ease)}
 .btn:hover{filter:brightness(1.12)} .btn:disabled{opacity:.6;cursor:default}
 .btn.ghost{background:var(--ss-surface);color:var(--ss-fg)} .btn.ghost:hover{filter:none;background:var(--ss-line)}
 .btn.danger{background:color-mix(in srgb,var(--ss-danger) 16%,transparent);color:color-mix(in srgb,var(--ss-danger) 55%,white)}
@@ -8983,7 +8983,7 @@ select option{background:var(--ss-modal)}
 .ic{width:1.15em;height:1.15em;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .note.how{margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}.how .bit{display:inline-flex;align-items:center;gap:4px}
 .addr{display:flex;align-items:center;gap:8px}
-.copy{border:0;background:var(--ss-surface);color:var(--ss-fg);border-radius:var(--ss-radius);height:40px;padding:0 14px;cursor:pointer;font-size:12.5px;font-weight:600;white-space:nowrap;flex:none;transition:background-color var(--ss-ease)}
+.copy{border:0;background:var(--ss-surface);color:var(--ss-fg);border-radius:999px;height:40px;padding:0 16px;cursor:pointer;font-size:12.5px;font-weight:600;white-space:nowrap;flex:none;transition:background-color var(--ss-ease)}
 .addr input{flex:1;min-width:0}.copy:hover{background:var(--ss-line)}
 .ok{color:var(--ss-action)}.warn{color:var(--ss-warning)}.err{color:color-mix(in srgb,var(--ss-danger) 60%,white)}
 .mem{display:flex;align-items:center;gap:12px;padding:7px 0}
@@ -9090,7 +9090,7 @@ ${SERVERS_CSS}
 .fr-profile-trigger:hover{color:var(--ss-accent-light,#b4a2f8);text-decoration:underline}
 .fr-sub{font-size:11px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .fr-acts{display:flex;align-items:center;gap:5px;flex:none}
-.fr-btn{cursor:pointer;border:none;border-radius:6px;padding:5px 10px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);transition:opacity .15s}
+.fr-btn{cursor:pointer;border:none;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);transition:opacity .15s}
 .fr-btn:hover{opacity:.88}
 .fr-btn:disabled{opacity:.55;cursor:default}
 .fr-btn.ok{background:var(--ss-action,#22b365)}
@@ -9105,7 +9105,7 @@ ${SERVERS_CSS}
 .fr-setup-title{font-size:13.5px;font-weight:800;color:var(--ss-fg);margin-bottom:4px}
 .fr-search-box{margin-top:8px}
 .fr-popups{position:fixed;top:70px;right:20px;z-index:2147483003;display:flex;flex-direction:column;gap:10px;width:min(320px,calc(100vw - 32px));pointer-events:none}
-.fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 92%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 55%,var(--ss-line));border-radius:var(--ss-radius,10px);padding:13px 14px;color:var(--ss-fg);box-shadow:0 12px 32px rgba(0,0,0,.55);animation:rise 200ms ease-out}
+.fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 92%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 55%,var(--ss-line));border-radius:20px;padding:13px 14px;color:var(--ss-fg);box-shadow:0 12px 32px rgba(0,0,0,.55);animation:rise 200ms ease-out}
 .fr-pop-hd{display:flex;align-items:center;gap:10px}
 .fr-pop-title{font-size:13.5px;font-weight:700;line-height:1.3}
 .fr-pop-sub{font-size:12px;color:var(--ss-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -9132,7 +9132,7 @@ ${SERVERS_CSS}
 .fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,20,.62);color:#fff;opacity:0;transition:opacity .15s}
 .fr-me-av:hover .fr-me-cam{opacity:1}
 /* Option B: Ambient Profile Header + Underline Tabs + Online/Offline Grouping */
-.ss-prof-head{position:relative;margin:-20px -20px 0;padding:16px 18px 13px;background:radial-gradient(120% 100% at 15% 0%,color-mix(in srgb,var(--ss-accent) 28%,transparent) 0%,transparent 72%);display:flex;align-items:center;gap:12px}
+.ss-prof-head{position:relative;margin:-20px -20px 0;padding:16px 18px 13px;border-radius:24px 24px 0 0;background:radial-gradient(120% 100% at 15% 0%,color-mix(in srgb,var(--ss-accent) 28%,transparent) 0%,transparent 72%);display:flex;align-items:center;gap:12px}
 .ss-prof-av{position:relative;width:48px;height:48px;border-radius:50%;padding:0;border:0;background:linear-gradient(135deg,var(--ss-accent),#2b235a);color:#fff;font-weight:700;font-size:15px;display:grid;place-items:center;cursor:pointer;overflow:hidden;flex:none;box-shadow:0 0 0 2px var(--ss-accent),0 8px 20px color-mix(in srgb,var(--ss-accent) 24%,transparent)}
 .ss-prof-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .ss-prof-av .fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,22,.68);color:#fff;opacity:0;transition:opacity .16s ease}
@@ -9148,16 +9148,16 @@ ${SERVERS_CSS}
 .ss-edit-pill{height:28px;padding:0 11px;border-radius:999px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.08);color:rgba(255,255,255,.88);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s,border-color .15s}
 .ss-edit-pill:hover{background:rgba(255,255,255,.15);border-color:rgba(255,255,255,.18)}
 .ss-edit-pill.on{background:color-mix(in srgb,var(--ss-accent) 26%,transparent);border-color:color-mix(in srgb,var(--ss-accent) 55%,transparent);color:#fff}
-.ss-prof-drawer{margin:0 -6px 10px;padding:10px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
+.ss-prof-drawer{margin:0 -6px 10px;padding:11px;border-radius:18px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
 .ss-prof-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.ss-prof-drawer input{height:34px;border-radius:9px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.11);font-size:12px;padding:0 10px}
+.ss-prof-drawer input{height:34px;border-radius:999px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.11);font-size:12px;padding:0 13px}
 .ss-prof-drawer-acts{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .ss-prof-drawer-left{display:flex;align-items:center;gap:6px}
-.ss-mini-btn{height:28px;padding:0 10px;border-radius:8px;border:0;background:rgba(255,255,255,.08);color:rgba(255,255,255,.85);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s}
+.ss-mini-btn{height:28px;padding:0 12px;border-radius:999px;border:0;background:rgba(255,255,255,.08);color:rgba(255,255,255,.85);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s}
 .ss-mini-btn:hover{background:rgba(255,255,255,.15)}
-.ss-mini-btn.subtle{background:transparent;color:rgba(255,255,255,.5);padding:0 7px}
+.ss-mini-btn.subtle{background:transparent;color:rgba(255,255,255,.5);padding:0 9px}
 .ss-mini-btn.subtle:hover{color:rgba(255,255,255,.88);background:rgba(255,255,255,.06)}
-.ss-mini-btn.primary{background:var(--ss-accent);color:#fff;padding:0 13px}
+.ss-mini-btn.primary{background:var(--ss-accent);color:#fff;padding:0 14px}
 .ss-mini-btn.primary:hover{filter:brightness(1.12)}
 .ss-utabs{display:grid;grid-template-columns:repeat(3,1fr);margin:0 -20px 14px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.08)}
 .ss-utabs button{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:38px;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:none;color:rgba(255,255,255,.5);font-size:12.5px;font-weight:600;cursor:pointer;transition:color .15s,border-color .15s}
@@ -9165,26 +9165,50 @@ ${SERVERS_CSS}
 .ss-utabs button.on{color:#fff;border-bottom-color:var(--ss-accent)}
 .ss-tab-cnt{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:17px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--ss-accent) 24%,transparent);color:#c7b8ff;font-size:10.5px;font-weight:700;line-height:1}
 .ss-search-wrap{position:relative;display:flex;align-items:center}
-.ss-search-ic{position:absolute;left:11px;width:14px;height:14px;color:rgba(255,255,255,.38);pointer-events:none}
-.ss-search-wrap input{height:38px;padding:0 74px 0 32px;border-radius:11px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.085);font-size:12.5px}
-.ss-search-wrap input:focus{border-color:var(--ss-accent)}
-.ss-search-btn{position:absolute;right:5px;height:28px;padding:0 11px;border:0;border-radius:8px;background:color-mix(in srgb,var(--ss-accent) 22%,transparent);color:#c5b5ff;font-size:11.5px;font-weight:700;cursor:pointer;transition:background-color .15s,color .15s}
-.ss-search-btn:hover{background:color-mix(in srgb,var(--ss-accent) 36%,transparent);color:#fff}
-.fr-grp-hd{font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:rgba(255,255,255,.38);margin:14px 0 6px;padding-left:2px}
+.ss-search-ic{position:absolute;left:13px;width:14px;height:14px;color:rgba(255,255,255,.4);pointer-events:none}
+.ss-search-wrap input{height:38px;padding:0 76px 0 36px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);font-size:12.5px}
+.ss-search-wrap input:focus{border-color:var(--ss-accent);background:rgba(255,255,255,.075)}
+.ss-search-btn{position:absolute;right:5px;height:28px;padding:0 12px;border:0;border-radius:999px;background:color-mix(in srgb,var(--ss-accent) 24%,transparent);color:#d8ccff;font-size:11.5px;font-weight:700;cursor:pointer;transition:background-color .15s,color .15s}
+.ss-search-btn:hover{background:var(--ss-accent);color:#fff}
+.fr-grp-hd{font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:rgba(255,255,255,.38);margin:14px 0 6px;padding-left:4px}
 .fr-grp-hd.online{color:rgba(52,211,153,.82)}
-.fr-row.fr-clean{padding:8px 9px;border-radius:12px;background:transparent;border:1px solid transparent;box-shadow:none;transition:background-color .15s,border-color .15s,opacity .15s}
-.fr-row.fr-clean:hover{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.06)}
+.fr-row.fr-clean{position:relative;padding:7px 9px;border-radius:15px;background:transparent;border:1px solid transparent;box-shadow:none;transition:background-color .15s,border-color .15s,opacity .15s}
+.fr-row.fr-clean:hover{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.065)}
 .fr-row.fr-clean.is-offline{opacity:.8}
 .fr-row.fr-clean.is-offline:hover{opacity:1}
-.fr-row.fr-clean .fr-av{width:36px;height:36px;font-size:13px}
-.fr-row.fr-clean .fr-name{font-size:13px;font-weight:600}
+.fr-row.fr-clean.menu-open{opacity:1;z-index:50;background:rgba(255,255,255,.06);border-color:rgba(167,139,250,.22)}
+.fr-row.fr-clean .fr-av{width:36px;height:36px;font-size:13px;transition:box-shadow .16s ease,transform .16s ease}
+.fr-prof-hit{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;border:0;background:none;text-align:left;cursor:pointer;color:inherit;outline:none}
+.fr-prof-hit:hover .fr-av{box-shadow:0 0 0 2px #a78bfa;transform:scale(1.04)}
+.fr-prof-hit:hover .fr-nick{color:#c4b5fd}
+.fr-name-line{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-nick{font-size:13.5px;font-weight:700;color:var(--ss-fg);overflow:hidden;text-overflow:ellipsis;transition:color .15s}
+.fr-user{font-size:11.5px;font-weight:500;color:rgba(255,255,255,.44);flex-shrink:0}
 .fr-row.fr-clean .fr-sub{font-size:11px}
 .fr-row.fr-clean .fr-btn.off-inv{background:rgba(255,255,255,.08);color:rgba(255,255,255,.85)}
 .fr-row.fr-clean .fr-btn.off-inv:hover{background:var(--ss-accent);color:#fff;opacity:1}
-.fr-row.fr-clean .fr-btn.menu{background:transparent;color:rgba(255,255,255,.52)}
-.fr-row.fr-clean .fr-btn.menu:hover{background:rgba(255,255,255,.1);color:#fff}
+.fr-row.fr-clean .fr-btn.menu{width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:rgba(255,255,255,.5);letter-spacing:0}
+.fr-row.fr-clean .fr-btn.menu:hover,.fr-row.fr-clean .fr-btn.menu.open{background:rgba(255,255,255,.1);color:#fff}
+.fr-row.fr-clean .fr-btn.menu svg{width:15px;height:15px;display:block;pointer-events:none}
+@keyframes frDdIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+.fr-dd-pill{position:absolute;right:6px;top:calc(100% + 5px);z-index:40;width:214px;padding:6px;border-radius:20px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 18px 44px rgba(0,0,0,.78);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
+.fr-dd-pill.up{top:auto;bottom:calc(100% + 5px)}
+.fr-dd-item{display:flex;align-items:center;gap:9px;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.88);font-size:12px;font-weight:600;cursor:pointer;text-align:left;transition:background-color .13s,color .13s;outline:none}
+.fr-dd-item:hover{background:rgba(139,92,246,.26);color:#fff}
+.fr-dd-item.danger{color:#fda4af}
+.fr-dd-item.danger:hover{background:rgba(244,63,94,.22);color:#fff}
+.fr-dd-item svg{width:14px;height:14px;flex:none;pointer-events:none}
+.ss-dd-wrap{position:relative}
+.ss-dd-trigger{width:100%;height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-fg);font-size:13.5px;font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;outline:none;transition:border-color var(--ss-ease),background-color var(--ss-ease)}
+.ss-dd-trigger:hover,.ss-dd-trigger.open{border-color:var(--ss-accent);background:rgba(255,255,255,.075)}
+.ss-dd-trigger svg{width:14px;height:14px;color:var(--ss-dim);transition:transform 150ms ease;flex:none}
+.ss-dd-trigger.open svg{transform:rotate(180deg);color:#fff}
+.ss-dd-menu{margin-top:6px;padding:6px;border-radius:18px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 16px 36px rgba(0,0,0,.68);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
+.ss-dd-opt{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.84);font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background-color .13s,color .13s;outline:none}
+.ss-dd-opt:hover{background:rgba(255,255,255,.08);color:#fff}
+.ss-dd-opt.on{background:rgba(123,91,245,.26);color:#ede9fe}
 `;
-    let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "";
+    let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
     const Friends = (function() {
       const KIND = 20692;
       const DIR_KIND = 30078;
@@ -9742,6 +9766,16 @@ ${SERVERS_CSS}
         openFriendMenuPub = openFriendMenuPub === pub ? null : pub;
         lastView = "";
         render();
+      }
+
+      function closeFriendMenu(silent) {
+        if (!openFriendMenuPub) return false;
+        openFriendMenuPub = null;
+        if (!silent) {
+          lastView = "";
+          render();
+        }
+        return true;
       }
 
       function myFriendAvatar() {
@@ -10450,10 +10484,24 @@ ${SERVERS_CSS}
       }
 
       function displayLabel(f) {
-        if (f.username && f.name && f.name.toLowerCase() !== f.username.toLowerCase() && f.name !== "@" + f.username) {
-          return f.name + " (@" + f.username + ")";
+        const live = f && f.pub ? online.get(f.pub) : null;
+        const rawNick = String((live && live.name) || f.name || "").replace(/^@+/, "").trim();
+        const rawUser = String((live && live.username) || f.username || "").replace(/^@+/, "").trim();
+        if (rawUser && rawNick && rawNick.toLowerCase() !== rawUser.toLowerCase()) {
+          return rawNick + " (@" + rawUser + ")";
         }
-        return f.username ? "@" + f.username : f.name || shortId(f.pub);
+        return rawNick || (rawUser ? "@" + rawUser : shortId(f.pub));
+      }
+
+      function displayLabelHTML(f) {
+        const live = f && f.pub ? online.get(f.pub) : null;
+        const rawNick = String((live && live.name) || f.name || "").replace(/^@+/, "").trim();
+        const rawUser = String((live && live.username) || f.username || "").replace(/^@+/, "").trim();
+        const nick = rawNick || rawUser || shortId(f.pub);
+        if (rawUser) {
+          return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span><span class="fr-user">(@${esc(rawUser)})</span></span>`;
+        }
+        return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span></span>`;
       }
 
       function renderPopups() {
@@ -10461,7 +10509,7 @@ ${SERVERS_CSS}
         const cards = [];
         for (const inv of incomingInvites.values()) {
           if (dismissedPopups.has(inv.id)) continue;
-          const who = inv.username ? "@" + inv.username : inv.name;
+          const who = displayLabel(inv);
           cards.push(`<div class="fr-pop">
             <div class="fr-pop-hd">
               <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></div>
@@ -10480,7 +10528,7 @@ ${SERVERS_CSS}
           if (f.status !== "incoming") continue;
           const pid = "req:" + f.pub;
           if (dismissedPopups.has(pid)) continue;
-          const who = f.username ? "@" + f.username : f.name;
+          const who = displayLabel(f);
           cards.push(`<div class="fr-pop">
             <div class="fr-pop-hd">
               <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
@@ -10520,8 +10568,8 @@ ${SERVERS_CSS}
             else if (ex && ex.status === "incoming") btn = `<button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(r.pub)}">Accept</button>`;
             else btn = `<button class="fr-btn" data-a="addfound" data-pub="${esc(r.pub)}" data-u="${esc(r.username)}" data-n="${esc(r.name)}" data-av="${esc(r.avatar == null ? "" : String(r.avatar))}">Add</button>`;
             return `<div class="fr-row"><div class="fr-row-top">
-              <div class="fr-av" style="background:${colorFor(r.pub)}33;color:${colorFor(r.pub)}">${esc((r.username || r.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(r.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">@${esc(r.username)}</div><div class="fr-sub">${esc(r.name)}</div></div>
+              <div class="fr-av" style="background:${colorFor(r.pub)}33;color:${colorFor(r.pub)}">${esc((r.name || r.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(r.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(r)}</div><div class="fr-sub">StremioSync user</div></div>
               <div class="fr-acts">${btn}</div>
             </div></div>`;
           }).join("") + `</div>`;
@@ -10549,8 +10597,8 @@ ${SERVERS_CSS}
           out += `<div class="sec" style="margin-top:12px">Room invites (${invs.length})</div><div class="fr-list">` +
             invs.map((inv) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""><span class="fr-st watch"></span></div>
-              <div class="fr-info"><div class="fr-name">${esc(inv.username ? "@" + inv.username : inv.name)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
-              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join</button><button class="fr-btn del" data-a="declineinvite" data-id="${esc(inv.id)}" title="Dismiss">✕</button></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(inv)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
+              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join</button><button class="fr-btn del" data-a="declineinvite" data-id="${esc(inv.id)}" aria-label="Dismiss">✕</button></div>
             </div></div>`).join("") + `</div>`;
         }
 
@@ -10558,37 +10606,44 @@ ${SERVERS_CSS}
           out += `<div class="sec" style="margin-top:14px">Friend requests (${incoming.length})</div><div class="fr-list">` +
             incoming.map((f) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Wants to be friends</div></div>
-              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button><button class="fr-btn del" data-a="declinefriend" data-pub="${esc(f.pub)}" title="Decline">✕</button></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(f)}</div><div class="fr-sub">Wants to be friends</div></div>
+              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button><button class="fr-btn del" data-a="declinefriend" data-pub="${esc(f.pub)}" aria-label="Decline">✕</button></div>
             </div></div>`).join("") + `</div>`;
         }
 
         if (accepted.length) {
-          const renderRow = (f) => {
+          const DOTS_V = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+          const CAL_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`;
+          const TRASH_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
+          const renderRow = (f, openUp) => {
             const st = statusOf(f.pub);
             const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
             const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Active now") : "Offline";
             const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
-            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}">
+            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}">
               <div class="fr-row-top">
-                <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</div>
-                <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View Stats &amp; Calendar (works offline)">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
-                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn menu" data-a="friendmenu" data-pub="${esc(f.pub)}" title="More">⋯</button>`}</div>
+                <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="View ${esc(displayLabel(f))} profile">
+                  <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                  <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
+                </button>
+                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
               </div>
-              ${menuOpen ? `<div class="fr-menu-strip"><button class="fr-btn ghost" data-a="friendcalendar" data-pub="${esc(f.pub)}">View Stats &amp; Calendar</button><button class="fr-btn danger" data-a="removefriend" data-pub="${esc(f.pub)}">Remove Friend</button></div>` : ""}
+              ${menuOpen ? `<div class="fr-dd-pill${openUp ? " up" : ""}" role="menu"><button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button><button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button></div>` : ""}
             </div>`;
           };
           if (compactForRoom) {
-            out += `<div class="fr-list" style="gap:4px">` + accepted.map(renderRow).join("") + `</div>`;
+            out += `<div class="fr-list" style="gap:4px">` + accepted.map((f) => renderRow(f, false)).join("") + `</div>`;
           } else {
             const onlineFriends = accepted.filter((f) => statusOf(f.pub).online);
             const offlineFriends = accepted.filter((f) => !statusOf(f.pub).online);
+            const lastPub = (offlineFriends.length ? offlineFriends[offlineFriends.length - 1] : onlineFriends[onlineFriends.length - 1])?.pub || "";
+            const shouldFlipLast = outgoing.length === 0;
             if (onlineFriends.length) {
-              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map(renderRow).join("") + `</div>`;
+              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map((f) => renderRow(f, shouldFlipLast && f.pub === lastPub)).join("") + `</div>`;
             }
             if (offlineFriends.length) {
-              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map(renderRow).join("") + `</div>`;
+              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map((f) => renderRow(f, shouldFlipLast && f.pub === lastPub)).join("") + `</div>`;
             }
           }
         } else {
@@ -10598,9 +10653,9 @@ ${SERVERS_CSS}
         if (!compactForRoom && outgoing.length) {
           out += `<div class="sec" style="margin-top:14px">Sent requests (${outgoing.length})</div><div class="fr-list">` +
             outgoing.map((f) => `<div class="fr-row"><div class="fr-row-top">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.username || f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Waiting for them to accept…</div></div>
-              <div class="fr-acts"><button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Cancel request">✕</button></div>
+              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(f)}</div><div class="fr-sub">Waiting for them to accept…</div></div>
+              <div class="fr-acts"><button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" aria-label="Cancel request">✕</button></div>
             </div></div>`).join("") + `</div>`;
         }
 
@@ -10622,6 +10677,7 @@ ${SERVERS_CSS}
         pickAvatar,
         resetAvatar,
         toggleFriendMenu,
+        closeFriendMenu,
         searchUsers,
         addFriendByPub,
         acceptFriend,
@@ -10910,6 +10966,10 @@ ${SERVERS_CSS}
           }
         }, 100);
       } else panel.hidden = true;
+      if (!S.open) {
+        createModeMenuOpen = false;
+        Friends.closeFriendMenu(true);
+      }
       lastView = "";
       render();
       placePanel();
@@ -11680,7 +11740,18 @@ ${SERVERS_CSS}
                   ${whereNote()}
                   <button class="btn ghost" data-a="join">Join with code</button>
                 </div>` : tab === "create" ? `
-                <label style="margin-top:4px">Who controls playback</label><select id="mode"><option value="shared">Everyone</option><option value="host">Only me (host)</option></select>
+                <label style="margin-top:4px">Who controls playback</label>
+                <div class="ss-dd-wrap">
+                  <input type="hidden" id="mode" value="${esc(settings.createMode || "shared")}">
+                  <button type="button" class="ss-dd-trigger${createModeMenuOpen ? " open" : ""}" data-a="togglecreatemode">
+                    <span>${settings.createMode === "host" ? "Only me (host)" : "Everyone"}</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  ${createModeMenuOpen ? `<div class="ss-dd-menu" role="listbox">
+                    <button type="button" class="ss-dd-opt${settings.createMode !== "host" ? " on" : ""}" data-a="setcreatemode" data-val="shared"><span>Everyone</span>${settings.createMode !== "host" ? "<span>✓</span>" : ""}</button>
+                    <button type="button" class="ss-dd-opt${settings.createMode === "host" ? " on" : ""}" data-a="setcreatemode" data-val="host"><span>Only me (host)</span>${settings.createMode === "host" ? "<span>✓</span>" : ""}</button>
+                  </div>` : ""}
+                </div>
                 ${whereNote()}
                 <button class="btn" data-a="create">Create room</button>` : `
                 <div class="ss-search-wrap">
@@ -11945,7 +12016,21 @@ ${SERVERS_CSS}
     function onClick(e) {
       const t = e.target.closest("button");
       note("panel click:", t ? t.dataset.a || (t.dataset.mode ? "mode " + t.dataset.mode : t.dataset.promote ? "make host" : t.dataset.copy ? "copy" : t.dataset.tab ? "tab " + t.dataset.tab : t.textContent.trim().slice(0, 20)) : "(not a button: " + (e.target.tagName || "?") + ")");
-      if (!t) return;
+      if (!t) {
+        if (createModeMenuOpen) {
+          createModeMenuOpen = false;
+          lastView = "";
+          render();
+        }
+        Friends.closeFriendMenu();
+        return;
+      }
+      if (t.dataset.a !== "friendmenu" && !t.closest(".fr-dd-pill")) {
+        Friends.closeFriendMenu();
+      }
+      if (t.dataset.a !== "togglecreatemode" && t.dataset.a !== "setcreatemode" && createModeMenuOpen) {
+        createModeMenuOpen = false;
+      }
       const val = (id) => {
         const el = root.getElementById(id);
         return el ? el.value.trim() : "";
@@ -12171,6 +12256,7 @@ ${SERVERS_CSS}
           if (t.dataset.pub) Friends.declineFriend(t.dataset.pub);
           break;
         case "removefriend":
+          Friends.closeFriendMenu(true);
           if (t.dataset.pub) Friends.removeFriend(t.dataset.pub);
           break;
         case "invitefriend":
@@ -12179,6 +12265,18 @@ ${SERVERS_CSS}
         case "friendmenu":
           if (t.dataset.pub) Friends.toggleFriendMenu(t.dataset.pub);
           break;
+        case "togglecreatemode":
+          createModeMenuOpen = !createModeMenuOpen;
+          lastView = "";
+          render();
+          break;
+        case "setcreatemode":
+          settings.createMode = t.dataset.val === "host" ? "host" : "shared";
+          createModeMenuOpen = false;
+          save();
+          lastView = "";
+          render();
+          break;
         case "pickavatar":
           Friends.pickAvatar();
           break;
@@ -12186,6 +12284,7 @@ ${SERVERS_CSS}
           Friends.resetAvatar();
           break;
         case "friendcalendar":
+          Friends.closeFriendMenu(true);
           if (t.dataset.pub && Friends.requestCalendar(t.dataset.pub) && S.open) toggle();
           break;
         case "acceptinvite":

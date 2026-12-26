@@ -27,6 +27,7 @@ import { mpvPlayerController } from "./controllers/mpvPlayerController";
 import { pipController } from "./controllers/pipController";
 import { setupServiceController, isAutokillServiceEnabled, terminateStremioServiceIfEnabled } from "./controllers/serviceController";
 import { downloadController } from "./controllers/downloadController";
+import { preloadController } from "./controllers/preloadController";
 import DownloadLibrary from "./utils/DownloadLibrary";
 import { trayController, resolveAppIconPath } from "./controllers/trayController";
 import { gamepadController } from "./controllers/gamepadController";
@@ -430,6 +431,8 @@ app.on("ready", async () => {
         clearCacheIfBuildChanged(userDataPath),
     ]);
     mpvPlayerController.initIPC();
+    preloadController.init(userDataPath);
+    preloadController.initIPC();
 
     setupPluginSettingsAPI();
     setupPluginAlertAPI();
@@ -446,6 +449,7 @@ app.on("ready", async () => {
     gpuController.initIPC(userDataPath);
     externalPlayerController.initIPC();
     downloadController.initIPC();
+    preloadController.onDownloadsRestored();
     gamepadController.initIPC(() => mainWindow);
 
     // Boot embedded streaming server & prune stale updater files without delaying first paint
@@ -1001,6 +1005,7 @@ app.on("before-quit", (event) => {
     trayController.markQuitting();
     trayController.destroy();
     mpvPlayerController.destroy();
+    preloadController.destroy();
     gamepadController.destroy();
     subtitleProxyController.stop();
     StreamingServer.stop();

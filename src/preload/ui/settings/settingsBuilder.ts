@@ -23,6 +23,7 @@ import { buildServerCategoryContent } from "./serverSettings";
 import { buildUpdatesCategoryContent } from "./updatesSettings";
 import { settingsSearch } from "./settingsSearch";
 import { syncAccountPage } from "./accountEnhancements";
+import { syncInterfaceWindowControls } from "./interfaceEnhancements";
 
 const logger = getLogger("SettingsBuilder");
 
@@ -673,14 +674,15 @@ function observeSettingsNav(content: Element): void {
             observedSettingsContent = null;
             return;
         }
-        const onlyEnhancedAccount = mutations.every((m) => {
+        const onlyEnhancedInjection = mutations.every((m) => {
             const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
-            return Boolean(targetEl?.closest("[data-enhanced-account-profiles], [data-enhanced-account-help]"));
+            return Boolean(targetEl?.closest("[data-enhanced-account-profiles], [data-enhanced-account-help], [data-enhanced-wc-row]"));
         });
-        if (onlyEnhancedAccount) return;
+        if (onlyEnhancedInjection) return;
         settingsBuilder.syncNav();
         settingsSearch.sync(observedSettingsContent);
         syncAccountPage();
+        syncInterfaceWindowControls();
     });
     settingsSearch.attach(content);
     navObserver.observe(content, { childList: true, subtree: true });
@@ -861,7 +863,8 @@ export const settingsBuilder = {
                 }
             }
             syncAccountPage();
-            return !!match || isContentRoute || isShortcutsRoute || location.hash.startsWith("#/settings/account");
+            syncInterfaceWindowControls();
+            return !!match || isContentRoute || isShortcutsRoute || location.hash.startsWith("#/settings/account") || location.hash === "#/settings" || location.hash.startsWith("#/settings/interface");
         };
 
         if (applyRouteState()) {

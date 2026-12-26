@@ -1,2 +1,3 @@
-- [new] Unified 3D glass signature icons for all iiMBdr plugins in the Plugins page.
-- [improved] Cleaner plugin cards with compact 44px square icons beside each plugin title.
+- [new] Window controls style picker under Settings → Interface (below Theme) with live preview chip, 2-column visual grid, and 6 instant presets (iMBerio Bars, Windows Default, macOS Lights, Minimal Dots, Glass Capsule, Underline Glow).
+- [improved] Watch Party (StremioSync v2.0.1): vertical 3-dot friend menu, clickable avatar + name profile opens, bold Nickname with dimmer (@username), pill-shaped inputs, and rounded floating pill menus.
+- [fixed] Restored missing upstream IPC constants and preload controller initialization from the upstream merge.
