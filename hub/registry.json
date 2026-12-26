@@ -46,15 +46,6 @@
       "default": false
     },
     {
-      "name": "QuickShortcuts",
-      "author": "iiMBdr",
-      "description": "Press \"/\" anywhere in Stremio to focus the search bar instantly.",
-      "version": "1.0.0",
-      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/QuickShortcuts.plugin.js",
-      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/QuickShortcuts.plugin.js",
-      "default": false
-    },
-    {
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
