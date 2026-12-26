@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.0.0
+ * @version 2.1.0
  * @author iiMBdr
  * @default false
- * @changelog Reworked Popup Panels to Option 2 (Cinema Floating Sheet): centered Settings & Addons layouts, live real-time continuous background with smooth depth-zoom & unblur exit (zero refresh flicker), ambient purple glow, and top Settings/Addons pill switcher.
+ * @changelog Ultra-clean floating header with only the centered Settings / Addons / Plugins pill switcher (removed title, icon, divider line, ESC, X, and right scrollbar), prevented re-animation when switching tabs, and locked underlying background scroll position.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -18,21 +18,22 @@
 
     const STYLE_ID = "imberio-route-modal-css";
     const HEADER_HOST_ID = "imberio-rm-header-host";
+    const BG_ATTR = "data-imberio-rm-bg";
 
     let active = true;
     let lastNonModalHash = "#/";
+    let wasModalOpen = false;
     let downOnBackdrop = false;
     let capturingBackdrop = false;
     let closingModal = false;
     let closeTimer = null;
+    let enterTimer = null;
     let noFlashTimer = null;
-
-    const ICON_ADDONS = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>`;
-    const ICON_SETTINGS = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
-    const ICON_CLOSE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+    let savedScrollPositions = [];
 
     function getModalRouteType(hash) {
         const clean = (hash || "").split("?")[0].toLowerCase();
+        if (clean === "#/settings/enhanced/plugins" || clean.startsWith("#/settings/enhanced/plugins/")) return "plugins";
         if (clean === "#/addons" || clean.startsWith("#/addons/")) return "addons";
         if (clean === "#/settings" || clean.startsWith("#/settings/")) return "settings";
         return null;
@@ -44,9 +45,48 @@
         );
     }
 
-    function hasLiveUnderlyingRoute() {
-        const routes = document.querySelectorAll(".route-container");
-        return routes.length >= 2;
+    function snapshotUnderlyingRoute() {
+        const routes = Array.from(document.querySelectorAll(".route-container"));
+        const target = routes.length ? routes[routes.length - 1] : null;
+        document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
+        savedScrollPositions = [];
+        if (!target) return;
+
+        target.setAttribute(BG_ATTR, "1");
+        const candidates = [target, ...target.querySelectorAll("*")];
+        for (let i = 0; i < candidates.length; i++) {
+            const el = candidates[i];
+            if (el.scrollTop > 0) {
+                savedScrollPositions.push({ el, top: el.scrollTop });
+            }
+        }
+    }
+
+    function restoreUnderlyingScroll() {
+        for (let i = 0; i < savedScrollPositions.length; i++) {
+            const item = savedScrollPositions[i];
+            if (item.el && item.el.isConnected && item.el.scrollTop !== item.top) {
+                item.el.scrollTop = item.top;
+            }
+        }
+    }
+
+    function ensureUnderlyingBgMarked() {
+        const routes = Array.from(document.querySelectorAll(".route-container"));
+        const activeRoute = routes.length ? routes[routes.length - 1] : null;
+        let bg = document.querySelector(`.route-container[${BG_ATTR}="1"]`);
+        if (bg && bg !== activeRoute && bg.isConnected) {
+            return true;
+        }
+        if (bg) bg.removeAttribute(BG_ATTR);
+        if (routes.length >= 2) {
+            const prev = routes[routes.length - 2];
+            if (prev && prev !== activeRoute) {
+                prev.setAttribute(BG_ATTR, "1");
+                return true;
+            }
+        }
+        return false;
     }
 
     function injectStyles() {
@@ -70,7 +110,7 @@
                 to { opacity: 1; }
             }
             @keyframes imberioRmSheetIn {
-                from { opacity: 0; transform: translateY(24px) scale(0.965); }
+                from { opacity: 0; transform: translateY(22px) scale(0.968); }
                 to { opacity: 1; transform: translateY(0) scale(1); }
             }
 
@@ -78,7 +118,7 @@
                 display: none !important;
             }
 
-            /* Suppress Stremio route enter animation right after closing popup so background feels 100% continuous */
+            /* Suppress Stremio route enter animation right after closing popup */
             html.imberio-rm-no-flash .route-container,
             html.imberio-rm-no-flash .route-container * {
                 animation: none !important;
@@ -86,25 +126,23 @@
             }
 
             /* ================================================================
-               LIVE REAL-TIME UNDERLYING BACKGROUND (Option 2 Depth Zoom + Blur)
+               LIVE REAL-TIME UNDERLYING BACKGROUND (Locked scroll, Depth Zoom + Blur)
                ================================================================ */
-            html.imberio-route-modal-active.imberio-rm-live-bg .route-container:nth-last-child(2) {
+            html.imberio-route-modal-active.imberio-rm-live-bg .route-container[${BG_ATTR}="1"] {
                 display: block !important;
                 visibility: visible !important;
                 opacity: 1 !important;
-                position: fixed !important;
-                inset: 0 !important;
-                z-index: 1 !important;
                 pointer-events: none !important;
-                transform: scale(0.968) !important;
+                z-index: 1 !important;
+                overflow: hidden !important;
+                transform: scale(0.97) !important;
                 filter: blur(14px) brightness(0.52) saturate(1.12) !important;
                 transform-origin: center center !important;
                 will-change: transform, filter !important;
                 transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), filter 300ms cubic-bezier(0.22, 1, 0.36, 1) !important;
             }
 
-            /* Smoothly unblur & expand live background back to 1.0 as modal exits */
-            html.imberio-route-modal-active.imberio-rm-live-bg.imberio-route-modal-closing .route-container:nth-last-child(2) {
+            html.imberio-route-modal-active.imberio-rm-live-bg.imberio-route-modal-closing .route-container[${BG_ATTR}="1"] {
                 transform: scale(1) !important;
                 filter: blur(0px) brightness(1) saturate(1) !important;
                 transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1), filter 210ms cubic-bezier(0.22, 1, 0.36, 1) !important;
@@ -123,8 +161,11 @@
                 justify-content: center !important;
                 padding: 28px !important;
                 overflow: hidden !important;
-                animation: imberioRmBackdropIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
                 transition: opacity 200ms ease, background-color 200ms ease !important;
+            }
+
+            html.imberio-route-modal-active.imberio-rm-entering .route-container:last-child {
+                animation: imberioRmBackdropIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child {
@@ -163,8 +204,12 @@
                     0 36px 96px rgba(0, 0, 0, 0.78),
                     0 0 0 1px rgba(255, 255, 255, 0.05) inset !important;
                 overflow: hidden !important;
-                animation: imberioRmSheetIn 320ms cubic-bezier(0.16, 1, 0.3, 1);
                 transition: transform 200ms cubic-bezier(0.4, 0, 1, 1), opacity 180ms ease !important;
+            }
+
+            /* Play entrance animation ONLY on initial open, never when switching tabs */
+            html.imberio-route-modal-active.imberio-rm-entering .route-container:last-child > .route-content {
+                animation: imberioRmSheetIn 300ms cubic-bezier(0.16, 1, 0.3, 1);
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child > .route-content {
@@ -198,19 +243,32 @@
 
             html.imberio-route-modal-active .route-container:last-child > .route-content [class*="nav-content-container"] {
                 position: absolute !important;
-                top: 64px !important;
+                top: 56px !important;
                 left: 0 !important;
                 right: 0 !important;
                 bottom: 0 !important;
                 width: 100% !important;
-                height: calc(100% - 64px) !important;
+                height: calc(100% - 56px) !important;
                 margin: 0 !important;
             }
 
+            /* Hide scrollbars cleanly everywhere inside the popup (scrolling still works smoothly) */
+            html.imberio-route-modal-active .route-container:last-child > .route-content,
+            html.imberio-route-modal-active .route-container:last-child > .route-content * {
+                scrollbar-width: none !important;
+            }
+            html.imberio-route-modal-active .route-container:last-child > .route-content::-webkit-scrollbar,
+            html.imberio-route-modal-active .route-container:last-child > .route-content *::-webkit-scrollbar {
+                display: none !important;
+                width: 0 !important;
+                height: 0 !important;
+            }
+
             /* ================================================================
-               CENTERED INNER LAYOUT FOR SETTINGS & ADDONS (ZERO DEAD VOID)
+               CENTERED INNER LAYOUT FOR SETTINGS, ADDONS & PLUGINS
                ================================================================ */
-            html.imberio-route-modal-active[data-imberio-route-modal="settings"] .route-container:last-child > .route-content [class*="sections-container"] {
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"] .route-container:last-child > .route-content [class*="sections-container"],
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="sections-container"] {
                 padding-left: 36px !important;
                 padding-right: 36px !important;
                 align-items: center !important;
@@ -221,6 +279,18 @@
                 max-width: 720px !important;
                 margin-left: auto !important;
                 margin-right: auto !important;
+            }
+
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="sections-container"] > * {
+                width: 100% !important;
+                max-width: 960px !important;
+                margin-left: auto !important;
+                margin-right: auto !important;
+            }
+
+            /* In Plugins tab, hide the Settings left rail so Plugins fills the centered sheet cleanly */
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="side-menu-container"] {
+                display: none !important;
             }
 
             html.imberio-route-modal-active[data-imberio-route-modal="addons"] .route-container:last-child > .route-content [class*="addons-content"],
@@ -252,6 +322,8 @@
             const target = getModalRouteType(lastNonModalHash) ? "#/" : lastNonModalHash || "#/";
             document.documentElement.classList.remove("imberio-route-modal-closing");
             location.hash = target;
+            requestAnimationFrame(restoreUnderlyingScroll);
+            setTimeout(restoreUnderlyingScroll, 60);
         }, 210);
     }
 
@@ -266,15 +338,12 @@
         if (!host) {
             host = document.createElement("div");
             host.id = HEADER_HOST_ID;
-            host.style.cssText = "position:absolute;top:0;left:0;right:0;height:64px;z-index:25;";
+            host.style.cssText = "position:absolute;top:0;left:0;right:0;height:56px;z-index:25;pointer-events:none;";
             card.appendChild(host);
         }
         host.dataset.routeType = routeType;
 
         const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
-        const title = routeType === "addons" ? "Addons" : "Settings";
-        const sub = routeType === "addons" ? "Manage installed & community addons" : "Configure iMBerio & Stremio preferences";
-        const icon = routeType === "addons" ? ICON_ADDONS : ICON_SETTINGS;
 
         shadow.innerHTML = `
             <style>
@@ -282,56 +351,35 @@
                     all: initial;
                     display: block;
                     width: 100%;
-                    height: 64px;
+                    height: 56px;
                     font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
                 }
                 *, *::before, *::after { box-sizing: border-box; }
                 .hd {
-                    height: 64px;
-                    padding: 0 24px;
-                    display: grid;
-                    grid-template-columns: 1fr auto 1fr;
-                    align-items: center;
-                    gap: 14px;
-                    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-                    background: rgba(17, 15, 33, 0.86);
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
-                }
-                .left {
-                    display: flex;
-                    align-items: center;
-                    gap: 12px;
-                    min-width: 0;
-                }
-                .badge {
-                    width: 36px;
-                    height: 36px;
-                    border-radius: 11px;
-                    background: rgba(123, 91, 245, 0.2);
-                    border: 1px solid rgba(167, 139, 250, 0.36);
-                    color: #c7b8ff;
+                    height: 56px;
+                    padding: 0 20px;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    flex: 0 0 auto;
+                    background: transparent;
+                    pointer-events: none;
                 }
-                .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-                .title { font-size: 16.5px; font-weight: 700; color: #ffffff; letter-spacing: -0.015em; line-height: 1.2; }
-                .sub { font-size: 11.5px; color: rgba(255, 255, 255, 0.5); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
                 .switcher {
+                    pointer-events: auto;
                     display: inline-flex;
                     align-items: center;
                     gap: 4px;
                     padding: 4px;
-                    border-radius: 12px;
-                    background: rgba(255, 255, 255, 0.05);
-                    border: 1px solid rgba(255, 255, 255, 0.08);
+                    border-radius: 13px;
+                    background: rgba(255, 255, 255, 0.055);
+                    border: 1px solid rgba(255, 255, 255, 0.09);
+                    backdrop-filter: blur(12px);
+                    -webkit-backdrop-filter: blur(12px);
                 }
                 .sw-btn {
                     border: 0;
                     border-radius: 9px;
-                    padding: 6px 14px;
+                    padding: 6px 16px;
                     background: transparent;
                     color: rgba(255, 255, 255, 0.62);
                     font-size: 12.5px;
@@ -342,73 +390,22 @@
                 }
                 .sw-btn:hover {
                     color: #ffffff;
-                    background: rgba(255, 255, 255, 0.06);
+                    background: rgba(255, 255, 255, 0.07);
                 }
                 .sw-btn.active {
                     background: #7b5bf5;
                     color: #ffffff;
-                    box-shadow: 0 4px 14px rgba(123, 91, 245, 0.36);
-                }
-                .right {
-                    display: flex;
-                    align-items: center;
-                    justify-content: flex-end;
-                    gap: 10px;
-                }
-                .esc {
-                    padding: 3px 7px;
-                    border-radius: 6px;
-                    background: rgba(255, 255, 255, 0.05);
-                    border: 1px solid rgba(255, 255, 255, 0.09);
-                    color: rgba(255, 255, 255, 0.45);
-                    font-size: 10.5px;
-                    font-weight: 700;
-                    letter-spacing: 0.04em;
-                }
-                .close {
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 50%;
-                    border: 1px solid rgba(255, 255, 255, 0.1);
-                    background: rgba(255, 255, 255, 0.05);
-                    color: rgba(255, 255, 255, 0.75);
-                    cursor: pointer;
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-                    outline: none;
-                }
-                .close:hover {
-                    background: rgba(255, 255, 255, 0.15);
-                    border-color: rgba(255, 255, 255, 0.24);
-                    color: #ffffff;
+                    box-shadow: 0 4px 14px rgba(123, 91, 245, 0.38);
                 }
             </style>
             <div class="hd">
-                <div class="left">
-                    <div class="badge">${icon}</div>
-                    <div class="txt">
-                        <div class="title">${title}</div>
-                        <div class="sub">${sub}</div>
-                    </div>
-                </div>
                 <div class="switcher">
                     <button type="button" class="sw-btn ${routeType === "settings" ? "active" : ""}" data-route="#/settings">Settings</button>
                     <button type="button" class="sw-btn ${routeType === "addons" ? "active" : ""}" data-route="#/addons">Addons</button>
-                </div>
-                <div class="right">
-                    <span class="esc">ESC</span>
-                    <button type="button" class="close" id="rm-close" title="Close (Esc)">${ICON_CLOSE}</button>
+                    <button type="button" class="sw-btn ${routeType === "plugins" ? "active" : ""}" data-route="#/settings/enhanced/plugins">Plugins</button>
                 </div>
             </div>
         `;
-
-        shadow.getElementById("rm-close")?.addEventListener("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            closeRouteModal();
-        });
 
         shadow.querySelectorAll(".sw-btn").forEach((btn) => {
             btn.addEventListener("click", (e) => {
@@ -423,8 +420,9 @@
     }
 
     function syncLiveBgClass() {
-        const live = hasLiveUnderlyingRoute();
+        const live = ensureUnderlyingBgMarked();
         document.documentElement.classList.toggle("imberio-rm-live-bg", live);
+        if (live) restoreUnderlyingScroll();
     }
 
     function syncState() {
@@ -432,13 +430,31 @@
         injectStyles();
         const routeType = getModalRouteType(location.hash);
         if (routeType) {
+            const isFreshOpen = !wasModalOpen;
+            wasModalOpen = true;
             closingModal = false;
             if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
             document.documentElement.classList.remove("imberio-route-modal-closing");
             document.documentElement.classList.add("imberio-route-modal-active");
             document.documentElement.dataset.imberioRouteModal = routeType;
+
+            if (isFreshOpen) {
+                document.documentElement.classList.add("imberio-rm-entering");
+                if (enterTimer) clearTimeout(enterTimer);
+                enterTimer = setTimeout(() => {
+                    enterTimer = null;
+                    document.documentElement.classList.remove("imberio-rm-entering");
+                }, 340);
+            } else {
+                document.documentElement.classList.remove("imberio-rm-entering");
+            }
+
             syncLiveBgClass();
             ensureModalHeader(routeType);
+            requestAnimationFrame(() => {
+                if (!active) return;
+                restoreUnderlyingScroll();
+            });
             setTimeout(() => {
                 if (!active) return;
                 const cur = getModalRouteType(location.hash);
@@ -446,7 +462,7 @@
                     syncLiveBgClass();
                     ensureModalHeader(cur);
                 }
-            }, 120);
+            }, 100);
             setTimeout(() => {
                 if (!active) return;
                 const cur = getModalRouteType(location.hash);
@@ -454,15 +470,24 @@
                     syncLiveBgClass();
                     ensureModalHeader(cur);
                 }
-            }, 420);
+            }, 380);
         } else {
+            wasModalOpen = false;
             closingModal = false;
             if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+            if (enterTimer) { clearTimeout(enterTimer); enterTimer = null; }
             if (location.hash) lastNonModalHash = location.hash;
-            document.documentElement.classList.remove("imberio-route-modal-active", "imberio-route-modal-closing", "imberio-rm-live-bg");
+            document.documentElement.classList.remove(
+                "imberio-route-modal-active",
+                "imberio-route-modal-closing",
+                "imberio-rm-entering",
+                "imberio-rm-live-bg"
+            );
             delete document.documentElement.dataset.imberioRouteModal;
             document.documentElement.style.removeProperty("--imberio-rm-backdrop-img");
             document.querySelectorAll(`#${HEADER_HOST_ID}`).forEach((el) => el.remove());
+            document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
+            requestAnimationFrame(restoreUnderlyingScroll);
         }
     }
 
@@ -477,7 +502,7 @@
 
     function onClick(e) {
         if (!active) return;
-        // Fallback snapshot capture only if needed; live underlying route is preferred
+        // Snapshot the underlying route & scroll positions right before opening the popup
         if (!getModalRouteType(location.hash) && !capturingBackdrop) {
             const targetEl = e.target;
             const link = targetEl && targetEl.closest ? targetEl.closest('a[href="#/addons"], a[href^="#/addons/"], a[href="#/settings"], a[href^="#/settings/"]') : null;
@@ -486,6 +511,7 @@
                 e.preventDefault();
                 e.stopPropagation();
                 capturingBackdrop = true;
+                snapshotUnderlyingRoute();
                 document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
                 document.body.click();
                 requestAnimationFrame(() => {
@@ -532,8 +558,10 @@
     window.__imberioPopupPanelsEnabled = true;
     window.__imberioPopupPanelsCleanup = function () {
         active = false;
+        wasModalOpen = false;
         closingModal = false;
         if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        if (enterTimer) { clearTimeout(enterTimer); enterTimer = null; }
         if (noFlashTimer) { clearTimeout(noFlashTimer); noFlashTimer = null; }
         window.__imberioPopupPanelsEnabled = false;
         window.removeEventListener("hashchange", syncState);
@@ -541,10 +569,17 @@
         window.removeEventListener("click", onClick, true);
         window.removeEventListener("keydown", onKeyDown);
         document.getElementById(STYLE_ID)?.remove();
-        document.documentElement.classList.remove("imberio-route-modal-active", "imberio-route-modal-closing", "imberio-rm-live-bg", "imberio-rm-no-flash");
+        document.documentElement.classList.remove(
+            "imberio-route-modal-active",
+            "imberio-route-modal-closing",
+            "imberio-rm-entering",
+            "imberio-rm-live-bg",
+            "imberio-rm-no-flash"
+        );
         delete document.documentElement.dataset.imberioRouteModal;
         document.documentElement.style.removeProperty("--imberio-rm-backdrop-img");
         document.querySelectorAll(`#${HEADER_HOST_ID}`).forEach((el) => el.remove());
+        document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
     };
 
     if (!getModalRouteType(location.hash) && location.hash) {
