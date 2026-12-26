@@ -1,8 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import DiscordPresence from "../core/DiscordPresence";
 import { discordTracker } from "./ui/discordTracker";
-import EmbeddedSubtitles from "./ui/EmbeddedSubtitles";
-import AudioTracks from "./ui/AudioTracks";
 import VolumePersistency from "../utils/VolumePersistency";
 import { STORAGE_KEYS, IPC_CHANNELS } from "../constants";
 
@@ -23,13 +21,21 @@ import { downloadsAPI } from "./api/downloads";
 import { pluginLogger } from "./api/pluginLogger";
 import Helpers from "../utils/Helpers";
 import { setupMpvShellBridge, isEmbeddedMpvEnabled } from "./ui/mpvShellBridge";
+import { setupMpvPlaybackState } from "./ui/mpvPlaybackState";
+import { installProfileStorageSyncBridge, setupEscExitFullscreenSync } from "./ui/profileSyncBridge";
 import { setupTransparencyBridge } from "./ui/transparencyBridge";
 import { setupVideoBridge, ensureBridgeVideo, exposePipBridge } from "./ui/videoBridge";
 import { setupChapterMarkers, setChapterMarkersEnabledState } from "./ui/player/chapterMarkers";
 import { setupShaderControls, setShaderControlsState } from "./ui/player/shaderControls";
+import { setupAudioControls, setAudioModeState } from "./ui/player/audioControls";
+import { setupNextEpisodePreloader } from "./ui/player/nextEpisodePreloader";
 import { setupStatsOverlay } from "./ui/player/statsOverlay";
 import { setupThumbnailPreview, setThumbnailPreviewEnabledState } from "./ui/player/thumbnailPreview";
 import { setupSubtitleSizeControl, setSubtitleScaleState, setSubtitleSizeStepState } from "./ui/player/subtitleSizeControl";
+import { setupSubtitleFontControl, setSubtitleFontState, setSubtitleFontOverrideAssState } from "./ui/player/subtitleFontControl";
+import { setupSubtitleSyncControl, installSubSyncPageBridge } from "./ui/player/subtitleSyncControl";
+import { installStremioToastBridge } from "./ui/stremioToastBridge";
+import { setupPreloadTestBridge } from "./ui/testBridgePreload";
 import { setupKeyboardNavigationFix } from "./ui/keyboardNavFix";
 import { setupCustomShortcuts } from "./ui/customShortcuts";
 import { setupControllerShim, setNativeGamepadSuppressed } from "./ui/controller/controllerShim";
@@ -38,9 +44,12 @@ import { setupControllerBadges } from "./ui/controller/controllerBadges";
 import { ControllerHostAdapter, HostControllerEvent } from "../interfaces/ControllerTypes";
 
 // Install Stremio Native Shell IPC + Zero-Copy SharedTexture Canvas receiver BEFORE Stremio Web boots.
+installProfileStorageSyncBridge();
 const embeddedMpvActive = setupMpvShellBridge();
 if (embeddedMpvActive) {
+    setupMpvPlaybackState();
     exposePipBridge();
+    installSubSyncPageBridge();
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => setupTransparencyBridge(), { once: true });
     } else {
@@ -204,21 +213,6 @@ function parseRuntime(runtime: string | undefined): number | undefined {
     return match ? parseInt(match[1]) * 60 : undefined;
 }
 
-function syncEscExitFullscreenSetting(): void {
-    try {
-        const raw = localStorage.getItem('profile');
-        if (!raw) {
-            ipcRenderer.send(IPC_CHANNELS.SET_ESC_EXIT_FULLSCREEN, true);
-            return;
-        }
-        const parsed = JSON.parse(raw);
-        const enabled = parsed?.settings?.escExitFullscreen !== false;
-        ipcRenderer.send(IPC_CHANNELS.SET_ESC_EXIT_FULLSCREEN, enabled);
-    } catch {
-        ipcRenderer.send(IPC_CHANNELS.SET_ESC_EXIT_FULLSCREEN, true);
-    }
-}
-
 const ASPECT_RATIO_CYCLE: Array<{ id: string; label: string }> = [
     { id: 'default', label: 'Default (Auto)' },
     { id: '16:9', label: '16:9' },
@@ -230,7 +224,8 @@ const ASPECT_RATIO_CYCLE: Array<{ id: string; label: string }> = [
 let currentAspectRatioId = 'default';
 
 window.addEventListener("load", () => {
-    Helpers.patchReactDom();
+    void installStremioToastBridge();
+    setupPreloadTestBridge();
     initializeUserSettings();
     initExternalPlayerSync();
     const electronControllerAdapter: ControllerHostAdapter = {
@@ -247,37 +242,34 @@ window.addEventListener("load", () => {
     };
     controllerEngine.init(electronControllerAdapter, setNativeGamepadSuppressed);
     setupControllerBadges();
-    syncEscExitFullscreenSetting();
+    setupEscExitFullscreenSync();
     ipcRenderer.send(IPC_CHANNELS.SET_AUTOKILL_SERVICE, localStorage.getItem(STORAGE_KEYS.AUTOKILL_SERVICE) !== "false");
     reloadServer();
     applyUserTheme();
 
-    window.addEventListener("storage", (e) => {
-        if (!e.key || e.key === "profile") {
-            syncEscExitFullscreenSetting();
-        }
-    });
-    document.addEventListener("click", () => {
-        if (location.href.includes("#/settings")) {
-            setTimeout(syncEscExitFullscreenSetting, 150);
-        }
-    }, true);
-
     if (embeddedMpvActive) {
+        VolumePersistency.initMpv();
         setupTransparencyBridge();
         setupVideoBridge();
         setupPluginPlayerApi();
         setupChapterMarkers();
         setupShaderControls();
+        setupAudioControls();
+        setupNextEpisodePreloader();
         setupStatsOverlay();
         setupThumbnailPreview();
         setupSubtitleSizeControl();
+        setupSubtitleFontControl();
+        setupSubtitleSyncControl();
         mpvPlayerAPI.getPlayerPrefs().then((prefs) => {
             setThumbnailPreviewEnabledState(prefs.thumbnailPreview);
             setChapterMarkersEnabledState(prefs.chapterMarkers);
             setShaderControlsState(prefs.shaderPreset, prefs.shaderPresets);
+            setAudioModeState(prefs.audioMode);
             setSubtitleScaleState(prefs.subScale ?? null);
             setSubtitleSizeStepState(prefs.subSizeStep);
+            setSubtitleFontState(prefs.subFont ?? null);
+            setSubtitleFontOverrideAssState(Boolean(prefs.subFontOverrideAss));
             if (prefs.aspectRatio) {
                 currentAspectRatioId = prefs.aspectRatio;
             }
@@ -310,18 +302,14 @@ window.addEventListener("load", () => {
         checkSettings();
 
     window.addEventListener("hashchange", () => {
-        syncEscExitFullscreenSetting();
         if (isTransparencyEnabled) addTitleBar();
         checkSettings();
         checkExternalPlayer();
         if (isEmbeddedMpvEnabled()) {
             ensureBridgeVideo();
         } else {
-            // HTML5 fallback workarounds when libmpv is unavailable
-            EmbeddedSubtitles.checkWatching();
-            AudioTracks.checkWatching();
+            VolumePersistency.checkWatching();
         }
-        VolumePersistency.checkWatching();
     });
 
     window.addEventListener('popstate', () => {
