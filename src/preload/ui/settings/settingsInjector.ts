@@ -19,6 +19,7 @@ import {
 } from "../../../utils/icons";
 import { modController } from "../mod/modController";
 import { setupModCatalog } from "../mod/modBrowser";
+import { mountEmbeddedPluginsUI } from "../mod/pluginsModal";
 
 // The pages are built asynchronously (they wait for Stremio's settings page to render), so a second
 // hashchange arriving meanwhile must not start another build.
@@ -44,7 +45,6 @@ export function checkSettings() {
         }
     };
     const themesList = safeList(properties.themesPath, FILE_EXTENSIONS.THEME);
-    const pluginsList = safeList(properties.pluginsPath, FILE_EXTENSIONS.PLUGIN);
 
     logger.info("Adding 'Enhanced' sections...");
     settingsBuilder.addSection("enhanced", CHANNEL.appName);
@@ -67,10 +67,6 @@ export function checkSettings() {
     settingsBuilder.addCategory("Client Updates", "enhanced", getUpdateIcon(), "updates");
     
     settingsBuilder.addButton("Open Themes Folder", "openthemesfolderBtn", SELECTORS.THEMES_CATEGORY, "themes");
-    settingsBuilder.addButtons([
-        { title: "Open Plugins Folder", id: "openpluginsfolderBtn" },
-        { title: "Toggle All Plugins", id: "toggleallpluginsBtn" },
-    ], SELECTORS.PLUGINS_CATEGORY, "plugins");
 
     Helpers.waitForElm(SELECTORS.THEMES_CATEGORY).then(() => {
         const isCurrentThemeDefault = localStorage.getItem(STORAGE_KEYS.CURRENT_THEME) === "Default";
@@ -90,13 +86,13 @@ export function checkSettings() {
         setupModCatalog("theme");
     }).catch(err => logger.error("Failed to setup themes: " + err));
     
-    pluginsList.forEach(plugin => {
-        const metaData = ExtractMetaData.extractMetadataFromFile(join(properties.pluginsPath, plugin));
-        if (metaData) {
-            settingsBuilder.addItem("plugin", plugin, { ...metaData });
+    Helpers.waitForElm(SELECTORS.PLUGINS_CATEGORY).then((el) => {
+        const pluginsCat = el as HTMLElement | null;
+        if (pluginsCat) {
+            pluginsCat.innerHTML = "";
+            mountEmbeddedPluginsUI(pluginsCat);
         }
-    });
-    Helpers.waitForElm(SELECTORS.PLUGINS_CATEGORY).then(() => setupModCatalog("plugin"));
+    }).catch(err => logger.error("Failed to mount embedded plugins UI: " + err));
     
     modController.bindTogglePluginListener();
     modController.bindPluginOptionsListeners();

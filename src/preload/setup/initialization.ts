@@ -7,8 +7,7 @@ import Helpers from "../../utils/Helpers";
 import logger from "../../utils/logger";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
-import { openPluginsModal } from "../ui/mod/pluginsModal";
-import { setupRouteModals, isPopupPanelsEnabled } from "../ui/mod/routeModal";
+import { setupRouteModals } from "../ui/mod/routeModal";
 import { setupPluginUpdateBadge } from "../ui/mod/pluginUpdateBadge";
 import { getPluginIcon } from "../../utils/icons";
 
@@ -144,18 +143,14 @@ function injectAccountMenuPluginsItem(): void {
         }
         if (!replacedLabel) pluginsEl.appendChild(document.createTextNode("Plugins"));
 
+        pluginsEl.setAttribute("href", "#/settings/enhanced/plugins");
         pluginsEl.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            // Close the account dropdown smoothly
+            // Close the account dropdown smoothly and open Plugins via the unified route
             document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
             document.body.click();
-            // Open standalone Plugins popup when Popup Panels plugin is enabled, otherwise default Settings -> Plugins
-            if (isPopupPanelsEnabled()) {
-                openPluginsModal();
-            } else {
-                location.hash = "#/settings/enhanced/plugins";
-            }
+            location.hash = "#/settings/enhanced/plugins";
         });
 
         parent.insertBefore(pluginsEl, el);

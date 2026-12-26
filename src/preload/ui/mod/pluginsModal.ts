@@ -13,6 +13,7 @@ import type { ModMetaData } from "../../../components/marketplace-item/marketpla
 const logger = getLogger("PluginsModal");
 
 const HOST_ID = "imberio-plugins-modal-host";
+const EMBEDDED_HOST_ID = "imberio-plugins-embedded-host";
 
 interface InstalledPluginEntry {
     fileName: string;
@@ -846,30 +847,43 @@ export function openPluginsModal(skipEntrance = false): void {
     }
 }
 
-function ensureShell(): ShadowRoot {
-    let host = document.getElementById(HOST_ID);
-    if (host?.shadowRoot && host.shadowRoot.getElementById("pm-sheet")) {
-        return host.shadowRoot;
-    }
-
+export function mountEmbeddedPluginsUI(container: HTMLElement): void {
+    let host = container.querySelector<HTMLElement>(`#${EMBEDDED_HOST_ID}`);
     if (!host) {
         host = document.createElement("div");
-        host.id = HOST_ID;
-        document.body.appendChild(host);
+        host.id = EMBEDDED_HOST_ID;
+        host.style.cssText = "display:block;width:100%;";
+        container.appendChild(host);
     }
-    const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
 
-    shadow.innerHTML = `
-        <style>${getShadowStyles()}</style>
-        <div class="backdrop" id="pm-backdrop">
-            <div class="sheet" id="pm-sheet">
-                <div class="hd">
-                    <div class="switcher">
-                        <button type="button" class="sw-btn" data-pm-route="#/settings">Settings</button>
-                        <button type="button" class="sw-btn" data-pm-route="#/addons">Addons</button>
-                        <button type="button" class="sw-btn active" data-pm-route="#/plugins">Plugins</button>
-                    </div>
-                </div>
+    const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+    if (!shadow.getElementById("pm-sheet")) {
+        shadow.innerHTML = `
+            <style>
+                ${getShadowStyles()}
+                :host {
+                    position: static !important;
+                    inset: auto !important;
+                    z-index: auto !important;
+                    display: block !important;
+                    width: 100% !important;
+                }
+                .embed-shell {
+                    width: 100%;
+                    display: flex;
+                    flex-direction: column;
+                }
+                .embed-shell .bar {
+                    padding: 4px 0 18px;
+                    background: transparent;
+                    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+                }
+                .embed-shell .body {
+                    padding: 20px 0 32px;
+                    overflow: visible;
+                }
+            </style>
+            <div class="embed-shell" id="pm-sheet">
                 <div class="bar">
                     <div class="search-wrap">
                         <span class="search-ico">${ICON_SEARCH}</span>
@@ -887,22 +901,16 @@ function ensureShell(): ShadowRoot {
                 </div>
                 <div class="body" id="pm-body"></div>
             </div>
-        </div>
-    `;
-
-    const backdrop = shadow.getElementById("pm-backdrop");
-    if (backdrop) {
-        backdrop.addEventListener("mousedown", (e) => {
-            backdropDownOnBackdrop = e.target === backdrop;
-        });
-        backdrop.addEventListener("click", (e) => {
-            if (e.target === backdrop && backdropDownOnBackdrop) {
-                closePluginsModal();
-            }
-            backdropDownOnBackdrop = false;
-        });
+        `;
+        bindSheetInteractions(shadow);
     }
 
+    modalState.query = "";
+    updateModalUI(false);
+    void refreshModalData(false);
+}
+
+function bindSheetInteractions(shadow: ShadowRoot): void {
     const searchInput = shadow.getElementById("pm-search") as HTMLInputElement | null;
     if (searchInput) {
         const stopKey = (e: KeyboardEvent) => {
@@ -970,7 +978,6 @@ function ensureShell(): ShadowRoot {
                 entry.enabled = true;
                 modalState.statusText = `Enabled ${entry.name}`;
             }
-            // Smooth in-place toggle without rebuilding the grid
             toggleBtn.classList.toggle("on", entry.enabled);
             toggleBtn.title = entry.enabled ? "Disable plugin" : "Enable plugin";
             const dot = toggleBtn.closest(".card")?.querySelector(".status-dot");
@@ -1043,17 +1050,88 @@ function ensureShell(): ShadowRoot {
             }
         }
     });
+}
 
+function ensureShell(): ShadowRoot {
+    let host = document.getElementById(HOST_ID);
+    if (host?.shadowRoot && host.shadowRoot.getElementById("pm-sheet")) {
+        return host.shadowRoot;
+    }
+
+    if (!host) {
+        host = document.createElement("div");
+        host.id = HOST_ID;
+        document.body.appendChild(host);
+    }
+    const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+
+    shadow.innerHTML = `
+        <style>${getShadowStyles()}</style>
+        <div class="backdrop" id="pm-backdrop">
+            <div class="sheet" id="pm-sheet">
+                <div class="hd">
+                    <div class="switcher">
+                        <button type="button" class="sw-btn" data-pm-route="#/settings">Settings</button>
+                        <button type="button" class="sw-btn" data-pm-route="#/addons">Addons</button>
+                        <button type="button" class="sw-btn active" data-pm-route="#/plugins">Plugins</button>
+                    </div>
+                </div>
+                <div class="bar">
+                    <div class="search-wrap">
+                        <span class="search-ico">${ICON_SEARCH}</span>
+                        <input id="pm-search" class="search" type="search" placeholder="Search plugins..." spellcheck="false" />
+                    </div>
+                    <div class="tabs">
+                        <button type="button" class="tab active" data-pm-filter="all">All <span class="tab-count" id="pm-cnt-all">0</span></button>
+                        <button type="button" class="tab" data-pm-filter="installed">Installed <span class="tab-count" id="pm-cnt-installed">0</span></button>
+                        <button type="button" class="tab" data-pm-filter="available">Available <span class="tab-count" id="pm-cnt-available">0</span></button>
+                    </div>
+                    <div class="hd-acts">
+                        <button type="button" class="btn primary" id="pm-refresh-btn" data-pm-refresh="1">${ICON_REFRESH} Refresh</button>
+                        <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
+                    </div>
+                </div>
+                <div class="body" id="pm-body"></div>
+            </div>
+        </div>
+    `;
+
+    const backdrop = shadow.getElementById("pm-backdrop");
+    if (backdrop) {
+        backdrop.addEventListener("mousedown", (e) => {
+            backdropDownOnBackdrop = e.target === backdrop;
+        });
+        backdrop.addEventListener("click", (e) => {
+            if (e.target === backdrop && backdropDownOnBackdrop) {
+                closePluginsModal();
+            }
+            backdropDownOnBackdrop = false;
+        });
+    }
+
+    bindSheetInteractions(shadow);
     return shadow;
 }
 
 function updateModalUI(animateSwap: boolean): void {
-    if (!modalState.open) {
+    const embeddedHost = document.getElementById(EMBEDDED_HOST_ID);
+    const embeddedShadow = embeddedHost?.isConnected ? embeddedHost.shadowRoot : null;
+
+    if (!modalState.open && !embeddedShadow) {
         document.getElementById(HOST_ID)?.remove();
         return;
     }
 
-    const shadow = ensureShell();
+    const targets: ShadowRoot[] = [];
+    if (embeddedShadow) targets.push(embeddedShadow);
+    if (modalState.open) targets.push(ensureShell());
+
+    for (const shadow of targets) {
+        renderIntoShadow(shadow, animateSwap);
+    }
+}
+
+function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
 
     // Update subtitle
     const subEl = shadow.getElementById("pm-sub");

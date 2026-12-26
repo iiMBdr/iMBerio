@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.2.0
+ * @version 2.3.0
  * @author iiMBdr
  * @default false
- * @changelog Unified Plugins tab with the 3-column Plugins card UI inside the exact same Cinema Floating Sheet with zero re-animation when switching between Settings, Addons, and Plugins.
+ * @changelog Unified Settings, Addons, and Plugins as native routes inside one Cinema Floating Sheet with centered 3-column Plugins grid and zero duplicate modals.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -283,13 +283,16 @@
 
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="sections-container"] > * {
                 width: 100% !important;
-                max-width: 960px !important;
+                max-width: 1080px !important;
                 margin-left: auto !important;
                 margin-right: auto !important;
             }
 
-            /* In Plugins tab, hide the Settings left rail so Plugins fills the centered sheet cleanly */
-            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="side-menu-container"] {
+            /* In Plugins tab, hide the Settings left rail & redundant iMBerio title so the 3-column Plugins grid fills the centered sheet cleanly */
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="side-menu-container"],
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content #enhanced > [class*="section-label"],
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content #enhanced > [class*="heading"],
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content .enhanced-page-container > [class*="section-label"] {
                 display: none !important;
             }
 
@@ -412,23 +415,7 @@
                 e.preventDefault();
                 e.stopPropagation();
                 const target = btn.getAttribute("data-route");
-                if (!target) return;
-                if (target === "#/settings/enhanced/plugins" && document.documentElement.dataset.imberioUnifiedPlugins === "1") {
-                    // Seamlessly hand off to the unified 3-column Plugins modal inside the exact same sheet frame
-                    const returnHash = getModalRouteType(lastNonModalHash) ? "#/" : lastNonModalHash || "#/";
-                    document.documentElement.classList.add("imberio-rm-no-flash");
-                    if (noFlashTimer) clearTimeout(noFlashTimer);
-                    noFlashTimer = setTimeout(() => {
-                        noFlashTimer = null;
-                        document.documentElement.classList.remove("imberio-rm-no-flash");
-                    }, 320);
-                    window.dispatchEvent(new Event("imberio:open-plugins-modal-seamless"));
-                    if (location.hash !== returnHash) {
-                        location.hash = returnHash;
-                    }
-                    return;
-                }
-                if (location.hash !== target) {
+                if (target && location.hash !== target) {
                     location.hash = target;
                 }
             });
