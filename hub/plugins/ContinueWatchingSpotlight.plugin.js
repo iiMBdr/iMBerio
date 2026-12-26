@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.5
+ * @version 1.1.6
  * @author iiMBdr
  * @default false
- * @changelog Added a cinematic top & edge vignette over the Spotlight artwork so the top search bar and right-side navbar icons always stay crisp even on bright backgrounds.
+ * @changelog Keep the Continue Watching Spotlight mounted behind Popup Panels when opening Settings or Addons so the Home background never jumps or shifts.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -775,6 +775,20 @@
         ensureGlobalStyle();
 
         if (!isBoardRoute()) {
+            const cleanHash = (location.hash || "").split("?")[0].toLowerCase();
+            const isPopupRoute =
+                cleanHash === "#/settings" ||
+                cleanHash.startsWith("#/settings/") ||
+                cleanHash === "#/addons" ||
+                cleanHash.startsWith("#/addons/");
+            if (
+                isPopupRoute &&
+                (window.__imberioPopupPanelsEnabled ||
+                    document.documentElement.classList.contains("imberio-route-modal-active"))
+            ) {
+                // Keep the Spotlight hero alive on the underlying Home board behind Popup Panels
+                return;
+            }
             document.getElementById(HOST_ID)?.remove();
             return;
         }

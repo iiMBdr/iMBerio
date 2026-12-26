@@ -7,7 +7,6 @@ import Helpers from "../../../utils/Helpers";
 import { FILE_EXTENSIONS, STORAGE_KEYS } from "../../../constants";
 import { modController } from "./modController";
 import { reloadAppClean, setPendingPluginUpdates } from "./pluginUpdateBadge";
-import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import type { ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
 
@@ -67,7 +66,6 @@ const ICON_REFRESH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none
 const ICON_FOLDER = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>`;
 const ICON_TRASH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`;
 const ICON_DOWNLOAD = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>`;
-const ICON_CLOSE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
 
 function escapeHtml(text: string): string {
     return String(text || "")
@@ -113,21 +111,28 @@ function getShadowStyles(): string {
         .backdrop {
             position: fixed;
             inset: 0;
-            background: rgba(8, 7, 16, 0.76);
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
+            background: rgba(6, 5, 14, 0.46);
             display: flex;
             align-items: center;
             justify-content: center;
             padding: 28px;
-            animation: fadeIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
+            animation: fadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+            transition: opacity 200ms ease, background-color 200ms ease;
+        }
+        .backdrop.no-anim {
+            animation: none !important;
+        }
+        .backdrop.closing {
+            opacity: 0;
+            background: rgba(6, 5, 14, 0);
+            pointer-events: none;
         }
         @keyframes fadeIn {
             from { opacity: 0; }
             to { opacity: 1; }
         }
         @keyframes sheetIn {
-            from { opacity: 0; transform: translateY(10px) scale(0.985); }
+            from { opacity: 0; transform: translateY(22px) scale(0.968); }
             to { opacity: 1; transform: translateY(0) scale(1); }
         }
         @keyframes tabSwap {
@@ -138,31 +143,74 @@ function getShadowStyles(): string {
             to { transform: rotate(360deg); }
         }
         .sheet {
-            width: min(1520px, 84vw);
-            height: min(900px, 84vh);
+            width: min(1180px, 86vw);
+            height: min(860px, 84vh);
+            max-width: 88vw;
+            max-height: 86vh;
             display: flex;
             flex-direction: column;
-            border-radius: 20px;
+            border-radius: 24px;
             background:
-                radial-gradient(640px 220px at 0% 0%, rgba(123, 91, 245, 0.14), transparent 70%),
-                #110f1f;
-            border: 1px solid rgba(255, 255, 255, 0.09);
+                radial-gradient(620px 210px at 50% 0%, rgba(123, 91, 245, 0.22), transparent 72%),
+                #110f21;
+            border: 1px solid rgba(167, 139, 250, 0.2);
             box-shadow:
-                0 32px 96px rgba(0, 0, 0, 0.78),
-                0 0 0 1px rgba(123, 91, 245, 0.12) inset;
+                0 36px 96px rgba(0, 0, 0, 0.78),
+                0 0 0 1px rgba(255, 255, 255, 0.05) inset;
             overflow: hidden;
-            animation: sheetIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+            animation: sheetIn 300ms cubic-bezier(0.16, 1, 0.3, 1);
+            transition: transform 200ms cubic-bezier(0.4, 0, 1, 1), opacity 180ms ease;
+        }
+        .backdrop.no-anim .sheet {
+            animation: none !important;
+        }
+        .backdrop.closing .sheet {
+            opacity: 0;
+            transform: translateY(20px) scale(0.965);
         }
 
-        /* Header */
+        /* Minimal Floating Switcher Header (exact match to Popup Panels Option 2) */
         .hd {
             flex: 0 0 auto;
+            height: 56px;
             display: flex;
             align-items: center;
-            justify-content: space-between;
-            gap: 16px;
-            padding: 20px 26px 18px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+            justify-content: center;
+            padding: 0 20px;
+            background: transparent;
+        }
+        .switcher {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px;
+            border-radius: 13px;
+            background: rgba(255, 255, 255, 0.055);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+        }
+        .sw-btn {
+            border: 0;
+            border-radius: 9px;
+            padding: 6px 16px;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.62);
+            font-size: 12.5px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.16s ease, color 0.16s ease;
+            outline: none;
+        }
+        .sw-btn:hover {
+            color: #ffffff;
+            background: rgba(255, 255, 255, 0.07);
+        }
+        .sw-btn.active {
+            background: #7b5bf5;
+            color: #ffffff;
+            box-shadow: 0 4px 14px rgba(123, 91, 245, 0.38);
         }
         .title-wrap {
             display: flex;
@@ -419,6 +467,7 @@ function getShadowStyles(): string {
             min-height: 0;
             overflow-y: auto;
             padding: 20px 26px 26px;
+            scrollbar-width: none;
         }
         .body-inner {
             display: flex;
@@ -429,20 +478,10 @@ function getShadowStyles(): string {
             animation: tabSwap 160ms cubic-bezier(0.16, 1, 0.3, 1);
         }
         .body::-webkit-scrollbar {
-            width: 8px;
+            display: none;
+            width: 0;
+            height: 0;
         }
-        .body::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        .body::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.14);
-            border-radius: 99px;
-            border: 2px solid transparent;
-            background-clip: content-box;
-        }
-        .body::-webkit-scrollbar-thumb:hover {
-            background: rgba(255, 255, 255, 0.26);
-            border: 2px solid transparent;
             background-clip: content-box;
         }
         .section {
@@ -712,15 +751,87 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
     }
 }
 
-export function closePluginsModal(): void {
-    modalState.open = false;
-    document.getElementById(HOST_ID)?.remove();
+const PM_BG_STYLE_ID = "imberio-pm-bg-css";
+let pmCloseTimer: ReturnType<typeof setTimeout> | null = null;
+let unifiedListenersBound = false;
+
+function ensurePmBgStyle(): void {
+    if (document.getElementById(PM_BG_STYLE_ID)) return;
+    const st = document.createElement("style");
+    st.id = PM_BG_STYLE_ID;
+    st.textContent = `
+        html.imberio-pm-open .route-container:last-child {
+            transform: scale(0.97) !important;
+            filter: blur(14px) brightness(0.52) saturate(1.12) !important;
+            transform-origin: center center !important;
+            transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), filter 300ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+            pointer-events: none !important;
+        }
+        html.imberio-pm-open.imberio-pm-closing .route-container:last-child {
+            transform: scale(1) !important;
+            filter: blur(0px) brightness(1) saturate(1) !important;
+            transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1), filter 210ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+        }
+    `;
+    (document.head || document.documentElement).appendChild(st);
 }
 
-export function openPluginsModal(): void {
+function bindUnifiedPluginsBridge(): void {
+    if (unifiedListenersBound) return;
+    unifiedListenersBound = true;
+    document.documentElement.dataset.imberioUnifiedPlugins = "1";
+    window.addEventListener("imberio:open-plugins-modal-seamless", () => {
+        openPluginsModal(true);
+    });
+}
+
+if (typeof document !== "undefined" && document.documentElement) {
+    bindUnifiedPluginsBridge();
+} else if (typeof window !== "undefined") {
+    window.addEventListener("DOMContentLoaded", bindUnifiedPluginsBridge, { once: true });
+}
+
+export function closePluginsModal(instant = false): void {
+    if (!modalState.open) return;
+    modalState.open = false;
+    if (pmCloseTimer) {
+        clearTimeout(pmCloseTimer);
+        pmCloseTimer = null;
+    }
+    const host = document.getElementById(HOST_ID);
+    const backdrop = host?.shadowRoot?.getElementById("pm-backdrop");
+    if (instant || !backdrop) {
+        document.documentElement.classList.remove("imberio-pm-open", "imberio-pm-closing");
+        host?.remove();
+        return;
+    }
+    document.documentElement.classList.add("imberio-pm-closing");
+    backdrop.classList.remove("no-anim");
+    backdrop.classList.add("closing");
+    pmCloseTimer = setTimeout(() => {
+        pmCloseTimer = null;
+        document.documentElement.classList.remove("imberio-pm-open", "imberio-pm-closing");
+        document.getElementById(HOST_ID)?.remove();
+    }, 205);
+}
+
+export function openPluginsModal(skipEntrance = false): void {
+    bindUnifiedPluginsBridge();
+    ensurePmBgStyle();
+    if (pmCloseTimer) {
+        clearTimeout(pmCloseTimer);
+        pmCloseTimer = null;
+    }
     modalState.open = true;
     modalState.query = "";
-    ensureShell();
+    document.documentElement.classList.remove("imberio-pm-closing");
+    document.documentElement.classList.add("imberio-pm-open");
+    const shadow = ensureShell();
+    const backdrop = shadow.getElementById("pm-backdrop");
+    if (backdrop) {
+        backdrop.classList.remove("closing");
+        backdrop.classList.toggle("no-anim", Boolean(skipEntrance));
+    }
     updateModalUI(false);
     void refreshModalData(false);
 
@@ -753,17 +864,10 @@ function ensureShell(): ShadowRoot {
         <div class="backdrop" id="pm-backdrop">
             <div class="sheet" id="pm-sheet">
                 <div class="hd">
-                    <div class="title-wrap">
-                        <div class="icon-badge">${getPluginIcon()}</div>
-                        <div class="title-text">
-                            <div class="title">Plugins</div>
-                            <div class="sub" id="pm-sub">Loading plugins...</div>
-                        </div>
-                    </div>
-                    <div class="hd-acts">
-                        <button type="button" class="btn primary" id="pm-refresh-btn" data-pm-refresh="1">${ICON_REFRESH} Refresh</button>
-                        <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
-                        <button type="button" class="close-btn" data-pm-close="1" title="Close (Esc)">${ICON_CLOSE}</button>
+                    <div class="switcher">
+                        <button type="button" class="sw-btn" data-pm-route="#/settings">Settings</button>
+                        <button type="button" class="sw-btn" data-pm-route="#/addons">Addons</button>
+                        <button type="button" class="sw-btn active" data-pm-route="#/plugins">Plugins</button>
                     </div>
                 </div>
                 <div class="bar">
@@ -775,6 +879,10 @@ function ensureShell(): ShadowRoot {
                         <button type="button" class="tab active" data-pm-filter="all">All <span class="tab-count" id="pm-cnt-all">0</span></button>
                         <button type="button" class="tab" data-pm-filter="installed">Installed <span class="tab-count" id="pm-cnt-installed">0</span></button>
                         <button type="button" class="tab" data-pm-filter="available">Available <span class="tab-count" id="pm-cnt-available">0</span></button>
+                    </div>
+                    <div class="hd-acts">
+                        <button type="button" class="btn primary" id="pm-refresh-btn" data-pm-refresh="1">${ICON_REFRESH} Refresh</button>
+                        <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
                     </div>
                 </div>
                 <div class="body" id="pm-body"></div>
@@ -813,6 +921,16 @@ function ensureShell(): ShadowRoot {
         const target = e.target as HTMLElement | null;
         if (!target) return;
 
+        const routeBtn = target.closest<HTMLElement>("[data-pm-route]");
+        if (routeBtn) {
+            const targetRoute = routeBtn.dataset.pmRoute;
+            if (targetRoute && targetRoute !== "#/plugins") {
+                window.dispatchEvent(new Event("imberio:prepare-modal-switch"));
+                closePluginsModal(true);
+                location.hash = targetRoute;
+            }
+            return;
+        }
         if (target.closest("[data-pm-close]")) {
             closePluginsModal();
             return;
