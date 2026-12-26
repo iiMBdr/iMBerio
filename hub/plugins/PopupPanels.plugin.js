@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.1.0
+ * @version 2.2.0
  * @author iiMBdr
  * @default false
- * @changelog Ultra-clean floating header with only the centered Settings / Addons / Plugins pill switcher (removed title, icon, divider line, ESC, X, and right scrollbar), prevented re-animation when switching tabs, and locked underlying background scroll position.
+ * @changelog Unified Plugins tab with the 3-column Plugins card UI inside the exact same Cinema Floating Sheet with zero re-animation when switching between Settings, Addons, and Plugins.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -412,7 +412,23 @@
                 e.preventDefault();
                 e.stopPropagation();
                 const target = btn.getAttribute("data-route");
-                if (target && location.hash !== target) {
+                if (!target) return;
+                if (target === "#/settings/enhanced/plugins" && document.documentElement.dataset.imberioUnifiedPlugins === "1") {
+                    // Seamlessly hand off to the unified 3-column Plugins modal inside the exact same sheet frame
+                    const returnHash = getModalRouteType(lastNonModalHash) ? "#/" : lastNonModalHash || "#/";
+                    document.documentElement.classList.add("imberio-rm-no-flash");
+                    if (noFlashTimer) clearTimeout(noFlashTimer);
+                    noFlashTimer = setTimeout(() => {
+                        noFlashTimer = null;
+                        document.documentElement.classList.remove("imberio-rm-no-flash");
+                    }, 320);
+                    window.dispatchEvent(new Event("imberio:open-plugins-modal-seamless"));
+                    if (location.hash !== returnHash) {
+                        location.hash = returnHash;
+                    }
+                    return;
+                }
+                if (location.hash !== target) {
                     location.hash = target;
                 }
             });
@@ -555,6 +571,12 @@
         closeRouteModal();
     }
 
+    function onPrepareModalSwitch() {
+        if (!active) return;
+        snapshotUnderlyingRoute();
+        wasModalOpen = true;
+    }
+
     window.__imberioPopupPanelsEnabled = true;
     window.__imberioPopupPanelsCleanup = function () {
         active = false;
@@ -568,6 +590,7 @@
         window.removeEventListener("mousedown", onMouseDown, true);
         window.removeEventListener("click", onClick, true);
         window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("imberio:prepare-modal-switch", onPrepareModalSwitch);
         document.getElementById(STYLE_ID)?.remove();
         document.documentElement.classList.remove(
             "imberio-route-modal-active",
@@ -591,5 +614,6 @@
     window.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("click", onClick, true);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("imberio:prepare-modal-switch", onPrepareModalSwitch);
     window.dispatchEvent(new Event("imberio:popup-panels-changed"));
 })();
