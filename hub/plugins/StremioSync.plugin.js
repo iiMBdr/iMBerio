@@ -1,11 +1,11 @@
 /**
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.9.1
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/StremioSync.plugin.js
+ * @version 2.0.0
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Hide Watch Together on Stremio login screen, detect your Stremio account name instead of Anonymous/Guest, and add a clean Welcome prompt with an unsaved pre-filled username input.
+ * @changelog Reworked Friends menu (Option B): ambient profile header on top with avatar, display name, @handle & collapsible Edit drawer; removed Watch Together title; Friends / Create / Join underline tabs defaulting to Friends; Online & Offline friend grouping.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -3516,7 +3516,7 @@
     }
     const settings = Object.assign({
       name: "",
-      tab: "join",
+      tab: "friends",
       server: "",
       servers: [],
       // [{addr}] as typed
@@ -9131,6 +9131,58 @@ ${SERVERS_CSS}
 .fr-me-av img{width:100%;height:100%;object-fit:cover;display:block}
 .fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,20,.62);color:#fff;opacity:0;transition:opacity .15s}
 .fr-me-av:hover .fr-me-cam{opacity:1}
+/* Option B: Ambient Profile Header + Underline Tabs + Online/Offline Grouping */
+.ss-prof-head{position:relative;margin:-20px -20px 0;padding:16px 18px 13px;background:radial-gradient(120% 100% at 15% 0%,color-mix(in srgb,var(--ss-accent) 28%,transparent) 0%,transparent 72%);display:flex;align-items:center;gap:12px}
+.ss-prof-av{position:relative;width:48px;height:48px;border-radius:50%;padding:0;border:0;background:linear-gradient(135deg,var(--ss-accent),#2b235a);color:#fff;font-weight:700;font-size:15px;display:grid;place-items:center;cursor:pointer;overflow:hidden;flex:none;box-shadow:0 0 0 2px var(--ss-accent),0 8px 20px color-mix(in srgb,var(--ss-accent) 24%,transparent)}
+.ss-prof-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.ss-prof-av .fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,22,.68);color:#fff;opacity:0;transition:opacity .16s ease}
+.ss-prof-av:hover .fr-me-cam{opacity:1}
+.ss-prof-meta{flex:1;min-width:0}
+.ss-prof-name{font-size:15px;font-weight:700;color:#fff;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-prof-sub{display:flex;align-items:center;gap:6px;margin-top:2px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-prof-handle{color:#b7a3ff;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.ss-prof-sep{color:rgba(255,255,255,.22)}
+.ss-prof-online{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#34d399;font-weight:600;flex:none}
+.ss-prof-dot{width:6px;height:6px;border-radius:50%;background:#34d399;box-shadow:0 0 6px rgba(52,211,153,.6)}
+.ss-prof-acts{display:flex;align-items:center;gap:6px;flex:none}
+.ss-edit-pill{height:28px;padding:0 11px;border-radius:999px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.08);color:rgba(255,255,255,.88);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s,border-color .15s}
+.ss-edit-pill:hover{background:rgba(255,255,255,.15);border-color:rgba(255,255,255,.18)}
+.ss-edit-pill.on{background:color-mix(in srgb,var(--ss-accent) 26%,transparent);border-color:color-mix(in srgb,var(--ss-accent) 55%,transparent);color:#fff}
+.ss-prof-drawer{margin:0 -6px 10px;padding:10px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
+.ss-prof-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ss-prof-drawer input{height:34px;border-radius:9px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.11);font-size:12px;padding:0 10px}
+.ss-prof-drawer-acts{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ss-prof-drawer-left{display:flex;align-items:center;gap:6px}
+.ss-mini-btn{height:28px;padding:0 10px;border-radius:8px;border:0;background:rgba(255,255,255,.08);color:rgba(255,255,255,.85);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s}
+.ss-mini-btn:hover{background:rgba(255,255,255,.15)}
+.ss-mini-btn.subtle{background:transparent;color:rgba(255,255,255,.5);padding:0 7px}
+.ss-mini-btn.subtle:hover{color:rgba(255,255,255,.88);background:rgba(255,255,255,.06)}
+.ss-mini-btn.primary{background:var(--ss-accent);color:#fff;padding:0 13px}
+.ss-mini-btn.primary:hover{filter:brightness(1.12)}
+.ss-utabs{display:grid;grid-template-columns:repeat(3,1fr);margin:0 -20px 14px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.08)}
+.ss-utabs button{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:38px;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:none;color:rgba(255,255,255,.5);font-size:12.5px;font-weight:600;cursor:pointer;transition:color .15s,border-color .15s}
+.ss-utabs button:hover{color:rgba(255,255,255,.86)}
+.ss-utabs button.on{color:#fff;border-bottom-color:var(--ss-accent)}
+.ss-tab-cnt{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:17px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--ss-accent) 24%,transparent);color:#c7b8ff;font-size:10.5px;font-weight:700;line-height:1}
+.ss-search-wrap{position:relative;display:flex;align-items:center}
+.ss-search-ic{position:absolute;left:11px;width:14px;height:14px;color:rgba(255,255,255,.38);pointer-events:none}
+.ss-search-wrap input{height:38px;padding:0 74px 0 32px;border-radius:11px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.085);font-size:12.5px}
+.ss-search-wrap input:focus{border-color:var(--ss-accent)}
+.ss-search-btn{position:absolute;right:5px;height:28px;padding:0 11px;border:0;border-radius:8px;background:color-mix(in srgb,var(--ss-accent) 22%,transparent);color:#c5b5ff;font-size:11.5px;font-weight:700;cursor:pointer;transition:background-color .15s,color .15s}
+.ss-search-btn:hover{background:color-mix(in srgb,var(--ss-accent) 36%,transparent);color:#fff}
+.fr-grp-hd{font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:rgba(255,255,255,.38);margin:14px 0 6px;padding-left:2px}
+.fr-grp-hd.online{color:rgba(52,211,153,.82)}
+.fr-row.fr-clean{padding:8px 9px;border-radius:12px;background:transparent;border:1px solid transparent;box-shadow:none;transition:background-color .15s,border-color .15s,opacity .15s}
+.fr-row.fr-clean:hover{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.06)}
+.fr-row.fr-clean.is-offline{opacity:.8}
+.fr-row.fr-clean.is-offline:hover{opacity:1}
+.fr-row.fr-clean .fr-av{width:36px;height:36px;font-size:13px}
+.fr-row.fr-clean .fr-name{font-size:13px;font-weight:600}
+.fr-row.fr-clean .fr-sub{font-size:11px}
+.fr-row.fr-clean .fr-btn.off-inv{background:rgba(255,255,255,.08);color:rgba(255,255,255,.85)}
+.fr-row.fr-clean .fr-btn.off-inv:hover{background:var(--ss-accent);color:#fff;opacity:1}
+.fr-row.fr-clean .fr-btn.menu{background:transparent;color:rgba(255,255,255,.52)}
+.fr-row.fr-clean .fr-btn.menu:hover{background:rgba(255,255,255,.1);color:#fff}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "";
     const Friends = (function() {
@@ -10512,23 +10564,35 @@ ${SERVERS_CSS}
         }
 
         if (accepted.length) {
-          out += (compactForRoom ? "" : `<div class="sec" style="margin-top:14px">Friends (${accepted.length})</div>`) + `<div class="fr-list">` +
-            accepted.map((f) => {
-              const st = statusOf(f.pub);
-              const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
-              const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Online") : "Offline";
-              const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
-              return `<div class="fr-row">
-                <div class="fr-row-top">
-                  <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.online ? "on" : ""}"></span></div>
-                  <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View Stats &amp; Calendar (works offline)">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
-                  <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn menu" data-a="friendmenu" data-pub="${esc(f.pub)}" title="More">⋯</button>`}</div>
-                </div>
-                ${menuOpen ? `<div class="fr-menu-strip"><button class="fr-btn ghost" data-a="friendcalendar" data-pub="${esc(f.pub)}">View Stats &amp; Calendar</button><button class="fr-btn danger" data-a="removefriend" data-pub="${esc(f.pub)}">Remove Friend</button></div>` : ""}
-              </div>`;
-            }).join("") + `</div>`;
+          const renderRow = (f) => {
+            const st = statusOf(f.pub);
+            const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
+            const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Active now") : "Offline";
+            const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
+            const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
+            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}">
+              <div class="fr-row-top">
+                <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</div>
+                <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View Stats &amp; Calendar (works offline)">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
+                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn menu" data-a="friendmenu" data-pub="${esc(f.pub)}" title="More">⋯</button>`}</div>
+              </div>
+              ${menuOpen ? `<div class="fr-menu-strip"><button class="fr-btn ghost" data-a="friendcalendar" data-pub="${esc(f.pub)}">View Stats &amp; Calendar</button><button class="fr-btn danger" data-a="removefriend" data-pub="${esc(f.pub)}">Remove Friend</button></div>` : ""}
+            </div>`;
+          };
+          if (compactForRoom) {
+            out += `<div class="fr-list" style="gap:4px">` + accepted.map(renderRow).join("") + `</div>`;
+          } else {
+            const onlineFriends = accepted.filter((f) => statusOf(f.pub).online);
+            const offlineFriends = accepted.filter((f) => !statusOf(f.pub).online);
+            if (onlineFriends.length) {
+              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map(renderRow).join("") + `</div>`;
+            }
+            if (offlineFriends.length) {
+              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map(renderRow).join("") + `</div>`;
+            }
+          }
         } else {
-          out += `<div class="note" style="margin-top:8px">${compactForRoom ? "Add friends in the Friends tab to invite them with 1 click." : "Search for a friend's username above to add them!"}</div>`;
+          out += `<div class="note" style="margin-top:10px">${compactForRoom ? "Add friends in the Friends tab to invite them with 1 click." : "Search for a friend's username above to add them!"}</div>`;
         }
 
         if (!compactForRoom && outgoing.length) {
@@ -10830,6 +10894,9 @@ ${SERVERS_CSS}
       const quick = inPlayerDock(), mine = ++panelAnim;
       panel.classList.remove("opening", "closing");
       if (S.open) {
+        if (!inRoom() && !S.session && !S.prefsOpen) {
+          settings.tab = "friends";
+        }
         panel.hidden = false;
         void panel.offsetWidth;
         panel.classList.toggle("quick", quick);
@@ -11551,14 +11618,60 @@ ${SERVERS_CSS}
           });
         }
       } else if (v.startsWith("idle")) {
-        const tab = settings.tab === "create" || settings.tab === "friends" ? settings.tab : "join";
+        const tab = settings.tab === "create" || settings.tab === "join" ? settings.tab : "friends";
         const unread = Friends.unreadCount();
-        const badge = unread > 0 ? `<span class="badge-cnt">${unread}</span>` : "";
-        panel.innerHTML = header("Watch Together") + `
-              <label>Your name</label><input id="name" maxlength="24" value="${esc(settings.name)}">
-              <div class="seg" style="margin-top:18px"><button data-tab="join" class="${tab === "join" ? "on" : ""}">Join</button><button data-tab="create" class="${tab === "create" ? "on" : ""}">Create</button><button data-tab="friends" class="${tab === "friends" ? "on" : ""}">Friends${badge}</button></div>
+        const acceptedCount = settings.friends.filter((f) => f.status === "friend").length;
+        const tabCountBadge = unread > 0
+          ? `<span class="badge-cnt">${unread}</span>`
+          : acceptedCount > 0
+          ? `<span class="ss-tab-cnt">${acceptedCount}</span>`
+          : "";
+        const editingProfile = Friends.isEditingUsername();
+        const myName = settings.name || Friends.myUsername() || "Viewer";
+        const myUser = Friends.myUsername();
+        const avatarSrc = pictureFor(settings.customAvatar || myAvatar());
+        const initials = (myName || "?").slice(0, 2).toUpperCase();
+        panel.innerHTML = `
+              <div class="ss-prof-head">
+                <button type="button" class="ss-prof-av" data-a="pickavatar" title="Change profile photo">
+                  <span>${esc(initials)}</span>
+                  <img src="${esc(avatarSrc)}" alt="">
+                  <span class="fr-me-cam"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span>
+                </button>
+                <div class="ss-prof-meta">
+                  <div class="ss-prof-name">${esc(myName)}</div>
+                  <div class="ss-prof-sub">
+                    <span class="ss-prof-handle">${myUser ? "@" + esc(myUser) : "Set @username"}</span>
+                    <span class="ss-prof-sep">·</span>
+                    <span class="ss-prof-online"><span class="ss-prof-dot"></span>Online</span>
+                  </div>
+                </div>
+                <div class="ss-prof-acts">
+                  <button type="button" class="ss-edit-pill${editingProfile ? " on" : ""}" data-a="${editingProfile ? "cancelusername" : "editusername"}">${editingProfile ? "Close" : "Edit"}</button>
+                  ${prefsInPanel && !S.prefsOpen ? `<button type="button" class="x" data-a="prefs" title="Settings" style="font-size:15px;padding:4px 5px">⚙</button>` : ""}
+                </div>
+              </div>
+              ${editingProfile ? `
+              <div class="ss-prof-drawer">
+                <div class="ss-prof-grid">
+                  <input id="name" maxlength="24" placeholder="Display name" value="${esc(settings.name)}" spellcheck="false">
+                  <input id="usernameInput" maxlength="24" placeholder="@username" value="${esc(myUser || Friends.suggestedUsername())}" spellcheck="false">
+                </div>
+                <div class="ss-prof-drawer-acts">
+                  <div class="ss-prof-drawer-left">
+                    <button type="button" class="ss-mini-btn" data-a="pickavatar">Photo</button>
+                    ${settings.customAvatar ? `<button type="button" class="ss-mini-btn subtle" data-a="resetavatar">Reset</button>` : ""}
+                  </div>
+                  <button type="button" class="ss-mini-btn primary" data-a="saveprofile">Save</button>
+                </div>
+              </div>` : ""}
+              <div class="ss-utabs">
+                <button type="button" data-tab="friends" class="${tab === "friends" ? "on" : ""}">Friends${tabCountBadge}</button>
+                <button type="button" data-tab="create" class="${tab === "create" ? "on" : ""}">Create</button>
+                <button type="button" data-tab="join" class="${tab === "join" ? "on" : ""}">Join</button>
+              </div>
               ${tab === "join" ? `
-                <label>Invite</label>
+                <label style="margin-top:4px">Invite</label>
                 <div class="addr"><input id="invite" placeholder="Paste the invite a friend sent you" value="${settings.hideCode ? "" : esc(S.lastInvite || "")}" spellcheck="false"${settings.hideCode ? ' class="masked"' : ""}><button class="copy" data-a="pasteinvite">Paste</button></div>
                 <button class="btn" data-a="joininvite">Join room</button>
                 <button class="linkbtn" data-a="showcode">Have a room code instead?</button>
@@ -11567,25 +11680,14 @@ ${SERVERS_CSS}
                   ${whereNote()}
                   <button class="btn ghost" data-a="join">Join with code</button>
                 </div>` : tab === "create" ? `
-                <label>Who controls playback</label><select id="mode"><option value="shared">Everyone</option><option value="host">Only me (host)</option></select>
+                <label style="margin-top:4px">Who controls playback</label><select id="mode"><option value="shared">Everyone</option><option value="host">Only me (host)</option></select>
                 ${whereNote()}
-                <button class="btn" data-a="create">Create room</button>` : Friends.isEditingUsername() ? `
-                <div class="fr-setup">
-                  <div class="fr-setup-title">Choose your username</div>
-                  <div class="note" style="margin-bottom:8px">Friends can search this username to add &amp; invite you directly — no codes needed!</div>
-                  <div class="addr"><input id="usernameInput" maxlength="24" placeholder="e.g. mbdr" value="${esc(Friends.myUsername() || Friends.suggestedUsername())}" spellcheck="false"><button class="copy" data-a="saveusername">Save</button></div>
-                  ${Friends.myUsername() ? `<button class="linkbtn" data-a="cancelusername" style="margin-top:6px">Cancel</button>` : ""}
+                <button class="btn" data-a="create">Create room</button>` : `
+                <div class="ss-search-wrap">
+                  <svg class="ss-search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input id="friendSearchInput" placeholder="Find or add @username…" spellcheck="false">
+                  <button type="button" class="ss-search-btn" data-a="searchfriend">Search</button>
                 </div>
-                <div id="friendsBody"></div>` : `
-                <div class="fr-me-bar">
-                  <div class="fr-me-left">
-                    <button class="fr-me-av" data-a="pickavatar" title="Change profile photo"><img src="${esc(pictureFor(settings.customAvatar || myAvatar()))}" alt=""><span class="fr-me-cam"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span></button>
-                    <div class="fr-me-tag">@${esc(Friends.myUsername())}</div>
-                  </div>
-                  <div class="fr-acts"><button class="fr-btn ghost" data-a="pickavatar">Photo</button>${settings.customAvatar ? `<button class="fr-btn ghost" data-a="resetavatar">Reset</button>` : ""}<button class="fr-btn ghost" data-a="editusername">Edit</button></div>
-                </div>
-                <label>Search friends by username</label>
-                <div class="addr fr-search-box"><input id="friendSearchInput" placeholder="Type friend's username…" spellcheck="false"><button class="copy" data-a="searchfriend">Search</button></div>
                 <div id="friendsBody"></div>`}
               <div id="err"></div>`;
         const sel = root.getElementById("mode");
@@ -11597,17 +11699,19 @@ ${SERVERS_CSS}
           });
         }
         const n = root.getElementById("name");
-        n.addEventListener("change", () => {
-          const typed = n.value.trim();
-          if (typed && !isPlaceholderName(typed)) {
-            settings.nameAuto = false;
-            settings.nameConfirmed = true;
-            settings.name = typed;
-            save();
-          } else {
-            n.value = settings.name || suggestedWelcomeName();
-          }
-        });
+        if (n) {
+          n.addEventListener("change", () => {
+            const typed = n.value.trim();
+            if (typed && !isPlaceholderName(typed)) {
+              settings.nameAuto = false;
+              settings.nameConfirmed = true;
+              settings.name = typed;
+              save();
+            } else {
+              n.value = settings.name || suggestedWelcomeName();
+            }
+          });
+        }
         ["invite", "code"].forEach((id) => {
           const el = root.getElementById(id);
           if (!el) return;
@@ -11629,8 +11733,8 @@ ${SERVERS_CSS}
         const enter = (e) => {
           if (e.key !== "Enter") return;
           const id = e.target.id;
-          if (id === "usernameInput") {
-            const b = panel.querySelector("[data-a=saveusername]");
+          if (id === "usernameInput" || id === "name") {
+            const b = panel.querySelector("[data-a=saveprofile]");
             if (b) b.click();
             return;
           }
@@ -11706,7 +11810,8 @@ ${SERVERS_CSS}
         const fTab = panel.querySelector('button[data-tab="friends"]');
         if (fTab) {
           const unread = Friends.unreadCount();
-          const want = "Friends" + (unread > 0 ? `<span class="badge-cnt">${unread}</span>` : "");
+          const acceptedCount = settings.friends.filter((f) => f.status === "friend").length;
+          const want = "Friends" + (unread > 0 ? `<span class="badge-cnt">${unread}</span>` : acceptedCount > 0 ? `<span class="ss-tab-cnt">${acceptedCount}</span>` : "");
           if (fTab.innerHTML !== want) fTab.innerHTML = want;
         }
         const w = whereText();
@@ -11998,6 +12103,30 @@ ${SERVERS_CSS}
             lastView = "";
             render();
           }
+          break;
+        }
+        case "saveprofile": {
+          const typedName = val("name");
+          if (typedName && !isPlaceholderName(typedName)) {
+            settings.nameAuto = false;
+            settings.nameConfirmed = true;
+            settings.name = typedName;
+            save();
+          }
+          const u = val("usernameInput");
+          if (u) {
+            const res = Friends.setUsername(u);
+            if (res.err) {
+              S.conn = "error";
+              S.connMsg = res.err;
+              render();
+              break;
+            }
+          } else {
+            Friends.cancelEditUsername();
+          }
+          lastView = "";
+          render();
           break;
         }
         case "saveusername": {
