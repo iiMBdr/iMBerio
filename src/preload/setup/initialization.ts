@@ -1,6 +1,5 @@
-import { readdirSync, existsSync } from "fs";
+import { readdirSync, existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
-import { pathToFileURL } from "url";
 import properties from "../../core/Properties";
 import ModManager from "../../core/ModManager";
 import Helpers from "../../utils/Helpers";
@@ -13,6 +12,7 @@ import { setupNotificationsBell } from "../ui/updates/notificationsBell";
 import { setupProfilesEditButton } from "../ui/profilesEditButton";
 import { setupDefaultStremioAddons } from "./defaultAddons";
 import { getPluginIcon } from "../../utils/icons";
+import { subscribeBodyMutations } from "../../utils/domObserver";
 
 export function initializeUserSettings(): void {
     const defaults: Record<string, string> = {
@@ -52,11 +52,16 @@ export function applyUserTheme(): void {
     }
     
     document.getElementById("activeTheme")?.remove();
-    const themeElement = document.createElement('link');
-    themeElement.setAttribute("id", "activeTheme");
-    themeElement.setAttribute("rel", "stylesheet");
-    themeElement.setAttribute("href", pathToFileURL(themePath).toString());
-    document.head.appendChild(themeElement);
+    try {
+        const themeElement = document.createElement("style");
+        themeElement.id = "activeTheme";
+        themeElement.setAttribute("data-theme-file", currentTheme);
+        themeElement.textContent = readFileSync(themePath, "utf8");
+        document.head.appendChild(themeElement);
+    } catch (err) {
+        logger.warn(`Failed to load theme ${currentTheme}: ${(err as Error).message}`);
+        localStorage.setItem(STORAGE_KEYS.CURRENT_THEME, "Default");
+    }
 }
 
 export function loadEnabledPlugins(): void {
@@ -191,15 +196,7 @@ function setupAccountMenuPluginsShortcut(): void {
         try { injectAccountMenuPluginsItem(); } catch { /* ignore */ }
     };
     run();
-    const obs = new MutationObserver(run);
-    if (document.body) {
-        obs.observe(document.body, { childList: true, subtree: true });
-    } else {
-        window.addEventListener("DOMContentLoaded", () => {
-            run();
-            if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-        }, { once: true });
-    }
+    subscribeBodyMutations(run);
 }
 
 export async function syncMissingDefaultHubPlugins(loadImmediately = true): Promise<string[]> {

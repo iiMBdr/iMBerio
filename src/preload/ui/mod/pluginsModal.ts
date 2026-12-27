@@ -9,6 +9,7 @@ import { modController } from "./modController";
 import { reloadAppClean, setPendingPluginUpdates } from "./pluginUpdateBadge";
 import { getLogger } from "../../../utils/logger";
 import type { ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
+import type { MetaData } from "../../../interfaces/MetaData";
 
 const logger = getLogger("PluginsModal");
 
@@ -26,7 +27,7 @@ interface InstalledPluginEntry {
     update?: {
         newVersion: string;
         newContent: string;
-        newMetaData: any;
+        newMetaData: Partial<MetaData> & { name: string; version: string };
         changelog: string;
         updateUrl?: string;
         registryVersion?: string | null;

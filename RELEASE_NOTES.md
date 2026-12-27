@@ -1,4 +1,4 @@
-- [new] Unlocked full Player Settings UI: Audio Mode (Night Mode / Dialogue Boost), searchable Subtitle Font picker with live preview, Override Embedded ASS Font toggle, and Next-Episode Auto-Preload settings & cache controls.
-- [new] Added built-in Windows Adaptive window controls preset (live OS Dark/Light & Windows Accent Color sync) and auto-migrated the legacy WindowsTitleBar plugin.
-- [improved] Expanded Settings Backup/Export to preserve Window Controls style, custom shortcuts, Watch Party friends/settings, and TVTime Calendar lists.
-- [fixed] Hardened external URL validation, main-window navigation allowlist, DownloadLibrary per-launch token + CORS scoping, SHA-256 Hub registry verification, PR-gated upstream sync, and unit test suite in CI.
+- [improved] Idle-gated Watch Party (StremioSync v2.0.2) background timers (>90% fewer idle CPU wakeups) and consolidated preload MutationObservers into a shared rAF-throttled DOM observer bus.
+- [improved] Re-enabled Electron webSecurity with scoped CORS/Private-Network headers for Stremio Web and switched custom themes to instant inline style injection.
+- [improved] Compressed Hub plugin icons by 71% (718 KB → 211 KB) and added remote hub/default-addons.json manifest with offline fallback.
+- [fixed] Replaced brittle hardcoded Stremio CSS hash classes with stable enhanced controls and fixed missing theme-item.html crash for custom themes.

@@ -161,6 +161,68 @@ function setupMacApplicationMenu(): void {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function installScopedCorsBridge(ses: Electron.Session): void {
+    ses.webRequest.onHeadersReceived((details, callback) => {
+        if (details.resourceType === "mainFrame" || details.resourceType === "subFrame" || details.resourceType === "cspReport") {
+            callback({ cancel: false });
+            return;
+        }
+        const pageUrl = (details.webContents && !details.webContents.isDestroyed() ? details.webContents.getURL() : "") || details.referrer || "";
+        if (!pageUrl.toLowerCase().startsWith("https://web.stremio.com")) {
+            callback({ cancel: false });
+            return;
+        }
+
+        let targetHost = "";
+        try {
+            targetHost = new URL(details.url).hostname.toLowerCase();
+        } catch {
+            callback({ cancel: false });
+            return;
+        }
+        if (targetHost === "web.stremio.com") {
+            callback({ cancel: false });
+            return;
+        }
+
+        const headers: Record<string, string[]> = { ...(details.responseHeaders || {}) };
+        const hasHeader = (name: string): boolean => {
+            const lower = name.toLowerCase();
+            return Object.keys(headers).some((k) => k.toLowerCase() === lower);
+        };
+
+        const isLoopback = targetHost === "127.0.0.1" || targetHost === "localhost";
+        if (isLoopback && !hasHeader("access-control-allow-private-network")) {
+            headers["Access-Control-Allow-Private-Network"] = ["true"];
+        }
+
+        if (!hasHeader("access-control-allow-origin")) {
+            headers["Access-Control-Allow-Origin"] = ["https://web.stremio.com"];
+            if (!hasHeader("access-control-allow-credentials")) {
+                headers["Access-Control-Allow-Credentials"] = ["true"];
+            }
+            if (!hasHeader("vary")) {
+                headers["Vary"] = ["Origin"];
+            }
+        }
+
+        if (details.method === "OPTIONS") {
+            if (!hasHeader("access-control-allow-methods")) {
+                headers["Access-Control-Allow-Methods"] = ["GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS"];
+            }
+            if (!hasHeader("access-control-allow-headers")) {
+                headers["Access-Control-Allow-Headers"] = ["*"];
+            }
+            if (details.statusCode >= 400) {
+                callback({ statusLine: "HTTP/1.1 204 No Content", responseHeaders: headers });
+                return;
+            }
+        }
+
+        callback({ responseHeaders: headers });
+    });
+}
+
 async function createWindow() {
     const windowState = new WindowStateManager(() => pipController.isPipActive());
     const bounds = windowState.getBounds();
@@ -172,11 +234,9 @@ async function createWindow() {
     mainWindow = new BrowserWindow({
         webPreferences: {
             preload: join(__dirname, "//preload/index.js"),
-            // Security Note: These settings are required for the plugin/theme system
-            // to work properly. The app loads web.stremio.com and needs to:
-            // 1. Make cross-origin requests to local streaming server (webSecurity: false)
-            // 2. Access Node.js APIs for file operations (nodeIntegration: true)
-            webSecurity: false,
+            // Scoped CORS/PNA headers are injected for https://web.stremio.com via webRequest
+            // so Chromium's full webSecurity protections remain enabled.
+            webSecurity: true,
             nodeIntegration: true,
             contextIsolation: true,
             // Additional security hardening/performance settings
@@ -211,6 +271,7 @@ async function createWindow() {
     pipController.attachWindow(mainWindow);
     mpvPlayerController.attachWindow(mainWindow);
     subtitleProxyController.installWebRequestHook(mainWindow.webContents.session);
+    installScopedCorsBridge(mainWindow.webContents.session);
     testBridgeController.attachWindow(mainWindow);
     mainWindow.setMenu(null);
     mainWindow.setTitle(CHANNEL.appName);
@@ -255,7 +316,7 @@ async function createWindow() {
     }
 
     // Opens links in external browser instead of opening them in the Electron app.
-    mainWindow.webContents.setWindowOpenHandler((edata: any) => {
+    mainWindow.webContents.setWindowOpenHandler((edata) => {
         if (typeof edata?.url === 'string' && edata.url.length > 0) {
             openExternalUrlOrPlaylist(edata.url);
         }

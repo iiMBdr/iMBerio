@@ -1,3 +1,5 @@
+import { subscribeBodyMutations } from "../../../utils/domObserver";
+
 /**
  * Finds the currently visible top-right horizontal navbar anchor in Stremio Web.
  * Stremio keeps previous routes mounted in stacked `.route-container` nodes;
@@ -62,15 +64,7 @@ function ensureObserverStarted(): void {
     if (observerStarted) return;
     observerStarted = true;
 
-    const attach = () => {
-        if (!document.body) return;
-        const obs = new MutationObserver(scheduleNotify);
-        obs.observe(document.body, { childList: true, subtree: true });
-    };
-
-    if (document.body) attach();
-    else window.addEventListener("DOMContentLoaded", attach, { once: true });
-
+    subscribeBodyMutations(scheduleNotify);
     window.addEventListener("hashchange", scheduleNotify);
     window.addEventListener("popstate", scheduleNotify);
     window.addEventListener("resize", scheduleNotify);

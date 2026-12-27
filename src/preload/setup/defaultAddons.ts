@@ -1,6 +1,6 @@
 import http from "http";
 import https from "https";
-import { STORAGE_KEYS } from "../../constants";
+import { CHANNEL, STORAGE_KEYS } from "../../constants";
 import Helpers from "../../utils/Helpers";
 import { getLogger } from "../../utils/logger";
 
@@ -77,6 +77,45 @@ let listenerBound = false;
 let syncInFlight = false;
 let recheckTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCheckedScope = "";
+let cachedRemoteSpecs: readonly DefaultStremioAddonSpec[] | null = null;
+
+async function resolveDefaultAddonSpecs(): Promise<readonly DefaultStremioAddonSpec[]> {
+    if (cachedRemoteSpecs) return cachedRemoteSpecs;
+    const remoteUrl = `https://raw.githubusercontent.com/${CHANNEL.repoSlug}/${CHANNEL.branch}/hub/default-addons.json`;
+    try {
+        const res = await fetch(remoteUrl, {
+            cache: "no-store",
+            signal: AbortSignal.timeout(3500),
+        });
+        if (!res.ok) return DEFAULT_STREMIO_ADDONS;
+        const parsed = (await res.json()) as { addons?: unknown };
+        if (!Array.isArray(parsed?.addons)) return DEFAULT_STREMIO_ADDONS;
+        const valid: DefaultStremioAddonSpec[] = [];
+        for (const item of parsed.addons) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as Record<string, unknown>;
+            const id = typeof rec.id === "string" ? rec.id.trim() : "";
+            const name = typeof rec.name === "string" ? rec.name.trim() : "";
+            const transportUrl = typeof rec.transportUrl === "string" ? rec.transportUrl.trim() : "";
+            const matchHost = typeof rec.matchHost === "string" ? rec.matchHost.trim().toLowerCase() : "";
+            if (!id || !name || !matchHost || !transportUrl.startsWith("https://")) continue;
+            try {
+                const u = new URL(transportUrl);
+                if (u.protocol !== "https:") continue;
+            } catch {
+                continue;
+            }
+            valid.push({ id, name, transportUrl, matchHost });
+        }
+        if (valid.length > 0) {
+            cachedRemoteSpecs = valid;
+            return valid;
+        }
+    } catch {
+        // Offline or unreachable — fall back cleanly to bundled list
+    }
+    return DEFAULT_STREMIO_ADDONS;
+}
 
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -319,10 +358,11 @@ export async function syncDefaultStremioAddons(): Promise<void> {
         const seededSet = new Set<string>(seededMap[snap.scopeKey] || []);
         const existing = [...snap.addons, ...loadDisabledAddonEntries()];
 
+        const activeSpecs = await resolveDefaultAddonSpecs();
         const missing: DefaultStremioAddonSpec[] = [];
         let seededChanged = false;
 
-        for (const spec of DEFAULT_STREMIO_ADDONS) {
+        for (const spec of activeSpecs) {
             if (seededSet.has(spec.id)) continue;
             if (isAddonAlreadyPresent(spec, existing)) {
                 seededSet.add(spec.id);

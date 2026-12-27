@@ -540,17 +540,21 @@ export const SETTINGS_STYLES = `
     user-select: none;
     transition: all 0.2s ease-in-out;
 }
+.modActionBtn.is-install,
 .modActionBtn.install-button-container-yfcq5 {
     background-color: var(--action-background-color, var(--action-color, var(--accent-color, var(--primary-accent-color, #735bf2))));
     color: #fff;
 }
+.modActionBtn.is-install:hover,
 .modActionBtn.install-button-container-yfcq5:hover {
     filter: brightness(1.1);
 }
+.modActionBtn.is-uninstall,
 .modActionBtn.uninstall-button-container-oV4Yo {
     background-color: rgba(220, 38, 38, 0.78);
     color: #fff;
 }
+.modActionBtn.is-uninstall:hover,
 .modActionBtn.uninstall-button-container-oV4Yo:hover {
     background-color: rgba(220, 38, 38, 0.95);
 }
@@ -705,8 +709,9 @@ export const SETTINGS_STYLES = `
 #enhanced .enhanced-shader-card:focus-visible,
 #enhanced .modActionBtn:focus-visible,
 #enhanced .marketplace-repo-btn:focus-visible,
-#enhanced .toggle-container-lZfHP:focus-visible,
-#enhanced .button-container-zVLH6:focus-visible,
+#enhanced .enhanced-toggle:focus-visible,
+#enhanced .enhanced-action-btn:focus-visible,
+#enhanced .enhanced-ui-select:focus-visible,
 #enhanced select:focus-visible,
 #enhanced input:focus-visible {
     outline: 2px solid var(--accent-color, var(--primary-accent-color, #7b5bf5)) !important;

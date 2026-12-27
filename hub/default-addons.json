@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "addons": [
+    {
+      "id": "com.stremio.torrentio.addon",
+      "name": "Torrentio",
+      "transportUrl": "https://torrentio.strem.fun/manifest.json",
+      "matchHost": "torrentio.strem.fun"
+    },
+    {
+      "id": "com.torrentsdb.addon",
+      "name": "TorrentsDB",
+      "transportUrl": "https://torrentsdb.com/manifest.json",
+      "matchHost": "torrentsdb.com"
+    },
+    {
+      "id": "community.opensubtitlesv3.pro",
+      "name": "opensubtitles PRO",
+      "transportUrl": "https://opensubtitlesv3-pro.dexter21767.com/eyJsYW5ncyI6WyJlbmdsaXNoIiwiYXJhYmljIl0sInNvdXJjZSI6ImFsbCIsImFpVHJhbnNsYXRlZCI6dHJ1ZSwiYXV0b0FkanVzdG1lbnQiOmZhbHNlfQ==/manifest.json",
+      "matchHost": "opensubtitlesv3-pro.dexter21767.com"
+    },
+    {
+      "id": "pw.ers.netflix-catalog",
+      "name": "Streaming Catalogs",
+      "transportUrl": "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json",
+      "matchHost": "7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club"
+    },
+    {
+      "id": "community.anime.kitsu",
+      "name": "Anime Kitsu",
+      "transportUrl": "https://anime-kitsu.strem.fun/manifest.json",
+      "matchHost": "anime-kitsu.strem.fun"
+    }
+  ]
+}

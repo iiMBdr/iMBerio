@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.0.1
+ * @version 2.0.2
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Option 3 Ultra-Round Pill Menu overhaul: vertical 3-dot friend menu with floating pill popover, unified clickable avatar + name profile opens, bold Nickname with dimmer (@username), pill-shaped inputs across all tabs, and modern rounded playback dropdown.
+ * @changelog Performance optimization: idle-gated background timers when outside Player/Watch Party rooms (>90% fewer idle CPU wakeups) + Option 3 rounded Watch Party UI.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -7438,7 +7438,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       });
     }
     wrapShellChannel();
-    setInterval(wrapShellChannel, 2e3);
+    window.addEventListener("hashchange", wrapShellChannel);
+    setInterval(() => {
+      if (isPlayer() || inRoom()) wrapShellChannel();
+    }, 15e3);
     let lastSeekFix = 0, last = null;
     let positionedSeq = null, rdySent = null, lastPicking = false, lastCantPlay = false;
     let curKey = "", sentKey = null, titleSent = "", warnedKey = null, lastStatus = 0;
@@ -7512,6 +7515,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       else toast("Opening " + name + ": pick a source (the room's file is marked)");
     }
     let cover = null;
+    let coverTimer = null;
     function showCover(key, name) {
       if (!uiBuilt) return;
       if (hostEl.parentNode !== document.documentElement) document.documentElement.appendChild(hostEl);
@@ -7521,6 +7525,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       el.hidden = false;
       el.classList.remove("leaving");
       cover = { key, since: Date.now() };
+      if (!coverTimer) coverTimer = setInterval(syncCover, 200);
       const b = el.querySelector('[data-a="showsources"]');
       if (!b.__wired) {
         b.__wired = true;
@@ -7534,6 +7539,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     function hideCover(why) {
       if (!cover || !uiBuilt) return;
       cover = null;
+      if (coverTimer) {
+        clearInterval(coverTimer);
+        coverTimer = null;
+      }
       const el = root.getElementById("cover");
       el.classList.add("leaving");
       setTimeout(() => {
@@ -7545,7 +7554,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       if (why) note("cover lifted: " + why);
     }
     function syncCover() {
-      if (!cover) return;
+      if (!cover) {
+        if (coverTimer) { clearInterval(coverTimer); coverTimer = null; }
+        return;
+      }
       if (!inRoom()) return hideCover("you left the room");
       const h = location.hash;
       if (isPlayer()) return hideCover("the room's file is playing");
@@ -7557,7 +7569,6 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         return hideCover("add-ons too slow");
       }
     }
-    setInterval(syncCover, 200);
     window.addEventListener("keydown", (e) => {
       if (cover && e.key === "Escape" && e.isTrusted) {
         e.stopImmediatePropagation();
@@ -8865,11 +8876,27 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         });
       }
     }
-    setInterval(tick, 250);
+    let tickTimer = null;
+    function scheduleNextTick() {
+      if (tickTimer) clearTimeout(tickTimer);
+      const active = inRoom() || !!S.session || isPlayer() || !!pick || !!opening || !!following;
+      const delay = active ? 250 : 2500;
+      tickTimer = setTimeout(() => {
+        tickTimer = null;
+        if (!document.hidden || inRoom() || !!S.session || isPlayer()) {
+          tick();
+        }
+        scheduleNextTick();
+      }, delay);
+    }
+    scheduleNextTick();
     const pageName = () => location.hash.split("?")[0].split("/")[1] || "home";
     window.addEventListener("hashchange", () => {
       note("page:", pageName(), mediaKey() || "");
-      setTimeout(tick, 50);
+      setTimeout(() => {
+        tick();
+        scheduleNextTick();
+      }, 50);
     });
     const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
     const svg = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
@@ -10303,17 +10330,36 @@ ${SERVERS_CSS}
           for (const ws2 of sockets.values()) refreshInboxOnSocket(ws2);
           void publishStoredCalendarToAllFriends(false);
         }, 45e3);
-        setInterval(() => {
+      }
+
+      let pendingInviteTimer = null;
+      function ensurePendingInviteTimer() {
+        if (pendingInviteTimer || pendingInvitePubs.size === 0) return;
+        pendingInviteTimer = setInterval(() => {
           flushPendingInvites();
+          if (pendingInvitePubs.size === 0 && pendingInviteTimer) {
+            clearInterval(pendingInviteTimer);
+            pendingInviteTimer = null;
+          }
         }, 1200);
       }
 
       function flushPendingInvites() {
-        if (pendingInvitePubs.size === 0) return;
+        if (pendingInvitePubs.size === 0) {
+          if (pendingInviteTimer) {
+            clearInterval(pendingInviteTimer);
+            pendingInviteTimer = null;
+          }
+          return;
+        }
         if (!inRoom() || S.conn !== "connected") return;
         for (const pub of [...pendingInvitePubs]) {
           pendingInvitePubs.delete(pub);
           inviteFriend(pub);
+        }
+        if (pendingInvitePubs.size === 0 && pendingInviteTimer) {
+          clearInterval(pendingInviteTimer);
+          pendingInviteTimer = null;
         }
       }
 
@@ -10373,6 +10419,7 @@ ${SERVERS_CSS}
         const label = f.username ? "@" + f.username : f.name;
         if (!inRoom() || S.conn !== "connected") {
           pendingInvitePubs.add(pub);
+          ensurePendingInviteTimer();
           if (!S.session) {
             toast("Creating room & inviting " + label + "…", true);
             resolveTarget(settings.server).then((u) => {
@@ -10825,6 +10872,7 @@ ${SERVERS_CSS}
       uiBuilt = true;
       let lastMove = Date.now(), lastKeepAwake = 0;
       document.addEventListener("mousemove", () => {
+        if (!isPlayer() && !S.open) return;
         lastMove = Date.now();
         syncIdle();
       }, true);
@@ -10846,7 +10894,21 @@ ${SERVERS_CSS}
           pc.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
         }
       };
-      setInterval(syncIdle, 150);
+      let syncIdleTimer = null;
+      const scheduleSyncIdle = () => {
+        if (syncIdleTimer) clearTimeout(syncIdleTimer);
+        const fast = isPlayer() || S.open;
+        syncIdleTimer = setTimeout(() => {
+          syncIdleTimer = null;
+          if (!document.hidden || fast) syncIdle();
+          scheduleSyncIdle();
+        }, fast ? 150 : 2500);
+      };
+      scheduleSyncIdle();
+      window.addEventListener("hashchange", () => {
+        syncIdle();
+        scheduleSyncIdle();
+      });
       const leftWindow = (e) => {
         if (S.open && inPlayerDock() && !e.relatedTarget) e.stopImmediatePropagation();
       };
@@ -12329,7 +12391,13 @@ ${SERVERS_CSS}
         if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.stopPropagation();
       }));
       render();
+      let idleLoopCounter = 0;
       setInterval(() => {
+        const activeNow = inRoom() || !!S.session || S.open;
+        idleLoopCounter++;
+        if (!activeNow && (document.hidden || idleLoopCounter % 10 !== 0)) {
+          return;
+        }
         const av = readAvatar();
         if (av !== null && av !== settings.avatar) {
           settings.avatar = av;

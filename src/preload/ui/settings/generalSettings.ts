@@ -11,6 +11,7 @@ import { externalPlayerAPI } from "../../api/externalPlayer";
 import { alertAPI } from "../../api/alert";
 import { controllerEngine } from "../controller/controllerEngine";
 import { loadControllerConfig } from "../controller/controllerConfig";
+import { injectUiControlStyles } from "../../../components/ui-controls/uiControlsStyles";
 
 const logger = getLogger("GeneralSettings");
 
@@ -270,6 +271,7 @@ function createToggleOption(
     initialChecked: boolean,
     onToggle: (nextChecked: boolean, toggleEl: HTMLElement) => void | Promise<void>
 ): { row: HTMLElement; toggle: HTMLElement } {
+    injectUiControlStyles();
     const option = document.createElement("div");
     option.className = CLASSES.OPTION;
     option.innerHTML = `
@@ -279,10 +281,9 @@ function createToggleOption(
         </div>
         <div class="enhanced-option-content">
             <div id="${id}" tabindex="0" role="switch" title="${Helpers.escapeHtml(label)}"
-                class="toggle-container-lZfHP button-container-zVLH6${initialChecked ? ` ${CLASSES.CHECKED}` : ""}"
-                aria-checked="${initialChecked ? "true" : "false"}"
-                style="cursor: pointer;">
-                <div class="toggle-toOWM"></div>
+                class="${CLASSES.TOGGLE}${initialChecked ? ` ${CLASSES.CHECKED}` : ""}"
+                aria-checked="${initialChecked ? "true" : "false"}">
+                <div class="enhanced-toggle-thumb"></div>
             </div>
         </div>
     `;
@@ -407,12 +408,11 @@ export function buildGeneralCategoryContent(category: HTMLElement): void {
             <div class="enhanced-option-description">When enabled, streams will open in the selected external player instead of the built-in player.</div>
         </div>
         <div class="enhanced-option-content">
-            <select data-key="externalPlayer" id="external-player-dropdown" class="search-input-bAgAh text-input-hnLiz plugin-setting-select"
-                style="min-width: 170px; padding: 0 15px; cursor: pointer; background-color: rgba(255, 255, 255, 0.08); color: white; border: 1px solid transparent; border-radius: 20px; outline: none; appearance: auto; box-sizing: border-box; height: 42px;">
-                <option value="disabled" style="background-color: #1a1a1a; color: white;">Disabled (Default)</option>
-                <option value="vlc" style="background-color: #1a1a1a; color: white;">VLC</option>
-                <option value="mpv" style="background-color: #1a1a1a; color: white;">MPV</option>
-                <option value="potplayer" style="background-color: #1a1a1a; color: white;">PotPlayer</option>
+            <select data-key="externalPlayer" id="external-player-dropdown" class="enhanced-ui-select plugin-setting-select">
+                <option value="disabled">Disabled (Default)</option>
+                <option value="vlc">VLC</option>
+                <option value="mpv">MPV</option>
+                <option value="potplayer">PotPlayer</option>
             </select>
         </div>
     `;

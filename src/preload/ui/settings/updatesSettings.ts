@@ -5,6 +5,7 @@ import { BUILD_META, CHANNEL, CLASSES, STORAGE_KEYS, URLS } from "../../../const
 import Helpers from "../../../utils/Helpers";
 import { getLogger } from "../../../utils/logger";
 import { showRichAlert } from "../../../components/alert-modal/alertModal";
+import { injectUiControlStyles } from "../../../components/ui-controls/uiControlsStyles";
 import {
     applyPendingPluginUpdatesToDisk,
     checkInstalledPluginUpdates,
@@ -1168,6 +1169,7 @@ export function buildUpdatesCategoryContent(category: HTMLElement): void {
     patchNotesContainer.className = "enhanced-patch-notes";
     patchNotesContainer.style.display = "none";
 
+    injectUiControlStyles();
     const checkOnStartup = localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) !== "false";
     const startupOption = document.createElement("div");
     startupOption.className = CLASSES.OPTION;
@@ -1179,11 +1181,10 @@ export function buildUpdatesCategoryContent(category: HTMLElement): void {
         </div>
         <div class="enhanced-option-content">
             <div tabindex="0" role="switch" title="Check for updates automatically"
-                class="toggle-container-lZfHP button-container-zVLH6${checkOnStartup ? ` ${CLASSES.CHECKED}` : ""}"
+                class="${CLASSES.TOGGLE}${checkOnStartup ? ` ${CLASSES.CHECKED}` : ""}"
                 aria-checked="${checkOnStartup ? "true" : "false"}"
-                id="checkForUpdatesOnStartup"
-                style="cursor: pointer;">
-                <div class="toggle-toOWM"></div>
+                id="checkForUpdatesOnStartup">
+                <div class="enhanced-toggle-thumb"></div>
             </div>
         </div>
     `;

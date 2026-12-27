@@ -1,3 +1,4 @@
+import { subscribeBodyMutations } from "../../utils/domObserver";
 import Helpers from "../../utils/Helpers";
 
 const STYLE_ID = "imberio-edit-profiles-btn-css";
@@ -965,15 +966,8 @@ export function setupProfilesEditButton(): void {
     if (initialized) return;
     initialized = true;
 
-    const attach = () => {
-        scheduleSync();
-        if (!document.body) return;
-        const observer = new MutationObserver(scheduleSync);
-        observer.observe(document.body, { childList: true, subtree: true });
-    };
-
-    if (document.body) attach();
-    else window.addEventListener("DOMContentLoaded", attach, { once: true });
+    scheduleSync();
+    subscribeBodyMutations(scheduleSync);
 
     window.addEventListener("hashchange", scheduleSync);
     window.addEventListener("popstate", scheduleSync);

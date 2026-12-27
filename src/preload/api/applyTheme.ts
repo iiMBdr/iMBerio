@@ -1,16 +1,15 @@
-import { existsSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { isAbsolute, relative, resolve } from "path";
-import { pathToFileURL } from "url";
 import Properties from "../../core/Properties";
 import { getLogger } from "../../utils/logger";
-import { STORAGE_KEYS } from "../../constants";
+import { CLASSES, STORAGE_KEYS } from "../../constants";
 import { alertAPI } from "./alert";
 import ExtractMetaData from "../../utils/ExtractMetaData";
 
 const logger = getLogger("applyThemeAPI");
 
 function setThemeButtonLabel(el: HTMLElement, label: string): void {
-    const labelEl = el.querySelector<HTMLElement>(".label-OnWh2");
+    const labelEl = el.querySelector<HTMLElement>(".enhanced-action-label, [class*='label-']");
     if (labelEl) {
         labelEl.textContent = label;
     } else {
@@ -82,11 +81,11 @@ export const applyThemeAPI = {
             activeThemeElement.remove();
         }
 
-        if (theme !== "Default") {      
-            const themeElement = document.createElement("link");
+        if (theme !== "Default") {
+            const themeElement = document.createElement("style");
             themeElement.id = "activeTheme";
-            themeElement.rel = "stylesheet";
-            themeElement.href = pathToFileURL(themePath).toString();
+            themeElement.setAttribute("data-theme-file", theme);
+            themeElement.textContent = readFileSync(themePath, "utf8");
 
             document.head.appendChild(themeElement);
         }
@@ -100,10 +99,12 @@ export const applyThemeAPI = {
                 currentThemeElement.classList.remove("disabled");
 
                 if (currentTheme !== "Default") {
-                    currentThemeElement.classList.remove("uninstall-button-container-oV4Yo");
-                    currentThemeElement.classList.add("install-button-container-yfcq5");   
+                    currentThemeElement.classList.remove(CLASSES.UNINSTALL_BUTTON, CLASSES.APPLIED_BUTTON);
+                    currentThemeElement.classList.add(CLASSES.INSTALL_BUTTON);
                 } else {
-                    currentThemeElement.style.backgroundColor = "var(--action-color, var(--secondary-accent-color))";
+                    currentThemeElement.classList.remove(CLASSES.APPLIED_BUTTON);
+                    currentThemeElement.classList.add(CLASSES.INSTALL_BUTTON);
+                    currentThemeElement.style.removeProperty("background-color");
                 }
 
                 setThemeButtonLabel(currentThemeElement, "Apply");
@@ -116,10 +117,12 @@ export const applyThemeAPI = {
         const newThemeElement = document.getElementById(theme);
         if (newThemeElement) {
             if (theme !== "Default") {
-                newThemeElement.classList.remove("install-button-container-yfcq5");
-                newThemeElement.classList.add("uninstall-button-container-oV4Yo");
+                newThemeElement.classList.remove(CLASSES.INSTALL_BUTTON, CLASSES.APPLIED_BUTTON);
+                newThemeElement.classList.add(CLASSES.UNINSTALL_BUTTON);
             } else {
-                newThemeElement.style.backgroundColor = "var(--surface-background-color, var(--overlay-color))";
+                newThemeElement.classList.remove(CLASSES.INSTALL_BUTTON, CLASSES.UNINSTALL_BUTTON);
+                newThemeElement.classList.add(CLASSES.APPLIED_BUTTON, "disabled");
+                newThemeElement.style.removeProperty("background-color");
             }
 
             setThemeButtonLabel(newThemeElement, theme === "Default" ? "Applied" : "Disable");
