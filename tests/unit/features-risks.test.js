@@ -202,6 +202,7 @@ test("Risks #1, #3, #5, #6, #8, #9: Preload & Download controllers handle hijack
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "preload-risks-test-"));
     const payload = Buffer.alloc(128 * 1024, 0x42);
     let nonRangeHits = 0;
+    let nonRangeHitChunks = 0;
 
     const server = http.createServer((req, res) => {
         const urlPath = (req.url || "/").split("?")[0];
@@ -255,6 +256,7 @@ test("Risks #1, #3, #5, #6, #8, #9: Preload & Download controllers handle hijack
 
         if (urlPath === "/non-range.mp4") {
             nonRangeHits++;
+            nonRangeHitChunks = 0;
             res.writeHead(200, { "Content-Type": "video/mp4", "Content-Length": payload.length });
             let offset = 0;
             const iv = setInterval(() => {
@@ -262,6 +264,7 @@ test("Risks #1, #3, #5, #6, #8, #9: Preload & Download controllers handle hijack
                 const next = payload.subarray(offset, offset + 4096);
                 if (next.length === 0) { clearInterval(iv); res.end(); return; }
                 res.write(next);
+                nonRangeHitChunks++;
                 offset += next.length;
             }, 20);
             req.on("close", () => clearInterval(iv));
@@ -455,7 +458,7 @@ test("Risks #1, #3, #5, #6, #8, #9: Preload & Download controllers handle hijack
         for (let i = 0; i < 3; i++) {
             await waitUntil(() => {
                 const j = env.downloadController.getJobById("preload:nonrange");
-                return j && (j.state === "failed" || (nonRangeHits >= i + 1 && j.state === "progressing" && j.received >= 4096));
+                return j && (j.state === "failed" || (nonRangeHits >= i + 1 && nonRangeHitChunks >= 2 && j.state === "progressing" && j.received >= 4096));
             }, 4000);
             const cur = env.downloadController.getJobById("preload:nonrange");
             if (cur.state === "failed") break;

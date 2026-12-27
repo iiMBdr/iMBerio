@@ -1,4 +1,3 @@
-- [improved] Idle-gated Watch Party (StremioSync v2.0.2) background timers (>90% fewer idle CPU wakeups) and consolidated preload MutationObservers into a shared rAF-throttled DOM observer bus.
-- [improved] Re-enabled Electron webSecurity with scoped CORS/Private-Network headers for Stremio Web and switched custom themes to instant inline style injection.
-- [improved] Compressed Hub plugin icons by 71% (718 KB → 211 KB) and added remote hub/default-addons.json manifest with offline fallback.
-- [fixed] Replaced brittle hardcoded Stremio CSS hash classes with stable enhanced controls and fixed missing theme-item.html crash for custom themes.
+- [added] Native Skip Intro, Recap, and Credits floating pill button in the embedded player (Violet Rim Acrylic style) with S hotkey and instant 4.5s Undo.
+- [added] Embedded MKV chapter matching with automatic IntroDB and TheIntroDB fallback, strict segment duration guards, and a Player Settings toggle (enabled by default).
+- [fixed] Resolved a timing race in the non-Range preload unit test for deterministic CI builds.

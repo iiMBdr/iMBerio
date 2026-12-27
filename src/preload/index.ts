@@ -26,6 +26,7 @@ import { installProfileStorageSyncBridge, setupEscExitFullscreenSync } from "./u
 import { setupTransparencyBridge } from "./ui/transparencyBridge";
 import { setupVideoBridge, ensureBridgeVideo, exposePipBridge } from "./ui/videoBridge";
 import { setupChapterMarkers, setChapterMarkersEnabledState } from "./ui/player/chapterMarkers";
+import { setupSkipIntroControl } from "./ui/player/skipIntroControl";
 import { setupShaderControls, setShaderControlsState } from "./ui/player/shaderControls";
 import { setupAudioControls, setAudioModeState } from "./ui/player/audioControls";
 import { setupNextEpisodePreloader } from "./ui/player/nextEpisodePreloader";
@@ -253,6 +254,7 @@ window.addEventListener("load", () => {
         setupVideoBridge();
         setupPluginPlayerApi();
         setupChapterMarkers();
+        setupSkipIntroControl();
         setupShaderControls();
         setupAudioControls();
         setupNextEpisodePreloader();

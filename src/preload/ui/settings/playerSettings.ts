@@ -5,6 +5,7 @@ import { preloadAPI } from "../../api/preload";
 import { isEmbeddedMpvEnabled } from "../mpvShellBridge";
 import { isThumbnailPreviewEnabled, setThumbnailPreviewEnabledState } from "../player/thumbnailPreview";
 import { isChapterMarkersEnabled, setChapterMarkersEnabledState } from "../player/chapterMarkers";
+import { isSkipIntroEnabled, setSkipIntroEnabledState, syncSkipIntroSettingsUI } from "../player/skipIntroControl";
 import { setShaderControlsState, syncShaderSettingsUI } from "../player/shaderControls";
 import { applyAudioMode, getActiveAudioMode, setAudioModeState } from "../player/audioControls";
 import { AUDIO_MODE_OPTIONS, parseAudioMode } from "../../../utils/AudioMode";
@@ -79,6 +80,20 @@ export function buildPlayerCategoryContent(category: HTMLElement): void {
             },
         }).row
     );
+
+    // Skip Intro / Recap / Credits floating button toggle
+    category.appendChild(
+        createToggleOption({
+            id: "skipintroToggle",
+            label: "Skip Intro / Recap / Credits Button",
+            descriptionHtml: "Show a floating Netflix-style skip button (or press <b>S</b>) with instant Undo. Prefers embedded MKV chapters first, then IntroDB / TheIntroDB timestamps.",
+            checked: isSkipIntroEnabled(),
+            onChange: (next) => {
+                setSkipIntroEnabledState(next);
+            },
+        }).row
+    );
+    syncSkipIntroSettingsUI();
 
     // Frame Interpolation (Smooth Motion) toggle
     const interpToggle = createToggleOption({

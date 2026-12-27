@@ -99,6 +99,7 @@ export const STORAGE_KEYS = {
     HUB_DISMISSED_DEFAULTS: 'hubDismissedDefaults',
     DEFAULT_ADDONS_SEEDED: 'imberioDefaultAddonsSeeded',
     WINDOW_CONTROLS_STYLE: 'windowControlsStyle',
+    SKIP_INTRO_ENABLED: 'enhanced_skip_intro_enabled',
 } as const;
 
 /** Maps a player name to its custom-path storage key. */
