@@ -6,6 +6,13 @@ import { isEmbeddedMpvEnabled } from "../mpvShellBridge";
 import { isThumbnailPreviewEnabled, setThumbnailPreviewEnabledState } from "../player/thumbnailPreview";
 import { isChapterMarkersEnabled, setChapterMarkersEnabledState } from "../player/chapterMarkers";
 import { isSkipIntroEnabled, setSkipIntroEnabledState, syncSkipIntroSettingsUI } from "../player/skipIntroControl";
+import {
+    isCastXRayEnabled,
+    isCastXRayPauseStripEnabled,
+    setCastXRayEnabledState,
+    setCastXRayPauseStripState,
+    syncCastXRaySettingsUI,
+} from "../player/castXRayControl";
 import { setShaderControlsState, syncShaderSettingsUI } from "../player/shaderControls";
 import { applyAudioMode, getActiveAudioMode, setAudioModeState } from "../player/audioControls";
 import { AUDIO_MODE_OPTIONS, parseAudioMode } from "../../../utils/AudioMode";
@@ -86,7 +93,7 @@ export function buildPlayerCategoryContent(category: HTMLElement): void {
         createToggleOption({
             id: "skipintroToggle",
             label: "Skip Intro / Recap / Credits Button",
-            descriptionHtml: "Show a floating Netflix-style skip button (or press <b>S</b>) with instant Undo. Prefers embedded MKV chapters first, then IntroDB / TheIntroDB timestamps.",
+            descriptionHtml: "Show a floating acrylic skip button (or press <b>S</b>) with instant Undo. Prefers embedded MKV chapters first, then IntroDB / TheIntroDB timestamps.",
             checked: isSkipIntroEnabled(),
             onChange: (next) => {
                 setSkipIntroEnabledState(next);
@@ -94,6 +101,34 @@ export function buildPlayerCategoryContent(category: HTMLElement): void {
         }).row
     );
     syncSkipIntroSettingsUI();
+
+    // Cast & Scene X-Ray toggles
+    category.appendChild(
+        createToggleOption({
+            id: "castxrayToggle",
+            label: "Cast & Scene X-Ray Panel",
+            descriptionHtml: "Add a Cast button on movie/series pages and the player bar (or press <b>X</b> in player) showing full cast, episode guests, bios, IMDb links, and clickable movies & shows using keyless TVMaze, Wikidata, and Wikipedia.",
+            checked: isCastXRayEnabled(),
+            onChange: (next) => {
+                setCastXRayEnabledState(next);
+            },
+        }).row
+    );
+
+    category.appendChild(
+        createToggleOption({
+            id: "castxrayPauseStripToggle",
+            rowId: "castxrayPauseStripRow",
+            label: "Show Cast Strip When Paused",
+            description: "Display a compact floating acrylic bar of episode cast & recently mentioned characters whenever playback is paused.",
+            checked: isCastXRayPauseStripEnabled(),
+            hidden: !isCastXRayEnabled(),
+            onChange: (next) => {
+                setCastXRayPauseStripState(next);
+            },
+        }).row
+    );
+    syncCastXRaySettingsUI();
 
     // Frame Interpolation (Smooth Motion) toggle
     const interpToggle = createToggleOption({

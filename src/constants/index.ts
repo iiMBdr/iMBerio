@@ -100,6 +100,8 @@ export const STORAGE_KEYS = {
     DEFAULT_ADDONS_SEEDED: 'imberioDefaultAddonsSeeded',
     WINDOW_CONTROLS_STYLE: 'windowControlsStyle',
     SKIP_INTRO_ENABLED: 'enhanced_skip_intro_enabled',
+    CAST_XRAY_ENABLED: 'enhanced_cast_xray_enabled',
+    CAST_XRAY_PAUSE_STRIP: 'enhanced_cast_xray_pause_strip',
 } as const;
 
 /** Maps a player name to its custom-path storage key. */

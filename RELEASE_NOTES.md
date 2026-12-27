@@ -1,3 +1,3 @@
-- [added] Native Skip Intro, Recap, and Credits floating pill button in the embedded player (Violet Rim Acrylic style) with S hotkey and instant 4.5s Undo.
-- [added] Embedded MKV chapter matching with automatic IntroDB and TheIntroDB fallback, strict segment duration guards, and a Player Settings toggle (enabled by default).
-- [fixed] Resolved a timing race in the non-Range preload unit test for deterministic CI builds.
+- [added] Keyless Cast & Scene X-Ray panel accessible from Movie/Series detail pages (between Track and Share) and the embedded player bar (or press X).
+- [added] Full movie cast, episode guest star picker, actor bios, direct IMDb/Wikipedia links, and clickable Movie & TV filmography that opens titles directly inside iMBerio using TVMaze, Wikidata, Cinemeta, and Wikipedia.
+- [added] Toggleable Violet Rim Acrylic pause cast strip positioned below the player top bar, with live subtitle character-mention highlighting and Player Settings toggles.

@@ -7,6 +7,7 @@ import { getLogger } from "../../../utils/logger";
 import { discordTracker } from "../discordTracker";
 import { applyWindowControlsStyle, getTransparencyStatus, getWindowControlsStyle, setTransparencyStatusCache } from "../titleBar";
 import { setSkipIntroEnabledState } from "../player/skipIntroControl";
+import { setCastXRayEnabledState, setCastXRayPauseStripState } from "../player/castXRayControl";
 import { gpuRendererAPI } from "../../api/gpuRenderer";
 import { externalPlayerAPI } from "../../api/externalPlayer";
 import { alertAPI } from "../../api/alert";
@@ -32,6 +33,8 @@ const BACKUP_STORAGE_KEYS: readonly string[] = [
     STORAGE_KEYS.CONTROLLER_CONFIG,
     STORAGE_KEYS.WINDOW_CONTROLS_STYLE,
     STORAGE_KEYS.SKIP_INTRO_ENABLED,
+    STORAGE_KEYS.CAST_XRAY_ENABLED,
+    STORAGE_KEYS.CAST_XRAY_PAUSE_STRIP,
     STORAGE_KEYS.HUB_DISMISSED_DEFAULTS,
     STORAGE_KEYS.DEFAULT_ADDONS_SEEDED,
     "stremio_enhanced_custom_shortcuts_v1",
@@ -207,6 +210,8 @@ function applyImportedPayload(
 
     applyWindowControlsStyle(getWindowControlsStyle());
     setSkipIntroEnabledState(localStorage.getItem(STORAGE_KEYS.SKIP_INTRO_ENABLED) !== "false");
+    setCastXRayEnabledState(localStorage.getItem(STORAGE_KEYS.CAST_XRAY_ENABLED) !== "false");
+    setCastXRayPauseStripState(localStorage.getItem(STORAGE_KEYS.CAST_XRAY_PAUSE_STRIP) !== "false");
 
     void controllerEngine.updateConfig(loadControllerConfig()).catch(() => {
         // ignore controller reload errors

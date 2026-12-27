@@ -27,6 +27,7 @@ import { setupTransparencyBridge } from "./ui/transparencyBridge";
 import { setupVideoBridge, ensureBridgeVideo, exposePipBridge } from "./ui/videoBridge";
 import { setupChapterMarkers, setChapterMarkersEnabledState } from "./ui/player/chapterMarkers";
 import { setupSkipIntroControl } from "./ui/player/skipIntroControl";
+import { setupCastXRayControl } from "./ui/player/castXRayControl";
 import { setupShaderControls, setShaderControlsState } from "./ui/player/shaderControls";
 import { setupAudioControls, setAudioModeState } from "./ui/player/audioControls";
 import { setupNextEpisodePreloader } from "./ui/player/nextEpisodePreloader";
@@ -297,6 +298,7 @@ window.addEventListener("load", () => {
     }
 
     loadEnabledPlugins();
+    setupCastXRayControl();
 
     let isTransparencyEnabled = false;
 
