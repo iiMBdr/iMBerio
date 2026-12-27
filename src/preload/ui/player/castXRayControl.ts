@@ -78,8 +78,12 @@ type CastFilterTab = "all" | "main" | "guest";
 type CreditFilterTab = "all" | CreditMediaType;
 
 const CAST_ICON_SVG = `
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/>
+        <circle cx="9" cy="10.2" r="2.1"/>
+        <path d="M5.7 15.8c.6-1.7 1.9-2.5 3.3-2.5s2.7.8 3.3 2.5"/>
+        <line x1="14.5" y1="9.5" x2="18.5" y2="9.5"/>
+        <line x1="14.5" y1="13" x2="18.5" y2="13"/>
     </svg>
 `;
 
@@ -278,15 +282,17 @@ function ensureStyles(): void {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            cursor: pointer;
-            color: rgba(255, 255, 255, 0.86);
+            cursor: pointer !important;
+            pointer-events: auto !important;
+            opacity: 1 !important;
+            color: rgba(255, 255, 255, 0.9);
             transition: color 140ms ease, transform 140ms ease;
         }
         #${BAR_BTN_ID}:hover { color: #ffffff; }
         #${BAR_BTN_ID}.is-active { color: #c4b5fd; }
         #${BAR_BTN_ID} svg {
-            width: 22px;
-            height: 22px;
+            width: 23px;
+            height: 23px;
             display: block;
             pointer-events: none;
         }
@@ -1326,15 +1332,27 @@ function ensurePlayerBarButton(): void {
     let btn = document.getElementById(BAR_BTN_ID) as HTMLDivElement | null;
     if (!btn) {
         ensureStyles();
-        const sibling = Array.from(menuBox.children).find((el) =>
-            typeof el.className === "string" && el.className.includes("control-bar-button-")
-        );
+        const children = Array.from(menuBox.children);
+        const sibling =
+            children.find(
+                (el) =>
+                    el.id !== "stremiosync-dock" &&
+                    typeof el.className === "string" &&
+                    el.className.includes("control-bar-button-") &&
+                    !/\bdisabled\b/i.test(el.className)
+            ) ||
+            children.find(
+                (el) => el.id !== "stremiosync-dock" && typeof el.className === "string" && el.className.includes("control-bar-button-")
+            );
         btn = document.createElement("div");
         btn.id = BAR_BTN_ID;
         btn.setAttribute("role", "button");
         btn.setAttribute("tabindex", "0");
         if (sibling && typeof sibling.className === "string") {
-            btn.className = sibling.className;
+            btn.className = sibling.className
+                .split(/\s+/)
+                .filter((c) => c && !/^(disabled|active|selected|open)$/i.test(c) && !/disabled/i.test(c))
+                .join(" ");
         }
         btn.innerHTML = CAST_ICON_SVG;
         stopPlayerEventPropagation(btn);

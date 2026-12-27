@@ -1,3 +1,2 @@
-- [added] Install Update on Next Quit: download and verify updates in the background and swap silently when you close iMBerio without interrupting playback, plus an automatic background-staging toggle under Settings → iMBerio → Updates.
-- [improved] Strict LIFO Escape Key Stack: pressing Esc now closes one layer at a time in predictable order (open dropdown → modal → Watch Party / Cast popup → Settings → exit fullscreen) without premature fullscreen exits.
-- [fixed] Replaced wrapping "Open" text in Cast X-Ray filmography rows with a fixed circular Play icon and filtered individual TV episodes out of actor movie credits.
+- [fixed] Player bar Cast button no longer inherits a disabled state from neighboring buttons and is always crisp and clickable.
+- [improved] Replaced the Cast button icon with a distinct outlined Cast ID Card SVG so it no longer matches the Watch Party icon.
