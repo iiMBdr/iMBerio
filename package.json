@@ -1,6 +1,6 @@
 {
 	"name": "stremio-enhanced",
-	"version": "2.7.23",
+	"version": "2.7.24",
 	"description": "Electron-based Stremio client with plugins and themes support.",
 	"main": "./dist/main.js",
 	"scripts": {
@@ -8,7 +8,11 @@
 		"bundle": "node ./scripts/bundle-app.js",
 		"dist": "npm run typecheck && npm run bundle && node ./copyComponents.js",
 		"watch": "tsc -w",
-		"lint": "eslint -c .eslintrc --ext .ts ./src",
+		"test": "tsc && node --test tests/unit/*.test.js && npm run bundle",
+		"test:e2e": "node tests/e2e/smoke.js",
+		"test:e2e:playback": "node tests/e2e/playback.js",
+		"test:e2e:ui": "node tests/e2e/ui-coverage.js",
+		"test:e2e:features": "node tests/e2e/features-risks.js",
 		"dev": "node -e \"console.clear()\" && npm run dist && npx electron --log-level=3 ./dist/main.js --devtools",
 		"bundle:libmpv": "node ./scripts/bundle-libmpv.js",
 		"build": "npm run dist && npm run bundle:libmpv && electron-builder",

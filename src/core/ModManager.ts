@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { readFileSync, writeFileSync, readdirSync, renameSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
 import { shell } from "electron";
 import { basename, isAbsolute, join, relative, resolve } from "path";
@@ -228,6 +229,10 @@ class ModManager {
         };
     }
 
+    private static computeNormalizedSha256(text: string): string {
+        return createHash("sha256").update(text.replace(/\r\n/g, "\n"), "utf8").digest("hex");
+    }
+
     private static isSafeHttpUrl(rawUrl: string): boolean {
         try {
             const parsed = new URL(rawUrl);
@@ -237,7 +242,7 @@ class ModManager {
         }
     }
 
-    public static async downloadMod(modLink: string, type: "plugin" | "theme"): Promise<string> {
+    public static async downloadMod(modLink: string, type: "plugin" | "theme", expectedSha256?: string): Promise<string> {
         if (!this.isSafeHttpUrl(modLink)) {
             throw new Error(`Disallowed mod download URL protocol: ${modLink}`);
         }
@@ -259,6 +264,12 @@ class ModManager {
         const tmpPath = `${filePath}.tmp-${Date.now()}`;
 
         const buffer = Buffer.from(await response.arrayBuffer());
+        if (typeof expectedSha256 === "string" && /^[0-9a-f]{64}$/i.test(expectedSha256)) {
+            const actual = this.computeNormalizedSha256(buffer.toString("utf8"));
+            if (actual.toLowerCase() !== expectedSha256.toLowerCase()) {
+                throw new Error(`SHA-256 checksum mismatch for ${filename}`);
+            }
+        }
         try {
             writeFileSync(tmpPath, buffer);
             renameSync(tmpPath, filePath);
@@ -342,6 +353,19 @@ class ModManager {
             if (!extractedMetaData) {
                 this.logger.warn(`Failed to check for updates for the ${type} ${installedMetaData.name}. The provided updateUrl leads to content with invalid metadata.`);
                 return null;
+            }
+
+            if (
+                registryEntry?.sha256 &&
+                /^[0-9a-f]{64}$/i.test(registryEntry.sha256) &&
+                registryEntry.version === extractedMetaData.version &&
+                HUB_RAW_REGEX.test(rawUpdateUrl)
+            ) {
+                const actualHash = this.computeNormalizedSha256(responseText);
+                if (actualHash.toLowerCase() !== registryEntry.sha256.toLowerCase()) {
+                    this.logger.warn(`Blocked ${type} update for ${itemFile}: SHA-256 mismatch with hub registry.`);
+                    return null;
+                }
             }
 
             if (Helpers.isNewerVersion(extractedMetaData.version, installedMetaData.version)) {

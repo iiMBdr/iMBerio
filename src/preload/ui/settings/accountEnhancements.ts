@@ -1,4 +1,3 @@
-import { shell } from "electron";
 import { SELECTORS } from "../../../constants";
 import Updater from "../../../core/Updater";
 import Helpers from "../../../utils/Helpers";
@@ -103,7 +102,7 @@ function findAccountPage(): { page: HTMLElement; identityGroup: HTMLElement } | 
 }
 
 function openExternalLink(url: string): void {
-    shell.openExternal(url).catch(() => {});
+    void Helpers.openExternalSafe(url);
 }
 
 function renderProfilesSection(

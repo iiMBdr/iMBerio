@@ -32,6 +32,7 @@ import DownloadLibrary from "./utils/DownloadLibrary";
 import { trayController, resolveAppIconPath } from "./controllers/trayController";
 import { gamepadController } from "./controllers/gamepadController";
 import { subtitleProxyController } from "./controllers/subtitleProxyController";
+import { testBridgeController } from "./controllers/testBridgeController";
 
 // Logs are written to stdout/stderr. When the app was started from a terminal or tool that has
 // since gone away, those writes fail with EPIPE; that must not crash the app.
@@ -210,6 +211,7 @@ async function createWindow() {
     pipController.attachWindow(mainWindow);
     mpvPlayerController.attachWindow(mainWindow);
     subtitleProxyController.installWebRequestHook(mainWindow.webContents.session);
+    testBridgeController.attachWindow(mainWindow);
     mainWindow.setMenu(null);
     mainWindow.setTitle(CHANNEL.appName);
     mainWindow.on('page-title-updated', (event) => {
@@ -258,6 +260,27 @@ async function createWindow() {
             openExternalUrlOrPlaylist(edata.url);
         }
         return { action: "deny" };
+    });
+
+    // Restrict top-level mainWindow navigation strictly to Stremio Web and localhost.
+    mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+        if (!targetUrl || targetUrl === "about:blank") return;
+        try {
+            const parsed = new URL(targetUrl);
+            const host = parsed.hostname.toLowerCase();
+            const isAllowed =
+                host === "web.stremio.com" ||
+                host === "strem.io" ||
+                host.endsWith(".strem.io") ||
+                host === "127.0.0.1" ||
+                host === "localhost";
+            if (!isAllowed) {
+                event.preventDefault();
+                openExternalUrlOrPlaylist(targetUrl);
+            }
+        } catch {
+            event.preventDefault();
+        }
     });
 
     // Devtools flag
@@ -443,6 +466,7 @@ app.on("ready", async () => {
     });
     setupMacApplicationMenu();
     pipController.initIPC();
+    testBridgeController.start(() => mainWindow, () => escExitFullscreenEnabled);
     createWindow();
     if (transparencyEnabled || process.platform === "win32") initWindowControlsIPC();
     setupWindowTransparency(transparencyFlagPath);
@@ -1008,6 +1032,7 @@ app.on("before-quit", (event) => {
     preloadController.destroy();
     gamepadController.destroy();
     subtitleProxyController.stop();
+    testBridgeController.stop();
     StreamingServer.stop();
     DownloadLibrary.stop();
 

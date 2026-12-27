@@ -5,7 +5,7 @@ import DiscordPresence from "../../../core/DiscordPresence";
 import Helpers from "../../../utils/Helpers";
 import { getLogger } from "../../../utils/logger";
 import { discordTracker } from "../discordTracker";
-import { getTransparencyStatus, setTransparencyStatusCache } from "../titleBar";
+import { applyWindowControlsStyle, getTransparencyStatus, getWindowControlsStyle, setTransparencyStatusCache } from "../titleBar";
 import { gpuRendererAPI } from "../../api/gpuRenderer";
 import { externalPlayerAPI } from "../../api/externalPlayer";
 import { alertAPI } from "../../api/alert";
@@ -28,6 +28,17 @@ const BACKUP_STORAGE_KEYS: readonly string[] = [
     STORAGE_KEYS.LIST_COLUMNS,
     STORAGE_KEYS.LIST_WIDTH,
     STORAGE_KEYS.CONTROLLER_CONFIG,
+    STORAGE_KEYS.WINDOW_CONTROLS_STYLE,
+    STORAGE_KEYS.HUB_DISMISSED_DEFAULTS,
+    STORAGE_KEYS.DEFAULT_ADDONS_SEEDED,
+    "stremio_enhanced_custom_shortcuts_v1",
+    "stremiosync:v1",
+    "tvtc_prefs_v2",
+    "tvtc_custom_lists_v1",
+    "tvtc_hidden_shows_v1",
+    "tvtc_dropped_shows_v1",
+    "tvtc_local_watched_v1",
+    "tvtc_liked_comments_v1",
 ];
 
 function showToast(id: string, title: string, message: string, status: "success" | "fail" | "info"): void {
@@ -190,6 +201,8 @@ function applyImportedPayload(
         const input = document.getElementById(inputId) as HTMLInputElement | null;
         if (input) input.value = localStorage.getItem(storageKey) ?? "";
     }
+
+    applyWindowControlsStyle(getWindowControlsStyle());
 
     void controllerEngine.updateConfig(loadControllerConfig()).catch(() => {
         // ignore controller reload errors

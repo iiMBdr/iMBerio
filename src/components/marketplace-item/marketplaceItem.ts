@@ -8,6 +8,7 @@ export interface ModMetaData {
     version?: string;
     preview?: string;
     download: string;
+    sha256?: string;
     repo?: string;
     isHub?: boolean;
     default?: boolean;

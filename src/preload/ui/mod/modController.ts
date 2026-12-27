@@ -1,5 +1,6 @@
-import { ipcRenderer, shell } from "electron";
+import { ipcRenderer } from "electron";
 import ModManager from "../../../core/ModManager";
+import Helpers from "../../../utils/Helpers";
 import { settingsBuilder } from "../settings/settingsBuilder";
 import Properties from "../../../core/Properties";
 import { getLogger } from "../../../utils/logger";
@@ -330,7 +331,7 @@ export const modController = {
                 if (result === 0) {
                     modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
                 } else if (isNonRegistry && result === 2 && updateData.updateUrl) {
-                    shell.openExternal(updateData.updateUrl);
+                    void Helpers.openExternalSafe(updateData.updateUrl);
                 }
             });
             return true;

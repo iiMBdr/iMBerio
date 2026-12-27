@@ -455,7 +455,7 @@ test("Risks #1, #3, #5, #6, #8, #9: Preload & Download controllers handle hijack
         for (let i = 0; i < 3; i++) {
             await waitUntil(() => {
                 const j = env.downloadController.getJobById("preload:nonrange");
-                return j && (j.state === "failed" || (j.state === "progressing" && j.received >= 4096));
+                return j && (j.state === "failed" || (nonRangeHits >= i + 1 && j.state === "progressing" && j.received >= 4096));
             }, 4000);
             const cur = env.downloadController.getJobById("preload:nonrange");
             if (cur.state === "failed") break;

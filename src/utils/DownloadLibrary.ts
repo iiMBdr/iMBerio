@@ -53,6 +53,7 @@ class DownloadLibrary {
     private server: http.Server | null = null;
     private baseUrl: Promise<string> | null = null;
     private resolvedBaseUrl: string | null = null;
+    private readonly sessionToken = randomBytes(16).toString("hex");
 
     private get filePath(): string {
         return join(app.getPath("userData"), "downloads-library.json");
@@ -238,9 +239,9 @@ class DownloadLibrary {
             srv.on("error", reject);
             srv.listen(0, "127.0.0.1", () => {
                 const { port } = srv.address() as AddressInfo;
-                boundBase = `http://127.0.0.1:${port}`;
+                boundBase = `http://127.0.0.1:${port}/${this.sessionToken}`;
                 this.resolvedBaseUrl = boundBase;
-                logger.info(`Serving downloads on ${boundBase}`);
+                logger.info(`Serving downloads on http://127.0.0.1:${port}`);
                 resolve(boundBase);
             });
         }).catch((err) => {
@@ -252,19 +253,38 @@ class DownloadLibrary {
     }
 
     private async handle(req: http.IncomingMessage, res: http.ServerResponse, base: string) {
-        res.setHeader("Access-Control-Allow-Origin", "*");
+        const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+        if (origin) {
+            try {
+                const parsedOrigin = new URL(origin);
+                const host = parsedOrigin.hostname.toLowerCase();
+                if (host === "web.stremio.com" || host === "127.0.0.1" || host === "localhost") {
+                    res.setHeader("Access-Control-Allow-Origin", origin);
+                    res.setHeader("Vary", "Origin");
+                }
+            } catch {
+                // Ignore invalid Origin header
+            }
+        }
         if (!base) {
             res.writeHead(503);
             res.end();
             return;
         }
         const url = new URL(req.url || "/", base);
+        const tokenPrefix = `/${this.sessionToken}`;
+        if (!url.pathname.startsWith(`${tokenPrefix}/`)) {
+            res.writeHead(404);
+            res.end();
+            return;
+        }
+        const subPath = url.pathname.slice(tokenPrefix.length);
         const json = (body: unknown) => {
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify(body));
         };
 
-        if (url.pathname === "/manifest.json") {
+        if (subPath === "/manifest.json") {
             return json({
                 id: "com.stremio-enhanced.downloads",
                 version: "1.0.0",
@@ -276,7 +296,7 @@ class DownloadLibrary {
             });
         }
 
-        const stream = url.pathname.match(/^\/stream\/([^/]+)\/([^/]+)\.json$/);
+        const stream = subPath.match(/^\/stream\/([^/]+)\/([^/]+)\.json$/);
         if (stream) {
             let videoId: string;
             try {
@@ -296,7 +316,7 @@ class DownloadLibrary {
             return json({ streams });
         }
 
-        const preload = url.pathname.match(/^\/preload\/([0-9a-f]{32})\//);
+        const preload = subPath.match(/^\/preload\/([0-9a-f]{32})\//);
         if (preload) {
             const tempPath = this.tempFiles.get(preload[1]);
             if (!tempPath || !existsSync(tempPath)) {
@@ -307,7 +327,7 @@ class DownloadLibrary {
             return;
         }
 
-        const file = url.pathname.match(/^\/file\/([0-9a-f]{32})\//);
+        const file = subPath.match(/^\/file\/([0-9a-f]{32})\//);
         const entry = file && this.available().find(e => e.token === file[1]);
         if (!entry) {
             res.writeHead(404);

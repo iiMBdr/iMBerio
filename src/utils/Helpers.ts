@@ -1,4 +1,4 @@
-import { dialog, webFrame } from "electron";
+import { dialog, shell, webFrame } from "electron";
 import logger from "./logger";
 import { TIMEOUTS } from "../constants";
 import { showNativeToast } from "../preload/ui/stremioToastBridge";
@@ -159,6 +159,32 @@ class Helpers {
             const clean = url.split(/[?#]/)[0];
             const raw = clean.split(/[/\\]/).pop() || "";
             return raw.replace(/[/\\\0]/g, "");
+        }
+    }
+
+    public static isSafeExternalUrl(rawUrl: unknown): rawUrl is string {
+        if (typeof rawUrl !== "string") return false;
+        const trimmed = rawUrl.trim();
+        if (!trimmed) return false;
+        try {
+            const parsed = new URL(trimmed);
+            return parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch {
+            return false;
+        }
+    }
+
+    public static async openExternalSafe(rawUrl: unknown): Promise<boolean> {
+        if (!this.isSafeExternalUrl(rawUrl)) {
+            logger.warn(`Blocked unsafe external URL: ${String(rawUrl ?? "").slice(0, 120)}`);
+            return false;
+        }
+        try {
+            await shell.openExternal(rawUrl.trim());
+            return true;
+        } catch (error) {
+            logger.warn(`Failed to open external URL: ${(error as Error).message}`);
+            return false;
         }
     }
 

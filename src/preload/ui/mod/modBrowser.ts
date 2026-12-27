@@ -106,7 +106,7 @@ async function install(mod: ModMetaData, type: ModType, btn: HTMLElement): Promi
     btn.style.pointerEvents = "none";
     label.textContent = "Installing...";
     try {
-        const savedPath = await ModManager.downloadMod(mod.download, type);
+        const savedPath = await ModManager.downloadMod(mod.download, type, mod.sha256);
         const fileName = basename(savedPath);
         const metadata = ExtractMetaData.extractMetadataFromFile(savedPath);
         if (!metadata) {

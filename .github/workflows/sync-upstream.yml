@@ -7,12 +7,11 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-    outputs:
-      updated: ${{ steps.merge.outputs.updated }}
     steps:
       - name: Checkout fork
         uses: actions/checkout@v4
@@ -20,7 +19,7 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Fetch and merge upstream
+      - name: Fetch and merge upstream into sync branch
         id: merge
         run: |
           git config user.name "github-actions[bot]"
@@ -37,15 +36,17 @@ jobs:
             exit 0
           fi
 
+          SYNC_BRANCH="sync/upstream-main"
+          git checkout -B "$SYNC_BRANCH" HEAD
+
           # Merge upstream updates while preserving fork-specific files on conflict.
-          # Always use --no-commit so we can unconditionally lock .github/workflows/ to HEAD
-          # (GITHUB_TOKEN is forbidden from modifying workflow files on push).
+          # Always use --no-commit so we can lock .github/workflows/ and validate via typecheck + tests before opening a PR.
           git merge --no-commit --no-ff upstream/main || true
 
           CONFLICTS=$(git diff --name-only --diff-filter=U)
           if [ -n "$CONFLICTS" ]; then
             echo "Resolving conflicts in favor of fork customizations on fork-owned files..."
-            FORK_FILES="src/main.ts src/utils/StreamingServer.ts src/utils/DownloadLibrary.ts src/constants/index.ts src/constants/channel.ts src/core/ModManager.ts src/core/Properties.ts src/core/Updater.ts src/core/DiscordPresence.ts src/controllers/trayController.ts src/components/update-modal/update-modal.html src/components/plugin-item/plugin-item.html src/components/theme-item/theme-item.html src/components/theme-item/themeItem.ts src/preload/api/applyTheme.ts src/preload/index.ts src/preload/ui/customShortcuts.ts src/preload/ui/settings/generalSettings.ts src/preload/ui/settings/settingsBuilder.ts src/preload/ui/settings/settingsInjector.ts src/preload/ui/settings/settingsStyles.ts src/preload/ui/settings/updatesSettings.ts src/preload/ui/updates/navbarAnchor.ts src/components/marketplace-item/marketplaceItem.ts src/components/marketplace-item/marketplace-item.html src/components/marketplace-tab/marketplace-tab.html src/preload/ui/mod/modBrowser.ts src/preload/ui/mod/pluginUpdateBadge.ts src/preload/ui/mod/pluginsModal.ts src/preload/setup/initialization.ts copyComponents.js scripts/bundle-app.js scripts/build-update-manifest.js package.json version .github/workflows/build.yml .github/workflows/sync-upstream.yml .github/workflows/update-hub.yml"
+            FORK_FILES="src/main.ts src/utils/StreamingServer.ts src/utils/DownloadLibrary.ts src/constants/index.ts src/constants/channel.ts src/core/ModManager.ts src/core/Properties.ts src/core/Updater.ts src/core/DiscordPresence.ts src/controllers/trayController.ts src/components/update-modal/update-modal.html src/components/plugin-item/plugin-item.html src/components/theme-item/theme-item.html src/components/theme-item/themeItem.ts src/preload/api/applyTheme.ts src/preload/index.ts src/preload/setup/initialization.ts src/preload/setup/defaultAddons.ts src/preload/ui/customShortcuts.ts src/preload/ui/titleBar.ts src/preload/ui/profilesEditButton.ts src/preload/ui/settings/accountEnhancements.ts src/preload/ui/settings/interfaceEnhancements.ts src/preload/ui/settings/generalSettings.ts src/preload/ui/settings/settingsBuilder.ts src/preload/ui/settings/settingsInjector.ts src/preload/ui/settings/settingsStyles.ts src/preload/ui/settings/updatesSettings.ts src/preload/ui/updates/navbarAnchor.ts src/preload/ui/updates/notificationsBell.ts src/components/marketplace-item/marketplaceItem.ts src/components/marketplace-item/marketplace-item.html src/components/marketplace-tab/marketplace-tab.html src/preload/ui/mod/modBrowser.ts src/preload/ui/mod/pluginUpdateBadge.ts src/preload/ui/mod/pluginsModal.ts src/preload/ui/mod/routeModal.ts copyComponents.js scripts/bundle-app.js scripts/build-update-manifest.js package.json version RELEASE_NOTES.md .github/workflows/build.yml .github/workflows/build-beta.yml .github/workflows/sync-upstream.yml .github/workflows/update-hub.yml .github/workflows/update-hub-beta.yml"
             for f in $FORK_FILES; do
               if git diff --name-only --diff-filter=U | grep -qx "$f"; then
                 if git cat-file -e "HEAD:$f" 2>/dev/null; then
@@ -71,13 +72,39 @@ jobs:
           git checkout HEAD -- .github/workflows/
           git status --porcelain .github/workflows/ | awk '$1 == "A" || $1 == "??" { print $2 }' | xargs -r git rm -f --ignore-unmatch
 
-          git commit --no-edit
-          git push origin main
+          git commit --no-edit -m "chore: sync upstream/main (${UPSTREAM_HEAD:0:7})"
           echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${UPSTREAM_HEAD:0:7}" >> "$GITHUB_OUTPUT"
 
-  build_and_release:
-    needs: sync
-    if: needs.sync.outputs.updated == 'true'
-    uses: ./.github/workflows/build.yml
-    permissions:
-      contents: write
+      - name: Set up Node.js
+        if: steps.merge.outputs.updated == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Verify typecheck, bundle & unit tests
+        if: steps.merge.outputs.updated == 'true'
+        id: verify
+        continue-on-error: true
+        run: |
+          npm install --ignore-scripts
+          npm run dist
+          npm test
+
+      - name: Push sync branch & open/update Pull Request
+        if: steps.merge.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git push --force-with-lease origin sync/upstream-main
+          VERIFY_STATUS="${{ steps.verify.outcome }}"
+          BODY="Automated sync of \`REVENGE977/stremio-enhanced@main\` (\`${{ steps.merge.outputs.upstream_sha }}\`).\n\n- Build & unit test verification: **${VERIFY_STATUS}**\n- Fork-owned files preserved on conflict; review before merging into \`main\`."
+          if gh pr list --head sync/upstream-main --base main --state open --json number -q '.[0].number' | grep -q '[0-9]'; then
+            gh pr edit sync/upstream-main --body "$(printf "$BODY")"
+          else
+            gh pr create --base main --head sync/upstream-main --title "Sync upstream/main (${{ steps.merge.outputs.upstream_sha }})" --body "$(printf "$BODY")"
+          fi
+          if [ "$VERIFY_STATUS" != "success" ]; then
+            echo "::error::Upstream sync failed typecheck/bundle/tests — inspect the opened PR before merging."
+            exit 1
+          fi

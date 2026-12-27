@@ -7,6 +7,7 @@
       "version": "1.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/AddonToggle.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js",
+      "sha256": "9dfc23647840463d60321070bd1c9fea450a1f7437522cb8fbba5815730c9b9a",
       "default": true
     },
     {
@@ -16,6 +17,7 @@
       "version": "1.1.4",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "sha256": "b65b20c23e6ffe68b0e7dee2d2dc76d15978490efa88795d2d995bf5106f6e15",
       "default": false
     },
     {
@@ -25,6 +27,7 @@
       "version": "1.1.6",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
+      "sha256": "ce9324cb11b7f7bb42bc6e27f242a236a58747233027527d7cb5af479acdce87",
       "default": false
     },
     {
@@ -34,6 +37,7 @@
       "version": "1.0.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSeriesNew.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesNew.plugin.js",
+      "sha256": "150af0ffa9006d6f261d532c6fc08f6ee23edf178d569b2fd5554f0e11cd138f",
       "default": true
     },
     {
@@ -43,6 +47,7 @@
       "version": "2.3.2",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js",
+      "sha256": "9a0679ed027c52fe2a911b783d5bbe5c379203bf6e6c9a1d2ecef8e940aa3d9e",
       "default": false
     },
     {
@@ -52,6 +57,7 @@
       "version": "2.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
+      "sha256": "cc59496cac0730b7c77378d601071cbc0e92b4177c1a63c99e730ce52844fdd2",
       "default": true
     },
     {
@@ -61,16 +67,8 @@
       "version": "3.2.2",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
+      "sha256": "1ad4c090be3591b7ff7559408543d8326bbc9a845443cb7c6bcf42c25c0ca195",
       "default": true
-    },
-    {
-      "name": "Windows Native Title Bar",
-      "author": "iiMBdr",
-      "description": "Replaces the colored title bar strips with authentic Windows 11 window controls that automatically match your Windows Dark/Light theme and Accent Color in real time.",
-      "version": "1.0.1",
-      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/WindowsTitleBar.plugin.js",
-      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/WindowsTitleBar.plugin.js",
-      "default": false
     }
   ],
   "themes": [
@@ -81,6 +79,7 @@
       "version": "1.0.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/themes/PureBlack.theme.css",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/themes/PureBlack.theme.css",
+      "sha256": "af816d4fa0c8ed99bb6db90981959805675627cf075bac66445c20f5750b0df0",
       "default": false
     }
   ]

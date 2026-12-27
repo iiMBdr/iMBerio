@@ -1,5 +1,5 @@
 import { basename, join } from "path";
-import { ipcRenderer, shell } from "electron";
+import { ipcRenderer } from "electron";
 import ModManager from "../../../core/ModManager";
 import Properties from "../../../core/Properties";
 import ExtractMetaData from "../../../utils/ExtractMetaData";
@@ -1045,7 +1045,7 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
                 closePluginsModal();
                 void reloadAppClean();
             } else if (isNonRegistry && choice === 2 && u.updateUrl) {
-                shell.openExternal(u.updateUrl);
+                void Helpers.openExternalSafe(u.updateUrl);
             }
             return;
         }
@@ -1069,7 +1069,7 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
             installBtn.disabled = true;
             installBtn.textContent = "Installing...";
             try {
-                const savedPath = await ModManager.downloadMod(item.mod.download, "plugin");
+                const savedPath = await ModManager.downloadMod(item.mod.download, "plugin", item.mod.sha256);
                 const savedName = basename(savedPath);
                 setDefaultDismissed(savedName, false);
                 modController.loadPlugin(savedName);

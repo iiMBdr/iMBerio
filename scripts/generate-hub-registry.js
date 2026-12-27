@@ -13,6 +13,7 @@
  *   @default     Optional "true" to auto-install & enable on startup for all users
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -52,6 +53,8 @@ function scanDir(subDir, ext) {
 
     return files.map((file) => {
         const content = fs.readFileSync(path.join(dir, file), "utf8");
+        const normalized = content.replace(/\r\n/g, "\n");
+        const sha256 = crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
         const fallbackName = file.slice(0, -ext.length);
         const meta = parseHeader(content, fallbackName);
         const encodedFile = encodeURIComponent(file);
@@ -62,6 +65,7 @@ function scanDir(subDir, ext) {
             version: meta.version,
             repo: meta.repo || `https://github.com/${REPO_SLUG}/blob/${BRANCH}/hub/${subDir}/${encodedFile}`,
             download: `https://raw.githubusercontent.com/${REPO_SLUG}/${BRANCH}/hub/${subDir}/${encodedFile}`,
+            sha256,
             default: meta.default,
         };
         if (meta.preview) entry.preview = meta.preview;

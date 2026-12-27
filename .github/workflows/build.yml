@@ -87,10 +87,19 @@ jobs:
       - name: Generate release notes
         shell: pwsh
         run: |
+          $prevTag = (git tag -l "v*" --sort=-creatordate | Where-Object { $_ -notmatch '-beta' -and $_ -ne 'beta-latest' -and $_ -ne "v${{ steps.tag.outputs.version }}" } | Select-Object -First 1)
+          $useManualNotes = $false
           if ((Test-Path "RELEASE_NOTES.md") -and ((Get-Content "RELEASE_NOTES.md" -Raw).Trim().Length -gt 0)) {
+            if (-not $prevTag) {
+              $useManualNotes = $true
+            } else {
+              $changedNotes = (git diff --name-only "$prevTag..HEAD" -- RELEASE_NOTES.md | Out-String).Trim()
+              if ($changedNotes) { $useManualNotes = $true }
+            }
+          }
+          if ($useManualNotes) {
             Copy-Item -Path "RELEASE_NOTES.md" -Destination "release-notes.md" -Force
           } else {
-            $prevTag = (git tag -l "v*" --sort=-creatordate | Where-Object { $_ -notmatch '-beta' -and $_ -ne 'beta-latest' -and $_ -ne "v${{ steps.tag.outputs.version }}" } | Select-Object -First 1)
             if ($prevTag) {
               $commits = git log "$prevTag..HEAD" --pretty=format:"- %s" --no-merges -n 15
             } else {
@@ -102,8 +111,10 @@ jobs:
             Set-Content -Path release-notes.md -Value ($commits -join "`n") -Encoding utf8
           }
 
-      - name: Typecheck, bundle & copy assets
-        run: npm run dist
+      - name: Typecheck, bundle, copy assets & run unit tests
+        run: |
+          npm run dist
+          npm test
 
       - name: Bundle libmpv (only if missing)
         shell: pwsh

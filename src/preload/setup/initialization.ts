@@ -78,6 +78,26 @@ export function loadEnabledPlugins(): void {
         enabledPlugins = [];
     }
 
+    // Auto-migrate legacy WindowsTitleBar.plugin.js into built-in "Windows Adaptive" Window Controls preset
+    const LEGACY_WTB_PLUGIN = "WindowsTitleBar.plugin.js";
+    if (enabledPlugins.includes(LEGACY_WTB_PLUGIN) || pluginsToLoad.includes(LEGACY_WTB_PLUGIN)) {
+        const wasEnabled = enabledPlugins.includes(LEGACY_WTB_PLUGIN);
+        if (wasEnabled) {
+            enabledPlugins = enabledPlugins.filter((p) => p !== LEGACY_WTB_PLUGIN);
+            try {
+                localStorage.setItem(STORAGE_KEYS.ENABLED_PLUGINS, JSON.stringify(enabledPlugins));
+                if (!localStorage.getItem(STORAGE_KEYS.WINDOW_CONTROLS_STYLE)) {
+                    localStorage.setItem(STORAGE_KEYS.WINDOW_CONTROLS_STYLE, "win-adaptive");
+                }
+            } catch { /* ignore */ }
+        }
+        try {
+            ModManager.deleteModFile(LEGACY_WTB_PLUGIN, "plugin");
+        } catch { /* ignore */ }
+        pluginsToLoad = pluginsToLoad.filter((p) => p !== LEGACY_WTB_PLUGIN);
+        logger.info(`Migrated legacy ${LEGACY_WTB_PLUGIN} to built-in Window Controls preset.`);
+    }
+
     pluginsToLoad.forEach(plugin => {
         if (enabledPlugins.includes(plugin)) {
             modController.loadPlugin(plugin);
@@ -187,7 +207,7 @@ export async function syncMissingDefaultHubPlugins(loadImmediately = true): Prom
     try {
         const hub = await ModManager.fetchCustomHubMods();
         const plugins = Array.isArray(hub.plugins)
-            ? (hub.plugins as Array<{ name?: string; version?: string; download?: string; default?: boolean }>)
+            ? (hub.plugins as Array<{ name?: string; version?: string; download?: string; sha256?: string; default?: boolean }>)
             : [];
         if (plugins.length === 0) return installedNames;
 
@@ -206,7 +226,7 @@ export async function syncMissingDefaultHubPlugins(loadImmediately = true): Prom
 
             if (!installed && mod.default && !dismissed.includes(fileName)) {
                 try {
-                    const savedPath = await ModManager.downloadMod(mod.download, "plugin");
+                    const savedPath = await ModManager.downloadMod(mod.download, "plugin", mod.sha256);
                     const savedName = basename(savedPath);
                     if (loadImmediately) {
                         modController.loadPlugin(savedName);

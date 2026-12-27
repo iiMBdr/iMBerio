@@ -126,6 +126,7 @@ let transparentTitleBarInitialized = false;
 export type WindowControlsStyleId =
     | "neon-bars"
     | "win-default"
+    | "win-adaptive"
     | "traffic"
     | "ghost-dots"
     | "glass-pill"
@@ -140,6 +141,7 @@ export interface WindowControlsPreset {
 export const WINDOW_CONTROLS_PRESETS: ReadonlyArray<WindowControlsPreset> = [
     { id: "neon-bars", name: "iMBerio Bars", tag: "Current" },
     { id: "win-default", name: "Windows Default", tag: "Default" },
+    { id: "win-adaptive", name: "Windows Adaptive", tag: "OS Sync" },
     { id: "traffic", name: "macOS Lights", tag: "Classic" },
     { id: "ghost-dots", name: "Minimal Dots", tag: "Stealth" },
     { id: "glass-pill", name: "Glass Capsule", tag: "Modern" },
@@ -201,7 +203,7 @@ function renderControlButtonsInner(styleId: WindowControlsStyleId, isMax: boolea
             <button type="button" class="enhanced-wc-btn enhanced-wc-close" data-wc-action="close" aria-label="Close"><span class="enhanced-wc-bar"></span><span class="enhanced-wc-body"></span><span class="enhanced-wc-icon">${ic.close}</span></button>
         `;
     }
-    if (styleId === "win-default") {
+    if (styleId === "win-default" || styleId === "win-adaptive") {
         const ic = WC_SVGS.win;
         return `
             <button type="button" class="enhanced-wc-btn enhanced-wc-min" data-wc-action="min" aria-label="Minimize"><span class="enhanced-wc-icon">${ic.min}</span></button>
@@ -251,6 +253,7 @@ export function renderWindowControlsStripHTML(
 }
 
 function renderLiveControls(styleId: WindowControlsStyleId): void {
+    document.documentElement.setAttribute("data-wc-style", styleId);
     const controls = document.getElementById("enhanced-win-controls");
     if (!controls) return;
     controls.className = `enhanced-wc-strip enhanced-wc-style-${styleId}`;
@@ -446,6 +449,63 @@ export function setupTransparentWindowsTitleBar(): void {
             .enhanced-wc-style-win-default .enhanced-wc-close:hover { background: #e81123; color: #fff; }
             .enhanced-wc-style-win-default .enhanced-wc-btn:active { filter: brightness(0.92); }
 
+            /* 2b. Windows Adaptive (Live OS Dark/Light + Windows AccentColor + Focus Dim) */
+            .enhanced-wc-style-win-adaptive {
+                --wc-adp-fg: rgba(255, 255, 255, 0.9);
+                --wc-adp-fg-dim: rgba(255, 255, 255, 0.44);
+                --wc-adp-hover: rgba(255, 255, 255, 0.09);
+                --wc-adp-active: rgba(255, 255, 255, 0.055);
+                height: 32px;
+            }
+            @supports (background: color-mix(in srgb, AccentColor 22%, transparent)) {
+                .enhanced-wc-style-win-adaptive {
+                    --wc-adp-hover: color-mix(in srgb, AccentColor 22%, rgba(255, 255, 255, 0.08));
+                    --wc-adp-active: color-mix(in srgb, AccentColor 32%, rgba(255, 255, 255, 0.05));
+                }
+            }
+            html[data-wc-style="win-adaptive"][data-wc-os-mode="light"] #enhanced-win-titlebar {
+                background: rgba(243, 243, 243, 0.92) !important;
+                border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+                backdrop-filter: blur(20px) saturate(1.4);
+            }
+            @supports (background: color-mix(in srgb, AccentColor 7%, white)) {
+                html[data-wc-style="win-adaptive"][data-wc-os-mode="light"] #enhanced-win-titlebar {
+                    background: color-mix(in srgb, AccentColor 7%, rgba(243, 243, 243, 0.92)) !important;
+                }
+            }
+            html[data-wc-style="win-adaptive"][data-wc-os-mode="light"] #enhanced-win-titlebar-label {
+                color: rgba(0, 0, 0, 0.88);
+            }
+            html[data-wc-style="win-adaptive"][data-wc-focus="0"] #enhanced-win-titlebar-label {
+                opacity: 0.48;
+            }
+            html[data-wc-style="win-adaptive"][data-wc-os-mode="light"] #enhanced-win-controls.enhanced-wc-style-win-adaptive {
+                --wc-adp-fg: rgba(0, 0, 0, 0.88);
+                --wc-adp-fg-dim: rgba(0, 0, 0, 0.42);
+                --wc-adp-hover: rgba(0, 0, 0, 0.06);
+                --wc-adp-active: rgba(0, 0, 0, 0.04);
+            }
+            @supports (background: color-mix(in srgb, AccentColor 16%, transparent)) {
+                html[data-wc-style="win-adaptive"][data-wc-os-mode="light"] #enhanced-win-controls.enhanced-wc-style-win-adaptive {
+                    --wc-adp-hover: color-mix(in srgb, AccentColor 16%, rgba(0, 0, 0, 0.055));
+                    --wc-adp-active: color-mix(in srgb, AccentColor 24%, rgba(0, 0, 0, 0.04));
+                }
+            }
+            .enhanced-wc-style-win-adaptive .enhanced-wc-btn {
+                width: 46px;
+                height: 32px;
+                color: var(--wc-adp-fg);
+                transition: background-color 0.1s ease, color 0.1s ease;
+            }
+            html[data-wc-style="win-adaptive"][data-wc-focus="0"] #enhanced-win-controls.enhanced-wc-style-win-adaptive .enhanced-wc-btn {
+                color: var(--wc-adp-fg-dim);
+            }
+            .enhanced-wc-style-win-adaptive .enhanced-wc-icon { width: 10px; height: 10px; }
+            .enhanced-wc-style-win-adaptive .enhanced-wc-btn:hover { background: var(--wc-adp-hover); color: var(--wc-adp-fg); }
+            .enhanced-wc-style-win-adaptive .enhanced-wc-btn:active { background: var(--wc-adp-active); }
+            .enhanced-wc-style-win-adaptive .enhanced-wc-close:hover { background: #c42b1c; color: #fff; }
+            .enhanced-wc-style-win-adaptive .enhanced-wc-close:active { background: #b32618; color: #fff; }
+
             /* 3. macOS Traffic Lights */
             .enhanced-wc-style-traffic {
                 height: 32px;
@@ -602,6 +662,23 @@ export function setupTransparentWindowsTitleBar(): void {
             syncCustomMaxButtonIcon(Boolean(isMax));
         }).catch(() => {});
     }
+    if (typeof window.matchMedia === "function") {
+        const lightMedia = window.matchMedia("(prefers-color-scheme: light)");
+        const syncOsMode = () => {
+            document.documentElement.setAttribute("data-wc-os-mode", lightMedia.matches ? "light" : "dark");
+        };
+        syncOsMode();
+        lightMedia.addEventListener("change", syncOsMode);
+    } else {
+        document.documentElement.setAttribute("data-wc-os-mode", "dark");
+    }
+    const syncFocusAttr = (focused: boolean) => {
+        document.documentElement.setAttribute("data-wc-focus", focused ? "1" : "0");
+    };
+    syncFocusAttr(document.hasFocus());
+    window.addEventListener("focus", () => syncFocusAttr(true));
+    window.addEventListener("blur", () => syncFocusAttr(false));
+
     document.documentElement.classList.add("enhanced-win-titlebar-active");
     window.dispatchEvent(new CustomEvent("imberio:wc-titlebar-ready"));
 }
