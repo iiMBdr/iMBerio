@@ -1,6 +1,7 @@
 import Helpers from '../../../utils/Helpers';
 import { mpvPlayerAPI } from '../../api/mpvPlayer';
 import { ShaderPresetUiData } from '../../../interfaces/PlayerEnhancements';
+import { pushEscLayer, removeEscLayer } from '../escKeyManager';
 
 let currentShaderPreset = 'off';
 let shaderPresets: ShaderPresetUiData[] = [];
@@ -217,6 +218,7 @@ export function closeShaderPopover(): void {
     if (popoverEl) {
         popoverEl.style.display = 'none';
     }
+    removeEscLayer('shader-popover');
 }
 
 export function toggleShaderPopover(force?: boolean): void {
@@ -272,6 +274,12 @@ export function toggleShaderPopover(force?: boolean): void {
     }
 
     popoverEl.style.display = 'flex';
+    pushEscLayer({
+        id: 'shader-popover',
+        tier: 'dropdown',
+        isOpen: () => Boolean(popoverEl && popoverEl.style.display !== 'none'),
+        close: () => closeShaderPopover(),
+    });
     renderShaderPopover();
 }
 
@@ -283,13 +291,6 @@ export function setupShaderControls(): void {
         'keydown',
         (e: KeyboardEvent) => {
             if (!isPlayerRoute() || isEditableTarget(e.target)) return;
-
-            if (e.key === 'Escape' && popoverEl && popoverEl.style.display !== 'none') {
-                e.preventDefault();
-                e.stopPropagation();
-                closeShaderPopover();
-                return;
-            }
 
             if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'u') {
                 e.preventDefault();

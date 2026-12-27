@@ -6,6 +6,7 @@ import ExtractMetaData from "../../../utils/ExtractMetaData";
 import Helpers from "../../../utils/Helpers";
 import { FILE_EXTENSIONS, STORAGE_KEYS } from "../../../constants";
 import { modController } from "./modController";
+import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 import { reloadAppClean, setPendingPluginUpdates } from "./pluginUpdateBadge";
 import { getLogger } from "../../../utils/logger";
 import type { ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
@@ -62,7 +63,6 @@ const modalState: ModalState = {
 };
 
 let backdropDownOnBackdrop = false;
-let escListenerBound = false;
 
 const ICON_SEARCH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
 const ICON_REFRESH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
@@ -825,6 +825,7 @@ if (typeof document !== "undefined" && document.documentElement) {
 export function closePluginsModal(instant = false): void {
     if (!modalState.open) return;
     modalState.open = false;
+    removeEscLayer("plugins-modal");
     if (pmCloseTimer) {
         clearTimeout(pmCloseTimer);
         pmCloseTimer = null;
@@ -866,15 +867,12 @@ export function openPluginsModal(skipEntrance = false): void {
     updateModalUI(false);
     void refreshModalData(false);
 
-    if (!escListenerBound) {
-        escListenerBound = true;
-        window.addEventListener("keydown", (e) => {
-            if (e.key === "Escape" && modalState.open) {
-                e.stopPropagation();
-                closePluginsModal();
-            }
-        });
-    }
+    pushEscLayer({
+        id: "plugins-modal",
+        tier: "modal",
+        isOpen: () => modalState.open,
+        close: () => closePluginsModal(),
+    });
 }
 
 export function mountEmbeddedPluginsUI(container: HTMLElement): void {

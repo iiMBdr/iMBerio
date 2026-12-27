@@ -15,6 +15,7 @@ import {
 } from "../mod/pluginUpdateBadge";
 import { syncMissingDefaultHubPlugins } from "../../setup/initialization";
 import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "../updates/navbarAnchor";
+import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("UpdatesSettings");
 
@@ -294,6 +295,21 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
         }
 
         mountNavbarUpdateBadge(remote, currentVersion, isManual);
+        const alreadyStaged = await Updater.getStagedUpdate();
+        if (alreadyStaged && alreadyStaged.toVersion === remote.version && navUpdateState) {
+            navUpdateState.stage = "staged";
+            navUpdateState.pct = 100;
+            navUpdateState.detail = "Ready — installs silently on quit";
+            renderNavbarUpdateUI();
+        } else if (
+            !isManual &&
+            process.platform === "win32" &&
+            localStorage.getItem(STORAGE_KEYS.AUTO_STAGE_UPDATE_ON_QUIT) === "true" &&
+            navUpdateState &&
+            navUpdateState.stage === "idle"
+        ) {
+            void startBackgroundClientUpdate(true);
+        }
         return true;
     } catch (err) {
         logger.error(`Error checking for client updates: ${(err as Error).message}`);
@@ -327,7 +343,24 @@ interface NavbarUpdateState {
 }
 
 function isBusyStage(stage: NavbarUpdateState["stage"]): boolean {
-    return stage === "finding" || stage === "downloading" || stage === "verifying" || stage === "plugins" || stage === "installing";
+    return stage === "finding" || stage === "downloading" || stage === "verifying" || stage === "plugins" || stage === "installing" || stage === "staging";
+}
+
+function syncUpdateDrawerEscLayer(): void {
+    if (navUpdateState?.drawerOpen) {
+        pushEscLayer({
+            id: "update-drawer",
+            tier: "dropdown",
+            isOpen: () => Boolean(navUpdateState?.drawerOpen),
+            close: () => {
+                if (!navUpdateState?.drawerOpen) return;
+                navUpdateState.drawerOpen = false;
+                renderNavbarUpdateUI();
+            },
+        });
+    } else {
+        removeEscLayer("update-drawer");
+    }
 }
 
 let navUpdateState: NavbarUpdateState | null = null;
@@ -338,6 +371,7 @@ const UPD_PILL_WRAP_ID = "imberio-update-pill-wrap";
 
 function clearNavbarUpdateBadge(): void {
     navUpdateState = null;
+    removeEscLayer("update-drawer");
     document.getElementById(UPD_PILL_WRAP_ID)?.remove();
     document.getElementById(UPD_DRAWER_HOST_ID)?.remove();
     setUnifiedAppUpdateActive(false);
@@ -405,6 +439,15 @@ function ensureNavbarUpdateStyles(): void {
             background: #34d399;
             box-shadow: 0 0 6px rgba(52, 211, 153, 0.8);
             flex: none;
+        }
+        .imberio-upd-pill.is-staged {
+            border-color: rgba(52, 211, 153, 0.55);
+            background: rgba(16, 185, 129, 0.2);
+            color: #d1fae5;
+        }
+        .imberio-upd-pill.is-staged:hover {
+            border-color: rgba(110, 231, 183, 0.9);
+            background: rgba(16, 185, 129, 0.34);
         }
         .imberio-upd-extra {
             padding: 2px 6px;
@@ -578,6 +621,17 @@ function getUpdateDrawerShadowStyles(): string {
             background: rgba(239, 68, 68, 0.14);
             border: 1px solid rgba(239, 68, 68, 0.35);
             color: #fecaca;
+            font-size: 12.5px;
+            line-height: 1.45;
+        }
+        .staged-box {
+            flex: 0 0 auto;
+            margin: 12px 22px 0;
+            padding: 10px 13px;
+            border-radius: 11px;
+            background: rgba(16, 185, 129, 0.14);
+            border: 1px solid rgba(52, 211, 153, 0.38);
+            color: #a7f3d0;
             font-size: 12.5px;
             line-height: 1.45;
         }
@@ -789,6 +843,31 @@ function getUpdateDrawerShadowStyles(): string {
             opacity: 0.6;
             cursor: default;
         }
+        .btn-sec {
+            flex: 0 0 auto;
+            padding: 0 15px;
+            height: 40px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.06);
+            color: rgba(244, 244, 248, 0.9);
+            font-size: 12.5px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+            outline: none;
+            white-space: nowrap;
+        }
+        .btn-sec:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.14);
+            border-color: rgba(255, 255, 255, 0.3);
+            color: #ffffff;
+        }
+        .btn-sec:disabled {
+            opacity: 0.5;
+            cursor: default;
+        }
     `;
 }
 
@@ -810,9 +889,13 @@ function renderNavbarUpdateUI(): void {
                 ? "Verifying…"
                 : st.stage === "plugins"
                   ? "Updating plugins…"
-                  : st.stage === "installing"
-                    ? "Restarting…"
-                    : `Update v${st.release.version}`;
+                  : st.stage === "staging"
+                    ? "Staging…"
+                    : st.stage === "staged"
+                      ? "Ready on Quit"
+                      : st.stage === "installing"
+                        ? "Restarting…"
+                        : `Update v${st.release.version}`;
 
     const anchor = findVisibleNavbarAnchor();
     let pillWrap = document.getElementById(UPD_PILL_WRAP_ID);
@@ -829,14 +912,15 @@ function renderNavbarUpdateUI(): void {
     }
 
     if (pillWrap) {
-        const fillWidth = busy ? Math.max(st.pct, st.stage === "installing" ? 100 : 6) : 0;
+        const fillWidth = busy ? Math.max(st.pct, st.stage === "installing" || st.stage === "staging" ? 100 : 6) : 0;
+        const stagedCls = st.stage === "staged" ? " is-staged" : "";
         pillWrap.innerHTML = `
-            <button type="button" id="imberio-update-pill" class="imberio-upd-pill">
+            <button type="button" id="imberio-update-pill" class="imberio-upd-pill${stagedCls}">
                 <div class="imberio-upd-pill-fill" style="width:${fillWidth}%"></div>
                 <span class="imberio-upd-dot"></span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>${escapeHtml(pillText)}</span>
-                ${pluginCount > 0 && !busy ? `<span class="imberio-upd-extra">+${pluginCount}</span>` : ""}
+                ${pluginCount > 0 && !busy && st.stage !== "staged" ? `<span class="imberio-upd-extra">+${pluginCount}</span>` : ""}
             </button>
         `;
         pillWrap.querySelector("#imberio-update-pill")?.addEventListener("click", (e) => {
@@ -846,6 +930,8 @@ function renderNavbarUpdateUI(): void {
             renderNavbarUpdateUI();
         });
     }
+
+    syncUpdateDrawerEscLayer();
 
     const oldHost = document.getElementById(UPD_DRAWER_HOST_ID);
     if (!st.drawerOpen) {
@@ -862,11 +948,15 @@ function renderNavbarUpdateUI(): void {
                 ? "Verifying checksum…"
                 : st.stage === "plugins"
                   ? "Updating plugins…"
-                  : st.stage === "installing"
-                    ? "Restarting…"
-                    : st.stage === "error"
-                      ? "Retry Update"
-                      : "Update & Restart";
+                  : st.stage === "staging"
+                    ? "Staging for quit…"
+                    : st.stage === "staged"
+                      ? "Restart & Apply Now"
+                      : st.stage === "installing"
+                        ? "Restarting…"
+                        : st.stage === "error"
+                          ? "Retry Update"
+                          : "Update & Restart";
 
     let host = oldHost;
     const isNewHost = !host;
@@ -930,6 +1020,7 @@ function renderNavbarUpdateUI(): void {
                 <div class="notes">${st.release.body ? renderPatchNotesMarkdown(st.release.body) : `<p>A new version of ${escapeHtml(CHANNEL.appName)} is ready to install.</p>`}</div>
                 <div class="foot">
                     <button type="button" class="btn" id="upd-start-btn" data-upd-start="1"></button>
+                    <button type="button" class="btn-sec" id="upd-quit-btn" data-upd-quit="1"></button>
                 </div>
             </div>
         `;
@@ -941,7 +1032,19 @@ function renderNavbarUpdateUI(): void {
         });
         shadow.querySelector("[data-upd-start]")?.addEventListener("click", (e) => {
             e.stopPropagation();
-            void startBackgroundClientUpdate();
+            if (navUpdateState?.stage === "staged") {
+                void applyStagedUpdateNowFromDrawer();
+            } else {
+                void startBackgroundClientUpdate(false);
+            }
+        });
+        shadow.querySelector("[data-upd-quit]")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (navUpdateState?.stage === "staged") {
+                void cancelStagedUpdateFromDrawer();
+            } else {
+                void startBackgroundClientUpdate(true);
+            }
         });
     }
 
@@ -951,12 +1054,17 @@ function renderNavbarUpdateUI(): void {
             ${
                 busy
                     ? `<div class="prog">
-                        <div class="prog-track"><div class="prog-bar" style="width:${st.stage === "installing" ? 100 : st.pct}%"></div></div>
+                        <div class="prog-track"><div class="prog-bar" style="width:${st.stage === "installing" || st.stage === "staging" ? 100 : st.pct}%"></div></div>
                         <div class="prog-lbl">
-                            <span>${escapeHtml(st.detail || (st.stage === "installing" ? "Applying & restarting…" : "Downloading… you can keep browsing"))}</span>
-                            <span>${st.stage === "installing" ? "100%" : `${st.pct}%`}</span>
+                            <span>${escapeHtml(st.detail || (st.stage === "installing" ? "Applying & restarting…" : "Downloading… you can keep watching"))}</span>
+                            <span>${st.stage === "installing" || st.stage === "staging" ? "100%" : `${st.pct}%`}</span>
                         </div>
                     </div>`
+                    : ""
+            }
+            ${
+                st.stage === "staged"
+                    ? `<div class="staged-box">v${escapeHtml(st.release.version)} verified and ready — applies silently when you close ${escapeHtml(CHANNEL.appName)}.</div>`
                     : ""
             }
             ${st.errorMsg ? `<div class="err">${escapeHtml(st.errorMsg)}</div>` : ""}
@@ -967,11 +1075,47 @@ function renderNavbarUpdateUI(): void {
         startBtn.disabled = busy;
         startBtn.textContent = btnLabel;
     }
+    const quitBtn = shadow.getElementById("upd-quit-btn") as HTMLButtonElement | null;
+    if (quitBtn) {
+        const showQuitBtn = process.platform === "win32";
+        quitBtn.style.display = showQuitBtn ? "" : "none";
+        quitBtn.disabled = busy;
+        quitBtn.textContent = st.stage === "staged" ? "Cancel" : "Install on Quit";
+    }
     const notesEl = shadow.querySelector<HTMLElement>(".notes");
     if (notesEl) notesEl.scrollTop = prevScroll;
 }
 
-async function startBackgroundClientUpdate(): Promise<void> {
+async function applyStagedUpdateNowFromDrawer(): Promise<void> {
+    if (!navUpdateState || isBusyStage(navUpdateState.stage)) return;
+    navUpdateState.stage = "installing";
+    navUpdateState.pct = 100;
+    navUpdateState.detail = "Swapping & restarting…";
+    navUpdateState.errorMsg = "";
+    renderNavbarUpdateUI();
+    try {
+        const started = await Updater.applyStagedUpdateNow();
+        if (!started) throw new Error("Could not launch staged update");
+    } catch (err) {
+        if (!navUpdateState) return;
+        navUpdateState.stage = "error";
+        navUpdateState.errorMsg = (err as Error).message || "Failed to apply staged update";
+        renderNavbarUpdateUI();
+    }
+}
+
+async function cancelStagedUpdateFromDrawer(): Promise<void> {
+    if (!navUpdateState) return;
+    await Updater.cancelStagedUpdate();
+    if (!navUpdateState) return;
+    navUpdateState.stage = "idle";
+    navUpdateState.pct = 0;
+    navUpdateState.detail = "";
+    navUpdateState.errorMsg = "";
+    renderNavbarUpdateUI();
+}
+
+async function startBackgroundClientUpdate(installOnQuit = false): Promise<void> {
     if (!navUpdateState) return;
     if (isBusyStage(navUpdateState.stage)) return;
     navUpdateState.stage = "finding";
@@ -981,11 +1125,12 @@ async function startBackgroundClientUpdate(): Promise<void> {
     renderNavbarUpdateUI();
 
     // Refresh plugin updates in parallel while the app payload downloads so any
-    // newly pushed plugin updates ship in the exact same single restart.
+    // newly pushed plugin updates ship in the exact same single update.
     const latestPluginsPromise = checkInstalledPluginUpdates(true).catch(() => getPendingPluginUpdates());
 
     try {
-        await Updater.downloadAndApplyUnifiedUpdate(navUpdateState.release, {
+        const staged = await Updater.downloadAndApplyUnifiedUpdate(navUpdateState.release, {
+            installOnQuit,
             beforeApply: async () => {
                 const updatedLabels: string[] = [];
                 const freshPlugins = await latestPluginsPromise;
@@ -1004,6 +1149,19 @@ async function startBackgroundClientUpdate(): Promise<void> {
                 renderNavbarUpdateUI();
             },
         });
+        if (installOnQuit && staged && navUpdateState) {
+            navUpdateState.stage = "staged";
+            navUpdateState.pct = 100;
+            navUpdateState.detail = "Ready — installs silently on quit";
+            renderNavbarUpdateUI();
+            showToast(
+                "imberio-update-staged",
+                "Update Ready on Quit",
+                `v${staged.toVersion || navUpdateState.release.version} verified — installs silently when you close ${CHANNEL.appName}.`,
+                "success",
+                4500
+            );
+        }
     } catch (err) {
         if (!navUpdateState) return;
         navUpdateState.stage = "error";
@@ -1018,7 +1176,7 @@ function mountNavbarUpdateBadge(
     openDrawerNow: boolean
 ): void {
     const prevStage = navUpdateState?.stage || "idle";
-    const keepProgress = isBusyStage(prevStage);
+    const keepProgress = isBusyStage(prevStage) || (prevStage === "staged" && navUpdateState?.release.version === release.version);
     navUpdateState = {
         release,
         currentVersion,
@@ -1044,12 +1202,6 @@ function mountNavbarUpdateBadge(
             if (t?.closest(`#${UPD_DRAWER_HOST_ID}`) || t?.closest(`#${UPD_PILL_WRAP_ID}`)) return;
             navUpdateState.drawerOpen = false;
             renderNavbarUpdateUI();
-        });
-        window.addEventListener("keydown", (e) => {
-            if (e.key === "Escape" && navUpdateState?.drawerOpen) {
-                navUpdateState.drawerOpen = false;
-                renderNavbarUpdateUI();
-            }
         });
         onNavbarChange(() => {
             if (!navUpdateState) return;
@@ -1209,6 +1361,46 @@ export function buildUpdatesCategoryContent(category: HTMLElement): void {
     category.appendChild(clientVersionInfo);
     category.appendChild(patchNotesContainer);
     category.appendChild(startupOption);
+
+    if (process.platform === "win32") {
+        const autoStageOnQuit = localStorage.getItem(STORAGE_KEYS.AUTO_STAGE_UPDATE_ON_QUIT) === "true";
+        const stageOption = document.createElement("div");
+        stageOption.className = CLASSES.OPTION;
+        stageOption.style.marginTop = "0.5rem";
+        stageOption.innerHTML = `
+            <div class="enhanced-option-heading">
+                <div class="enhanced-option-label">Install updates silently on next quit</div>
+                <div class="enhanced-option-description">Download and verify new updates in the background and apply them automatically when you close ${escapeHtml(CHANNEL.appName)} without interrupting playback.</div>
+            </div>
+            <div class="enhanced-option-content">
+                <div tabindex="0" role="switch" title="Install updates silently on next quit"
+                    class="${CLASSES.TOGGLE}${autoStageOnQuit ? ` ${CLASSES.CHECKED}` : ""}"
+                    aria-checked="${autoStageOnQuit ? "true" : "false"}"
+                    id="autoStageUpdateOnQuit">
+                    <div class="enhanced-toggle-thumb"></div>
+                </div>
+            </div>
+        `;
+        const stageToggle = stageOption.querySelector<HTMLElement>("#autoStageUpdateOnQuit");
+        const toggleAutoStage = () => {
+            if (!stageToggle) return;
+            stageToggle.classList.toggle(CLASSES.CHECKED);
+            const isChecked = stageToggle.classList.contains(CLASSES.CHECKED);
+            stageToggle.setAttribute("aria-checked", isChecked ? "true" : "false");
+            localStorage.setItem(STORAGE_KEYS.AUTO_STAGE_UPDATE_ON_QUIT, isChecked ? "true" : "false");
+            if (isChecked && navUpdateState && navUpdateState.stage === "idle") {
+                void startBackgroundClientUpdate(true);
+            }
+        };
+        stageToggle?.addEventListener("click", toggleAutoStage);
+        stageToggle?.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                toggleAutoStage();
+            }
+        });
+        category.appendChild(stageOption);
+    }
 
     renderClientVersionInfo();
     if (!Updater.getLatestClientRelease()) {

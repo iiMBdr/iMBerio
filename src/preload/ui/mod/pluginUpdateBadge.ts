@@ -6,6 +6,7 @@ import { getLogger } from "../../../utils/logger";
 import { openPluginsModal } from "./pluginsModal";
 import { isPopupPanelsEnabled } from "./routeModal";
 import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "../updates/navbarAnchor";
+import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("PluginUpdateBadge");
 
@@ -502,9 +503,21 @@ export function renderPluginUpdateBadgeUI(): void {
     }
 
     if (!badgeState.drawerOpen) {
+        removeEscLayer("plugin-update-drawer");
         existingDrawer?.remove();
         return;
     }
+
+    pushEscLayer({
+        id: "plugin-update-drawer",
+        tier: "dropdown",
+        isOpen: () => badgeState.drawerOpen,
+        close: () => {
+            if (!badgeState.drawerOpen) return;
+            badgeState.drawerOpen = false;
+            renderPluginUpdateBadgeUI();
+        },
+    });
 
     let host = existingDrawer;
     if (!host) {
@@ -663,13 +676,6 @@ export function setupPluginUpdateBadge(): void {
         if ((drawerHost && path.includes(drawerHost)) || (wrap && path.includes(wrap))) return;
         badgeState.drawerOpen = false;
         renderPluginUpdateBadgeUI();
-    });
-
-    window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && badgeState.drawerOpen) {
-            badgeState.drawerOpen = false;
-            renderPluginUpdateBadgeUI();
-        }
     });
 
     onNavbarChange(() => {

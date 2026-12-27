@@ -1,4 +1,5 @@
 import { injectModalStyles } from "./modalStyles";
+import { pushEscLayer, removeEscLayer } from "../../preload/ui/escKeyManager";
 
 export type ModalButtonVariant = "primary" | "secondary" | "danger";
 
@@ -72,11 +73,12 @@ export function createModal(options: ModalOptions): ModalHandle {
 
     header.appendChild(heading);
 
+    const escLayerId = `enhanced-modal:${options.id || Date.now()}`;
     let closed = false;
     const close = () => {
         if (closed) return;
         closed = true;
-        window.removeEventListener("keydown", keyHandler);
+        removeEscLayer(escLayerId);
         backdrop.remove();
     };
 
@@ -181,14 +183,14 @@ export function createModal(options: ModalOptions): ModalHandle {
         });
     }
 
-    const keyHandler = (e: KeyboardEvent) => {
-        if (options.closeOnEscape !== false && e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            dismiss();
-        }
-    };
-    window.addEventListener("keydown", keyHandler);
+    if (options.closeOnEscape !== false) {
+        pushEscLayer({
+            id: escLayerId,
+            tier: "modal",
+            isOpen: () => !closed && backdrop.isConnected,
+            close: () => dismiss(),
+        });
+    }
 
     document.body.appendChild(backdrop);
 

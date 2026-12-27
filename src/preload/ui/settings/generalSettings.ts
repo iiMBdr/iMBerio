@@ -22,6 +22,7 @@ const BACKUP_STORAGE_KEYS: readonly string[] = [
     STORAGE_KEYS.CURRENT_THEME,
     STORAGE_KEYS.DISCORD_RPC,
     STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP,
+    STORAGE_KEYS.AUTO_STAGE_UPDATE_ON_QUIT,
     STORAGE_KEYS.AUTOKILL_SERVICE,
     STORAGE_KEYS.EXTERNAL_PLAYER,
     STORAGE_KEYS.EXTERNAL_PLAYER_VLC_PATH,
@@ -186,6 +187,7 @@ function applyImportedPayload(
 
     syncToggleElement("closeToTray", localStorage.getItem(STORAGE_KEYS.CLOSE_TO_TRAY) !== "false");
     syncToggleElement("autokillService", localStorage.getItem(STORAGE_KEYS.AUTOKILL_SERVICE) !== "false");
+    syncToggleElement("autoStageUpdateOnQuit", localStorage.getItem(STORAGE_KEYS.AUTO_STAGE_UPDATE_ON_QUIT) === "true");
     if (typeof importedAppSettings?.transparency === "boolean") {
         syncToggleElement("enableTransparentThemes", importedAppSettings.transparency);
     }

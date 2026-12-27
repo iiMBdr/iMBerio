@@ -6,6 +6,7 @@ import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getLogger } from "../../../utils/logger";
 import { onPendingPluginUpdatesChanged } from "../mod/pluginUpdateBadge";
 import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "./navbarAnchor";
+import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("NotificationsBell");
 
@@ -355,6 +356,7 @@ function syncBellBadge(): void {
 function closePopover(): void {
     if (!popoverOpen) return;
     popoverOpen = false;
+    removeEscLayer("notifications-popover");
     document.getElementById(POPOVER_HOST_ID)?.remove();
     syncBellBadge();
 }
@@ -364,6 +366,12 @@ function togglePopover(): void {
         closePopover();
     } else {
         popoverOpen = true;
+        pushEscLayer({
+            id: "notifications-popover",
+            tier: "dropdown",
+            isOpen: () => popoverOpen,
+            close: () => closePopover(),
+        });
         renderPopover();
         syncBellBadge();
         void pollRealtimeNotifications(false);
@@ -993,12 +1001,6 @@ export function setupNotificationsBell(): void {
         if (bellWrap && target && bellWrap.contains(target)) return;
         if (popHost && target && (popHost === target || popHost.contains(target))) return;
         closePopover();
-    });
-
-    window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && popoverOpen) {
-            closePopover();
-        }
     });
 
     window.addEventListener("resize", () => {

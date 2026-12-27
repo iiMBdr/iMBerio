@@ -39,6 +39,7 @@ import { setupSubtitleSyncControl, installSubSyncPageBridge } from "./ui/player/
 import { installStremioToastBridge } from "./ui/stremioToastBridge";
 import { setupPreloadTestBridge } from "./ui/testBridgePreload";
 import { setupKeyboardNavigationFix } from "./ui/keyboardNavFix";
+import { setupEscKeyManager } from "./ui/escKeyManager";
 import { setupCustomShortcuts } from "./ui/customShortcuts";
 import { setupControllerShim, setNativeGamepadSuppressed } from "./ui/controller/controllerShim";
 import { controllerEngine } from "./ui/controller/controllerEngine";
@@ -90,6 +91,7 @@ webFrame.executeJavaScript(`
 `);
 
 setupKeyboardNavigationFix();
+setupEscKeyManager();
 setupCustomShortcuts();
 setupControllerShim();
 

@@ -207,6 +207,7 @@ export function buildWikidataActorFilmographyQuery(imdbPersonId: string): string
         "  ?work wdt:P161 ?actor ;",
         "        wdt:P345 ?workImdb .",
         '  FILTER(REGEX(?workImdb, "^tt[0-9]{5,}$"))',
+        "  FILTER NOT EXISTS { ?work wdt:P31/wdt:P279* wd:Q21191270 }",
         "  OPTIONAL { ?work wdt:P577 ?pubDate . BIND(YEAR(?pubDate) AS ?pubYear) }",
         "  BIND(EXISTS { ?work wdt:P31/wdt:P279* wd:Q5398426 } AS ?isTv)",
         '  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul,fr,de,es". }',

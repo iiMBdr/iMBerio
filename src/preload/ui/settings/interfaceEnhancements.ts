@@ -7,6 +7,7 @@ import {
     WINDOW_CONTROLS_PRESETS,
     WindowControlsStyleId,
 } from "../titleBar";
+import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const ROW_ATTR = "data-enhanced-wc-row";
 const STYLE_ID = "enhanced-wc-picker-style";
@@ -18,7 +19,6 @@ let syncTimer: number | null = null;
 let popoverOpen = false;
 let activeTriggerEl: HTMLButtonElement | null = null;
 let outsideClickHandler: ((e: PointerEvent) => void) | null = null;
-let keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 let repositionHandler: (() => void) | null = null;
 let routeCloseHandler: (() => void) | null = null;
 let styleChangeBound = false;
@@ -277,6 +277,7 @@ function renderPopoverContents(): void {
 function closePopover(): void {
     if (!popoverOpen) return;
     popoverOpen = false;
+    removeEscLayer("window-controls-popover");
     activeTriggerEl?.classList.remove("open");
     activeTriggerEl?.setAttribute("aria-expanded", "false");
     const pop = document.getElementById(POPOVER_ID);
@@ -294,10 +295,6 @@ function closePopover(): void {
     if (outsideClickHandler) {
         document.removeEventListener("pointerdown", outsideClickHandler, true);
         outsideClickHandler = null;
-    }
-    if (keydownHandler) {
-        document.removeEventListener("keydown", keydownHandler, true);
-        keydownHandler = null;
     }
     if (repositionHandler) {
         window.removeEventListener("resize", repositionHandler);
@@ -339,19 +336,20 @@ function openPopover(trigger: HTMLButtonElement): void {
         if (target && (pop.contains(target) || trigger.contains(target))) return;
         closePopover();
     };
-    keydownHandler = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            closePopover();
-            trigger.focus();
-        }
-    };
     repositionHandler = () => positionPopover();
     routeCloseHandler = () => closePopover();
 
+    pushEscLayer({
+        id: "window-controls-popover",
+        tier: "dropdown",
+        isOpen: () => popoverOpen,
+        close: () => {
+            closePopover();
+            trigger.focus();
+        },
+    });
+
     document.addEventListener("pointerdown", outsideClickHandler, true);
-    document.addEventListener("keydown", keydownHandler, true);
     window.addEventListener("resize", repositionHandler);
     window.addEventListener("scroll", repositionHandler, true);
     window.addEventListener("hashchange", routeCloseHandler);

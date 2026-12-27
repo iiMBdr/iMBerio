@@ -582,6 +582,7 @@ async function useServerJS() {
 
 let quitCleanupDone = false;
 let updatingQuit = false;
+let stagedUpdateOnQuit: (ApplyUpdatePayload & { stagedAt: number }) | null = null;
 
 interface ApplyUpdatePayload {
     mode: "asar" | "installer";
@@ -591,6 +592,8 @@ interface ApplyUpdatePayload {
     fromVersion?: string;
     toVersion?: string;
     updatedPlugins?: string[];
+    relaunch?: boolean;
+    useStaged?: boolean;
 }
 
 function isDirWritable(dirPath: string): boolean {
@@ -760,15 +763,17 @@ function buildWindowsUpdaterPs1(): string {
         '        Remove-Item -LiteralPath $job.stagedFilePath -Force -ErrorAction SilentlyContinue',
         '    }',
         '    Save-Result $status $errMsg',
-        '    if (Test-Path -LiteralPath $job.execPath) {',
+        '    if ($job.relaunch -ne $false -and (Test-Path -LiteralPath $job.execPath)) {',
         '        Write-Log "Relaunching $($job.execPath)"',
         '        Start-Process -FilePath $job.execPath -WorkingDirectory $job.installDir',
+        '    } else {',
+        '        Write-Log "Silent install-on-quit complete (relaunch skipped)"',
         '    }',
         '} catch {',
         '    $msg = $_.Exception.Message',
         '    Write-Log "Updater fatal error: $msg"',
         '    Save-Result "failed" $msg',
-        '    if ($job -and $job.execPath -and (Test-Path -LiteralPath $job.execPath)) {',
+        '    if ($job -and $job.relaunch -ne $false -and $job.execPath -and (Test-Path -LiteralPath $job.execPath)) {',
         '        try { Start-Process -FilePath $job.execPath -WorkingDirectory $job.installDir } catch {}',
         '    }',
         '} finally {',
@@ -779,7 +784,7 @@ function buildWindowsUpdaterPs1(): string {
     ].join("\r\n");
 }
 
-function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean } {
+function validateWindowsUpdatePayload(payload: ApplyUpdatePayload): { filePath: string; size: number } {
     const filePath = payload.filePath;
     if (typeof filePath !== "string" || !filePath || !existsSync(filePath)) {
         throw new Error("Update file not found");
@@ -802,7 +807,11 @@ function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean
             throw new Error(`Checksum mismatch (${actualSha.slice(0, 12)} != ${payload.expectedSha256.slice(0, 12)})`);
         }
     }
+    return { filePath, size: stat.size };
+}
 
+function spawnDetachedWindowsUpdater(payload: ApplyUpdatePayload, relaunch: boolean): { jobPath: string } {
+    const { filePath, size } = validateWindowsUpdatePayload(payload);
     const stamp = Date.now();
     const ps1Path = join(tmpdir(), `imberio-apply-update-${stamp}.ps1`);
     const jobPath = join(tmpdir(), `imberio-update-job-${stamp}.json`);
@@ -813,13 +822,14 @@ function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean
 
     const jobData = {
         mode: payload.mode,
+        relaunch,
         parentPid: process.pid,
         serverPid: serverPid || 0,
         execPath: process.execPath,
         installDir,
         targetAsarPath,
         stagedFilePath: filePath,
-        expectedSize: payload.expectedSize || stat.size,
+        expectedSize: payload.expectedSize || size,
         resultPath: join(userDataPath, `update-result${CHANNEL.channelSuffix}.json`),
         logPath: join(tmpdir(), "imberio-updater.log"),
         vbsPath,
@@ -845,9 +855,16 @@ function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean
         windowsHide: true,
     });
     child.unref();
+    return { jobPath };
+}
 
-    logger.info(`Launched fast detached updater (${payload.mode}, ${jobPath}); exiting immediately.`);
+function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean } {
+    const relaunch = payload.relaunch !== false;
+    const { jobPath } = spawnDetachedWindowsUpdater(payload, relaunch);
+
+    logger.info(`Launched fast detached updater (${payload.mode}, relaunch=${relaunch}, ${jobPath}); exiting immediately.`);
     updatingQuit = true;
+    stagedUpdateOnQuit = null;
     trayController.markQuitting();
     StreamingServer.stop();
     app.releaseSingleInstanceLock();
@@ -1065,9 +1082,75 @@ ipcMain.handle(
 
 ipcMain.handle(IPC_CHANNELS.UPDATE_APPLY, async (_event, payload: ApplyUpdatePayload) => {
     if (process.platform === "win32") {
+        if (payload?.useStaged) {
+            if (!stagedUpdateOnQuit || !existsSync(stagedUpdateOnQuit.filePath)) {
+                stagedUpdateOnQuit = null;
+                throw new Error("No staged update available");
+            }
+            const staged = stagedUpdateOnQuit;
+            return launchWindowsUpdateJob({ ...staged, relaunch: true });
+        }
         return launchWindowsUpdateJob(payload);
     }
     return { started: false };
+});
+
+ipcMain.handle(IPC_CHANNELS.UPDATE_STAGE_ON_QUIT, async (_event, payload: ApplyUpdatePayload) => {
+    if (process.platform !== "win32") {
+        return { ok: false, error: "Install on quit is only supported on Windows" };
+    }
+    const { size } = validateWindowsUpdatePayload(payload);
+    if (stagedUpdateOnQuit && stagedUpdateOnQuit.filePath !== payload.filePath && existsSync(stagedUpdateOnQuit.filePath)) {
+        try { unlinkSync(stagedUpdateOnQuit.filePath); } catch { /* ignore */ }
+    }
+    stagedUpdateOnQuit = {
+        ...payload,
+        expectedSize: payload.expectedSize || size,
+        relaunch: false,
+        stagedAt: Date.now(),
+    };
+    logger.info(`Staged silent update for next quit (${stagedUpdateOnQuit.mode}, v${stagedUpdateOnQuit.toVersion || "unknown"})`);
+    return {
+        ok: true,
+        mode: stagedUpdateOnQuit.mode,
+        fromVersion: stagedUpdateOnQuit.fromVersion || BUILD_META.version,
+        toVersion: stagedUpdateOnQuit.toVersion || "",
+        updatedPlugins: stagedUpdateOnQuit.updatedPlugins || [],
+        stagedAt: stagedUpdateOnQuit.stagedAt,
+    };
+});
+
+ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STAGED, () => {
+    if (!stagedUpdateOnQuit) return null;
+    if (!existsSync(stagedUpdateOnQuit.filePath)) {
+        stagedUpdateOnQuit = null;
+        return null;
+    }
+    return {
+        mode: stagedUpdateOnQuit.mode,
+        fromVersion: stagedUpdateOnQuit.fromVersion || BUILD_META.version,
+        toVersion: stagedUpdateOnQuit.toVersion || "",
+        updatedPlugins: stagedUpdateOnQuit.updatedPlugins || [],
+        stagedAt: stagedUpdateOnQuit.stagedAt,
+    };
+});
+
+ipcMain.handle(IPC_CHANNELS.UPDATE_CANCEL_STAGED, () => {
+    if (stagedUpdateOnQuit) {
+        if (existsSync(stagedUpdateOnQuit.filePath)) {
+            try { unlinkSync(stagedUpdateOnQuit.filePath); } catch { /* ignore */ }
+        }
+        stagedUpdateOnQuit = null;
+        logger.info("Cancelled staged update on quit.");
+    }
+    return { ok: true };
+});
+
+ipcMain.on(IPC_CHANNELS.EXIT_FULLSCREEN, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (win && !win.isDestroyed() && isWindowFullscreen(win) && escExitFullscreenEnabled) {
+        setWindowFullscreen(win, false);
+    }
 });
 
 ipcMain.handle("install-client-update", async (_event, installerPath: string) => {
@@ -1096,6 +1179,18 @@ app.on("before-quit", (event) => {
     testBridgeController.stop();
     StreamingServer.stop();
     DownloadLibrary.stop();
+
+    if (!updatingQuit && stagedUpdateOnQuit && process.platform === "win32" && existsSync(stagedUpdateOnQuit.filePath)) {
+        const pending = stagedUpdateOnQuit;
+        stagedUpdateOnQuit = null;
+        try {
+            const { jobPath } = spawnDetachedWindowsUpdater(pending, false);
+            app.releaseSingleInstanceLock();
+            logger.info(`Launched silent install-on-quit updater (${pending.mode}, ${jobPath})`);
+        } catch (err) {
+            logger.error(`Failed to launch silent install-on-quit updater: ${(err as Error).message}`);
+        }
+    }
 
     if (!updatingQuit && !quitCleanupDone && isAutokillServiceEnabled()) {
         event.preventDefault();
@@ -1137,12 +1232,8 @@ app.on('browser-window-created', (_, window) => {
                 event.preventDefault();
                 break;
 
-            case input.key === "Escape" && input.type === 'keyDown':
-                if (isWindowFullscreen(window) && escExitFullscreenEnabled) {
-                    setWindowFullscreen(window, false);
-                    event.preventDefault();
-                }
-                break;
+            // Escape is routed through the renderer's Strict LIFO Esc Key Stack
+            // (dropdown -> modal -> popup -> settings -> fullscreen via IPC_CHANNELS.EXIT_FULLSCREEN).
 
             // macOS Cmd + Q quits the app cleanly even from fullscreen
             case process.platform === 'darwin' && input.meta && !input.control && !input.alt && !input.shift &&

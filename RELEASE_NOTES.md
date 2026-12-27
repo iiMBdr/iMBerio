@@ -1,3 +1,3 @@
-- [added] Keyless Cast & Scene X-Ray panel accessible from Movie/Series detail pages (between Track and Share) and the embedded player bar (or press X).
-- [added] Full movie cast, episode guest star picker, actor bios, direct IMDb/Wikipedia links, and clickable Movie & TV filmography that opens titles directly inside iMBerio using TVMaze, Wikidata, Cinemeta, and Wikipedia.
-- [added] Toggleable Violet Rim Acrylic pause cast strip positioned below the player top bar, with live subtitle character-mention highlighting and Player Settings toggles.
+- [added] Install Update on Next Quit: download and verify updates in the background and swap silently when you close iMBerio without interrupting playback, plus an automatic background-staging toggle under Settings → iMBerio → Updates.
+- [improved] Strict LIFO Escape Key Stack: pressing Esc now closes one layer at a time in predictable order (open dropdown → modal → Watch Party / Cast popup → Settings → exit fullscreen) without premature fullscreen exits.
+- [fixed] Replaced wrapping "Open" text in Cast X-Ray filmography rows with a fixed circular Play icon and filtered individual TV episodes out of actor movie credits.

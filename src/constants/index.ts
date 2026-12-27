@@ -102,6 +102,7 @@ export const STORAGE_KEYS = {
     SKIP_INTRO_ENABLED: 'enhanced_skip_intro_enabled',
     CAST_XRAY_ENABLED: 'enhanced_cast_xray_enabled',
     CAST_XRAY_PAUSE_STRIP: 'enhanced_cast_xray_pause_strip',
+    AUTO_STAGE_UPDATE_ON_QUIT: 'autoStageUpdateOnQuit',
 } as const;
 
 /** Maps a player name to its custom-path storage key. */
@@ -131,6 +132,7 @@ export const IPC_CHANNELS = {
     SET_CLOSE_TO_TRAY: 'set-close-to-tray',
     GET_CLOSE_TO_TRAY: 'get-close-to-tray',
     SET_ESC_EXIT_FULLSCREEN: 'set-esc-exit-fullscreen',
+    EXIT_FULLSCREEN: 'exit-fullscreen',
     EXTERNAL_PLAYER_POSITION: 'external-player-position',
     EXTERNAL_PLAYER_CLOSED: 'external-player-closed',
     SET_TRANSPARENCY: 'set-transparency',
@@ -186,6 +188,9 @@ export const IPC_CHANNELS = {
     UPDATE_GET_RUNTIME_INFO: 'update-get-runtime-info',
     UPDATE_GET_LAST_RESULT: 'update-get-last-result',
     UPDATE_APPLY: 'update-apply',
+    UPDATE_STAGE_ON_QUIT: 'update-stage-on-quit',
+    UPDATE_GET_STAGED: 'update-get-staged',
+    UPDATE_CANCEL_STAGED: 'update-cancel-staged',
     RELOAD_APP_CLEAN: 'reload-app-clean',
     OAUTH_AUTHORIZE: 'oauth-authorize',
 } as const;

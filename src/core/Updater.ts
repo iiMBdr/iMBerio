@@ -70,7 +70,15 @@ export interface LastUpdateResult {
     finishedAt?: string;
 }
 
-export type UpdateStage = "finding" | "downloading" | "verifying" | "plugins" | "installing";
+export interface StagedUpdateInfo {
+    mode: "asar" | "installer";
+    fromVersion: string;
+    toVersion: string;
+    updatedPlugins?: string[];
+    stagedAt?: number;
+}
+
+export type UpdateStage = "finding" | "downloading" | "verifying" | "plugins" | "installing" | "staging" | "staged";
 
 interface EtagCacheEntry {
     etag: string;
@@ -129,6 +137,34 @@ class Updater {
             return (await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_LAST_RESULT)) as LastUpdateResult | null;
         } catch {
             return null;
+        }
+    }
+
+    public static async getStagedUpdate(): Promise<StagedUpdateInfo | null> {
+        if (!ipcRenderer) return null;
+        try {
+            return (await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STAGED)) as StagedUpdateInfo | null;
+        } catch {
+            return null;
+        }
+    }
+
+    public static async applyStagedUpdateNow(): Promise<boolean> {
+        if (!ipcRenderer) return false;
+        const res = (await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_APPLY, {
+            useStaged: true,
+            mode: "asar",
+            filePath: "",
+        })) as { started?: boolean } | null;
+        return Boolean(res?.started);
+    }
+
+    public static async cancelStagedUpdate(): Promise<void> {
+        if (!ipcRenderer) return;
+        try {
+            await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CANCEL_STAGED);
+        } catch {
+            // ignore
         }
     }
 
@@ -609,11 +645,13 @@ class Updater {
     public static async downloadAndApplyUnifiedUpdate(
         release: LatestClientRelease,
         options?: {
+            installOnQuit?: boolean;
             beforeApply?: () => Promise<string[]>;
             onProgress?: (pct: number, stage: UpdateStage, detail?: string) => void;
         }
-    ): Promise<void> {
+    ): Promise<StagedUpdateInfo | null> {
         const onProgress = options?.onProgress;
+        const installOnQuit = Boolean(options?.installOnQuit);
         const targetDir = tmpdir();
         if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
 
@@ -632,7 +670,7 @@ class Updater {
             const currentVersion = this.getCurrentVersion();
             const stamp = Date.now();
 
-            // Tier 1: Fast atomic app.asar hot-swap (~1-2s restart!)
+            // Tier 1: Fast atomic app.asar hot-swap (~1-2s restart or silent swap on quit!)
             if (this.canUseFastAsarUpdate(release, runtimeInfo) && release.asar) {
                 const gzPath = join(targetDir, `imberio-update-${stamp}.asar.gz`);
                 const stagedPath = join(targetDir, `imberio-update-${stamp}.staged`);
@@ -667,17 +705,37 @@ class Updater {
                         updatedPlugins = await options.beforeApply();
                     }
 
-                    onProgress?.(100, "installing", "Swapping & restarting…");
-                    const res = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_APPLY, {
-                        mode: "asar",
+                    const payload = {
+                        mode: "asar" as const,
                         filePath: stagedPath,
                         expectedSha256: release.asar.uncompressedSha256,
                         expectedSize: release.asar.uncompressedSize,
                         fromVersion: currentVersion,
                         toVersion: release.version,
                         updatedPlugins,
-                    });
-                    if (res?.started) return;
+                    };
+
+                    if (installOnQuit) {
+                        onProgress?.(98, "staging", "Staging for next quit…");
+                        const stagedRes = (await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_STAGE_ON_QUIT, payload)) as
+                            | (StagedUpdateInfo & { ok?: boolean; error?: string })
+                            | null;
+                        if (stagedRes?.ok) {
+                            onProgress?.(100, "staged", "Ready — installs silently on quit");
+                            return {
+                                mode: stagedRes.mode,
+                                fromVersion: stagedRes.fromVersion,
+                                toVersion: stagedRes.toVersion,
+                                updatedPlugins: stagedRes.updatedPlugins,
+                                stagedAt: stagedRes.stagedAt,
+                            };
+                        }
+                        throw new Error(stagedRes?.error || "Failed to stage update on quit");
+                    }
+
+                    onProgress?.(100, "installing", "Swapping & restarting…");
+                    const res = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_APPLY, payload);
+                    if (res?.started) return null;
                     throw new Error("Fast swap did not start");
                 } catch (fastErr) {
                     this.logger.warn(`Fast app.asar update unavailable/failed (${(fastErr as Error).message}); falling back to full installer.`);
@@ -721,21 +779,44 @@ class Updater {
                 updatedPlugins = await options.beforeApply();
             }
 
-            onProgress?.(100, "installing", "Installing & restarting…");
             if (process.platform === "win32" && installerAsset.name.endsWith(".exe") && ipcRenderer) {
-                const res = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_APPLY, {
-                    mode: "installer",
+                const payload = {
+                    mode: "installer" as const,
                     filePath,
                     expectedSha256: "sha256" in installerAsset ? installerAsset.sha256 : undefined,
                     fromVersion: currentVersion,
                     toVersion: release.version,
                     updatedPlugins,
-                });
-                if (res?.started) return;
+                };
+                if (installOnQuit) {
+                    onProgress?.(98, "staging", "Staging installer for next quit…");
+                    const stagedRes = (await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_STAGE_ON_QUIT, payload)) as
+                        | (StagedUpdateInfo & { ok?: boolean; error?: string })
+                        | null;
+                    if (stagedRes?.ok) {
+                        onProgress?.(100, "staged", "Ready — installs silently on quit");
+                        return {
+                            mode: stagedRes.mode,
+                            fromVersion: stagedRes.fromVersion,
+                            toVersion: stagedRes.toVersion,
+                            updatedPlugins: stagedRes.updatedPlugins,
+                            stagedAt: stagedRes.stagedAt,
+                        };
+                    }
+                    throw new Error(stagedRes?.error || "Failed to stage installer on quit");
+                }
+                onProgress?.(100, "installing", "Installing & restarting…");
+                const res = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_APPLY, payload);
+                if (res?.started) return null;
+            }
+
+            if (installOnQuit) {
+                throw new Error("Install on quit is only available on Windows.");
             }
 
             const openErr = await shell.openPath(filePath);
             if (openErr) shell.showItemInFolder(filePath);
+            return null;
         } catch (error) {
             cleanupAll();
             throw error;
@@ -753,7 +834,9 @@ class Updater {
         };
         await this.downloadAndApplyUnifiedUpdate(release, {
             onProgress: (pct, stage) => {
-                const mapped = stage === "verifying" || stage === "plugins" ? "downloading" : stage;
+                const mapped = stage === "verifying" || stage === "plugins" || stage === "staging" || stage === "staged"
+                    ? "downloading"
+                    : stage;
                 onProgress?.(pct, mapped);
             },
         });

@@ -33,6 +33,7 @@ import { subscribeBodyMutations } from "../../../utils/domObserver";
 import { mpvPlayerAPI } from "../../api/mpvPlayer";
 import { getMpvPlaybackState, subscribeMpvPlayback } from "../mpvPlaybackState";
 import { isEmbeddedMpvEnabled } from "../mpvShellBridge";
+import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const STYLE_ID = "imberio-xray-styles";
 const BAR_BTN_ID = "imberio-xray-bar-btn";
@@ -745,6 +746,35 @@ function ensureStyles(): void {
             font-size: 10.5px;
             font-weight: 700;
             letter-spacing: 0.01em;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        #${DRAWER_ID} .xray-play-icon {
+            width: 28px;
+            height: 28px;
+            min-width: 28px;
+            min-height: 28px;
+            border-radius: 9999px;
+            border: 1px solid rgba(167, 139, 250, 0.34);
+            background: rgba(123, 91, 245, 0.16);
+            color: #e9d5ff;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+        }
+        #${DRAWER_ID} .xray-credit:hover .xray-play-icon {
+            background: rgba(123, 91, 245, 0.42);
+            border-color: rgba(196, 181, 253, 0.72);
+            color: #ffffff;
+            transform: scale(1.06);
+        }
+        #${DRAWER_ID} .xray-play-icon svg {
+            width: 12px;
+            height: 12px;
+            margin-left: 1.5px;
+            display: block;
         }
         #${DRAWER_ID} .xray-badge-scene {
             background: rgba(139, 92, 246, 0.28);
@@ -1957,7 +1987,7 @@ function renderProfileBody(drawer: HTMLElement, member: CastMember): void {
                     <span class="xray-actor-name">${escapeHtml(credit.title)}</span>
                     <span class="xray-char-name">${escapeHtml(metaLine)}</span>
                 </span>
-                ${credit.imdbId ? '<span class="xray-badge xray-badge-guest">Open</span>' : ""}
+                ${credit.imdbId ? '<span class="xray-play-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>' : ""}
             `;
             row.addEventListener("click", (e) => {
                 e.preventDefault();
@@ -1985,6 +2015,12 @@ function openMemberProfile(member: CastMember): void {
     drawerOpen = true;
     selectedMember = member;
     activeCreditTab = "all";
+    pushEscLayer({
+        id: "cast-xray-drawer",
+        tier: "popup",
+        isOpen: () => drawerOpen,
+        close: () => closeDrawer(),
+    });
     renderAll();
     void loadActorProfile(member);
 }
@@ -1993,6 +2029,7 @@ function closeDrawer(): void {
     drawerOpen = false;
     selectedMember = null;
     activeCreditTab = "all";
+    removeEscLayer("cast-xray-drawer");
     renderAll();
 }
 
@@ -2002,8 +2039,17 @@ function toggleDrawer(): void {
     if (!drawerOpen) {
         selectedMember = null;
         activeCreditTab = "all";
-    } else if (!activeIdentity && !loadingCast) {
-        startMediaLookup();
+        removeEscLayer("cast-xray-drawer");
+    } else {
+        pushEscLayer({
+            id: "cast-xray-drawer",
+            tier: "popup",
+            isOpen: () => drawerOpen,
+            close: () => closeDrawer(),
+        });
+        if (!activeIdentity && !loadingCast) {
+            startMediaLookup();
+        }
     }
     renderAll();
 }
@@ -2013,6 +2059,7 @@ function resetSession(): void {
     clearRetryTimers();
     abortMediaFetch();
     drawerOpen = false;
+    removeEscLayer("cast-xray-drawer");
     selectedMember = null;
     stripDismissedForCurrentPause = false;
     activeTab = "all";
@@ -2154,12 +2201,6 @@ export function setupCastXRayControl(): void {
         "keydown",
         (e: KeyboardEvent) => {
             if (!enabled || !isSupportedRoute()) return;
-            if (e.key === "Escape" && drawerOpen) {
-                e.preventDefault();
-                e.stopPropagation();
-                closeDrawer();
-                return;
-            }
             if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
             if (isEditableTarget(e.target)) return;
             if (e.key.toLowerCase() === "x" && isPlayerRoute()) {
