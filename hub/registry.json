@@ -69,12 +69,12 @@
     {
       "name": "Theme Studio",
       "author": "iiMBdr",
-      "description": "Full-layout & color theme studio for iMBerio: switch complete app layouts (Default, Netflix, Apple TV+, or Custom Layout builder) plus 8 curated color presets, live color pickers, roundness/blur controls, and JSON export/import.",
-      "version": "2.0.0",
+      "description": "Complete visual & layout studio for iMBerio: transform full app layouts (Classic, Netflix Cinema, Apple TV+, Minimal Glass, OLED Theater, or Custom), every color token, poster shapes, nav & search styles, custom scrollbars, typography, and automatic syncing across all plugins & modals.",
+      "version": "3.0.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/theme-studio.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ThemeStudio.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ThemeStudio.plugin.js",
-      "sha256": "1d8c9baa2f83d37d361c6193853eb560427689a0f57d87c2402b29b3c284c87c",
+      "sha256": "ddeda5ef7d54e8d2bcf84ffd793fff0a94be596aae5a5447b8e8ac91d9cf5492",
       "default": false
     },
     {
