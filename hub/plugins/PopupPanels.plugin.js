@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.3.2
+ * @version 2.4.0
  * @author iiMBdr
  * @default false
- * @changelog Styled Stremio inner addon modals (Add Addon / Install Addon) as compact, centered minimal cards inside the Addons sheet instead of stretching full-screen.
+ * @changelog Expanded the Popup Panels floating sheet to true 16:9 widescreen proportions for a cleaner, more spacious Settings, Addons, and Plugins layout.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -191,10 +191,11 @@
             html.imberio-route-modal-active .route-container:last-child > .route-content {
                 position: relative !important;
                 flex: 0 0 auto !important;
-                width: min(1180px, 86vw) !important;
-                height: min(860px, 84vh) !important;
-                max-width: 88vw !important;
-                max-height: 86vh !important;
+                width: min(1480px, 88vw, calc(84vh * 16 / 9)) !important;
+                height: auto !important;
+                aspect-ratio: 16 / 9 !important;
+                max-width: 90vw !important;
+                max-height: 84vh !important;
                 border-radius: 24px !important;
                 background:
                     radial-gradient(620px 210px at 50% 0%, rgba(123, 91, 245, 0.22), transparent 72%),
@@ -334,7 +335,7 @@
 
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"] .route-container:last-child > .route-content [class*="sections-container"] > * {
                 width: 100% !important;
-                max-width: 1080px !important;
+                max-width: 1180px !important;
                 margin-left: auto !important;
                 margin-right: auto !important;
             }
@@ -350,7 +351,7 @@
             html.imberio-route-modal-active[data-imberio-route-modal="addons"] .route-container:last-child > .route-content [class*="addons-content"],
             html.imberio-route-modal-active[data-imberio-route-modal="addons"] .route-container:last-child > .route-content [class*="installed-addons"],
             html.imberio-route-modal-active[data-imberio-route-modal="addons"] .route-container:last-child > .route-content [class*="remote-addons"] {
-                max-width: 980px !important;
+                max-width: 1120px !important;
                 margin-left: auto !important;
                 margin-right: auto !important;
             }

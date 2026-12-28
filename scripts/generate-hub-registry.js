@@ -36,10 +36,36 @@ function parseHeader(content, fallbackName) {
         author: meta.author || "iiMBdr",
         description: meta.description || "Custom Stremio Enhanced mod.",
         version: meta.version || "1.0.0",
+        icon: meta.icon || undefined,
         preview: meta.preview || undefined,
         repo: meta.repo || undefined,
         default: String(meta.default || "").toLowerCase() === "true",
     };
+}
+
+function findMatchingIcon(metaName, fallbackName) {
+    const iconsDir = path.join(HUB_DIR, "icons");
+    if (!fs.existsSync(iconsDir)) return undefined;
+    const slugFromName = String(metaName || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    const slugFromFile = String(fallbackName || "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    const candidates = Array.from(new Set([slugFromName, slugFromFile].filter(Boolean)));
+    for (const slug of candidates) {
+        for (const ext of [".png", ".webp", ".jpg", ".svg"]) {
+            const fileName = slug + ext;
+            if (fs.existsSync(path.join(iconsDir, fileName))) {
+                return `https://raw.githubusercontent.com/${REPO_SLUG}/${BRANCH}/hub/icons/${encodeURIComponent(fileName)}`;
+            }
+        }
+    }
+    return undefined;
 }
 
 function scanDir(subDir, ext) {
@@ -58,11 +84,13 @@ function scanDir(subDir, ext) {
         const fallbackName = file.slice(0, -ext.length);
         const meta = parseHeader(content, fallbackName);
         const encodedFile = encodeURIComponent(file);
+        const resolvedIcon = meta.icon || (subDir === "plugins" ? findMatchingIcon(meta.name, fallbackName) : undefined);
         const entry = {
             name: meta.name,
             author: meta.author,
             description: meta.description,
             version: meta.version,
+            ...(resolvedIcon ? { icon: resolvedIcon } : {}),
             repo: meta.repo || `https://github.com/${REPO_SLUG}/blob/${BRANCH}/hub/${subDir}/${encodedFile}`,
             download: `https://raw.githubusercontent.com/${REPO_SLUG}/${BRANCH}/hub/${subDir}/${encodedFile}`,
             sha256,
