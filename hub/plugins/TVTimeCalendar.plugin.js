@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.4
+ * @version 3.2.5
  * @author iiMBdr
  * @default true
- * @changelog Replaced Top Countries & Top Languages text code chips with crisp FlagCDN country flags (with automatic code fallback offline).
+ * @changelog Hold and drag posters smoothly between tier lists or reorder within the same tier with a floating poster preview, exact drop-slot caret, edge auto-scroll, and Esc cancel.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -6822,6 +6822,56 @@
             flex-shrink: 0;
             cursor: pointer;
         }
+        .clist-item[data-clist-item] {
+            cursor: grab;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        .clist-item.is-drag-source {
+            opacity: 0.24;
+            transform: scale(0.94);
+            transition: opacity 0.14s ease, transform 0.14s ease;
+        }
+        .clist-card {
+            transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        .clist-card.is-drop-target {
+            border-color: rgba(167, 139, 250, 0.72) !important;
+            background: rgba(123, 91, 245, 0.12) !important;
+            box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.32), 0 12px 32px rgba(6, 5, 18, 0.45);
+        }
+        .clist-drag-ghost {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 96px;
+            pointer-events: none;
+            z-index: 99999;
+            will-change: transform;
+            filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.72));
+        }
+        .clist-drag-ghost .clist-poster-wrap {
+            border: 1.5px solid rgba(196, 181, 253, 0.85);
+            box-shadow: 0 0 22px rgba(123, 91, 245, 0.42);
+            transform: scale(1.06) rotate(-2deg);
+        }
+        .clist-drag-ghost .clist-rm {
+            display: none !important;
+        }
+        .clist-drop-caret {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 3px;
+            height: 140px;
+            border-radius: 99px;
+            background: linear-gradient(180deg, #ddd6fe, #7b5bf5);
+            box-shadow: 0 0 14px rgba(167, 139, 250, 0.95);
+            pointer-events: none;
+            z-index: 99998;
+            display: none;
+        }
         .clist-poster-wrap {
             position: relative;
             width: 96px;
@@ -6841,6 +6891,9 @@
             height: 100%;
             object-fit: cover;
             display: block;
+            -webkit-user-drag: none;
+            user-select: none;
+            pointer-events: none;
         }
         .clist-type-tag {
             position: absolute;
@@ -8206,7 +8259,7 @@
                                             : `<span class="clist-custom-dot" style="background:${escapeHtml(list.color)}"></span>`;
                                     const items = Array.isArray(list.items) ? list.items : [];
                                     return `
-                                        <div class="clist-card">
+                                        <div class="clist-card"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
                                             <div class="clist-card-head">
                                                 <div class="clist-card-left">
                                                     ${badge}
@@ -8272,9 +8325,9 @@
                                                                     }
                                                                 }
                                                                 return `
-                                                                <div class="clist-item" data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
+                                                                <div class="clist-item"${readOnly ? "" : ` data-clist-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}"`} data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
                                                                     <div class="clist-poster-wrap">
-                                                                        <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                                        <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" draggable="false" alt="" />
                                                                         <span class="clist-type-tag">${it.type === "movie" ? "Movie" : "TV"}</span>
                                                                         ${progHtml}
                                                                         ${readOnly ? "" : `<button type="button" class="clist-rm" data-remove-list-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}" title="Remove">×</button>`}
@@ -9632,6 +9685,255 @@
         shadowRoot.addEventListener("keyup", stopInputKeyBubble);
         shadowRoot.addEventListener("keypress", stopInputKeyBubble);
 
+        // Smooth pointer-based hold-and-drag for moving & reordering posters across Tier Lists
+        let clistDragSuppressClickUntil = 0;
+        shadowRoot.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || state.friendView) return;
+            const target = e.target instanceof Element ? e.target : null;
+            if (!target || target.closest("button")) return;
+            const itemEl = target.closest(".clist-item[data-clist-item]");
+            if (!itemEl) return;
+
+            const rawMeta = itemEl.getAttribute("data-clist-item") || "";
+            const parts = rawMeta.split("|");
+            if (parts.length < 3) return;
+            const srcListId = parts[0];
+            const imdb = parts[1];
+            const type = parts[2];
+
+            const startX = e.clientX;
+            const startY = e.clientY;
+            let lastX = startX;
+            let lastY = startY;
+            let active = false;
+            let ghostEl = null;
+            let caretEl = null;
+            let currentTargetCard = null;
+            let currentTargetListId = null;
+            let currentInsertIdx = 0;
+            let autoScrollRaf = null;
+            const itemRect = itemEl.getBoundingClientRect();
+            const grabOffsetX = startX - itemRect.left;
+            const grabOffsetY = startY - itemRect.top;
+
+            const updateDropTarget = (cx, cy) => {
+                const cards = Array.from(shadowRoot.querySelectorAll(".clist-card[data-clist-id]"));
+                let hitCard = null;
+                for (const card of cards) {
+                    const r = card.getBoundingClientRect();
+                    if (cy >= r.top - 6 && cy <= r.bottom + 6 && cx >= r.left - 12 && cx <= r.right + 12) {
+                        hitCard = card;
+                        break;
+                    }
+                }
+
+                if (currentTargetCard && currentTargetCard !== hitCard) {
+                    currentTargetCard.classList.remove("is-drop-target");
+                }
+                currentTargetCard = hitCard;
+                if (!hitCard) {
+                    currentTargetListId = null;
+                    if (caretEl) caretEl.style.display = "none";
+                    return;
+                }
+
+                hitCard.classList.add("is-drop-target");
+                currentTargetListId = hitCard.getAttribute("data-clist-id");
+
+                const strip = hitCard.querySelector(".clist-strip");
+                if (!strip) {
+                    currentInsertIdx = 0;
+                    if (caretEl) caretEl.style.display = "none";
+                    return;
+                }
+
+                const stripItems = Array.from(strip.querySelectorAll(".clist-item"));
+                let idx = stripItems.length;
+                let caretX = 0;
+                let caretTop = strip.getBoundingClientRect().top + 4;
+                let caretHeight = 140;
+
+                if (stripItems.length === 0) {
+                    const sr = strip.getBoundingClientRect();
+                    caretX = sr.left + 12;
+                } else {
+                    for (let i = 0; i < stripItems.length; i++) {
+                        const r = stripItems[i].getBoundingClientRect();
+                        const midX = r.left + r.width / 2;
+                        if (cx < midX) {
+                            idx = i;
+                            caretX = r.left - 6;
+                            caretTop = r.top;
+                            caretHeight = Math.min(140, r.height || 140);
+                            break;
+                        }
+                    }
+                    if (idx === stripItems.length) {
+                        const lastR = stripItems[stripItems.length - 1].getBoundingClientRect();
+                        caretX = lastR.right + 5;
+                        caretTop = lastR.top;
+                        caretHeight = Math.min(140, lastR.height || 140);
+                    }
+                }
+
+                currentInsertIdx = idx;
+                if (caretEl) {
+                    const sr = strip.getBoundingClientRect();
+                    const clampedX = Math.max(sr.left + 2, Math.min(sr.right - 4, caretX));
+                    caretEl.style.display = "block";
+                    caretEl.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(caretTop)}px, 0)`;
+                    caretEl.style.height = `${Math.round(caretHeight)}px`;
+                }
+            };
+
+            const tickAutoScroll = () => {
+                if (!active) return;
+                const scroller = hostEl || shadowRoot.querySelector(".wrap");
+                if (scroller) {
+                    const rect = scroller.getBoundingClientRect();
+                    const edge = 76;
+                    if (lastY < rect.top + edge) {
+                        const factor = Math.max(0.2, (rect.top + edge - lastY) / edge);
+                        scroller.scrollTop -= Math.round(14 * factor);
+                    } else if (lastY > rect.bottom - edge) {
+                        const factor = Math.max(0.2, (lastY - (rect.bottom - edge)) / edge);
+                        scroller.scrollTop += Math.round(14 * factor);
+                    }
+                }
+                if (currentTargetCard) {
+                    const strip = currentTargetCard.querySelector(".clist-strip");
+                    if (strip && strip.scrollWidth > strip.clientWidth) {
+                        const sr = strip.getBoundingClientRect();
+                        const hEdge = 64;
+                        if (lastX < sr.left + hEdge) {
+                            strip.scrollLeft -= 12;
+                        } else if (lastX > sr.right - hEdge) {
+                            strip.scrollLeft += 12;
+                        }
+                    }
+                }
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            };
+
+            const activateDrag = () => {
+                if (active) return;
+                active = true;
+                itemEl.classList.add("is-drag-source");
+                document.body.style.cursor = "grabbing";
+
+                ghostEl = itemEl.cloneNode(true);
+                ghostEl.className = "clist-drag-ghost";
+                ghostEl.removeAttribute("data-open-link");
+                ghostEl.removeAttribute("data-clist-item");
+                ghostEl.style.transform = `translate3d(${Math.round(lastX - grabOffsetX)}px, ${Math.round(lastY - grabOffsetY)}px, 0)`;
+                shadowRoot.appendChild(ghostEl);
+
+                caretEl = document.createElement("div");
+                caretEl.className = "clist-drop-caret";
+                shadowRoot.appendChild(caretEl);
+
+                updateDropTarget(lastX, lastY);
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            };
+
+            const holdTimer = setTimeout(activateDrag, 180);
+
+            const cleanup = () => {
+                clearTimeout(holdTimer);
+                if (autoScrollRaf) {
+                    cancelAnimationFrame(autoScrollRaf);
+                    autoScrollRaf = null;
+                }
+                window.removeEventListener("pointermove", onMove, true);
+                window.removeEventListener("pointerup", onUp, true);
+                window.removeEventListener("pointercancel", onCancel, true);
+                window.removeEventListener("keydown", onEscCancel, true);
+                itemEl.classList.remove("is-drag-source");
+                if (currentTargetCard) currentTargetCard.classList.remove("is-drop-target");
+                ghostEl?.remove();
+                caretEl?.remove();
+                if (active) {
+                    document.body.style.cursor = "";
+                    clistDragSuppressClickUntil = Date.now() + 360;
+                }
+            };
+
+            const onMove = (ev) => {
+                lastX = ev.clientX;
+                lastY = ev.clientY;
+                if (!active) {
+                    if (Math.hypot(lastX - startX, lastY - startY) >= 8) {
+                        clearTimeout(holdTimer);
+                        activateDrag();
+                    }
+                    return;
+                }
+                ev.preventDefault();
+                if (ghostEl) {
+                    ghostEl.style.transform = `translate3d(${Math.round(lastX - grabOffsetX)}px, ${Math.round(lastY - grabOffsetY)}px, 0)`;
+                }
+                updateDropTarget(lastX, lastY);
+            };
+
+            const onCancel = () => {
+                cleanup();
+            };
+
+            const onEscCancel = (ev) => {
+                if (ev.key === "Escape" && active) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    cleanup();
+                }
+            };
+
+            const onUp = () => {
+                const wasActive = active;
+                const dstListId = currentTargetListId;
+                const insertIdx = currentInsertIdx;
+                cleanup();
+                if (!wasActive || !dstListId) return;
+
+                const srcList = customLists.find((l) => l.id === srcListId);
+                const dstList = customLists.find((l) => l.id === dstListId);
+                if (!srcList || !dstList || !Array.isArray(srcList.items) || !Array.isArray(dstList.items)) return;
+
+                const fromIdx = srcList.items.findIndex((x) => x.imdb === imdb && x.type === type);
+                if (fromIdx === -1) return;
+
+                if (srcListId === dstListId) {
+                    const adjustedIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx;
+                    if (adjustedIdx === fromIdx) return;
+                    const [moved] = srcList.items.splice(fromIdx, 1);
+                    const bounded = Math.max(0, Math.min(srcList.items.length, adjustedIdx));
+                    srcList.items.splice(bounded, 0, moved);
+                    saveCustomLists();
+                    render();
+                    notifySnapshotUpdated();
+                    return;
+                }
+
+                const [moved] = srcList.items.splice(fromIdx, 1);
+                const dupIdx = dstList.items.findIndex((x) => x.imdb === moved.imdb && x.type === moved.type);
+                let targetIdx = insertIdx;
+                if (dupIdx !== -1) {
+                    dstList.items.splice(dupIdx, 1);
+                    if (dupIdx < targetIdx) targetIdx -= 1;
+                }
+                const bounded = Math.max(0, Math.min(dstList.items.length, targetIdx));
+                dstList.items.splice(bounded, 0, moved);
+                saveCustomLists();
+                render();
+                notifySnapshotUpdated();
+                showToast(`Moved "${moved.title}" → ${dstList.name}`, "info");
+            };
+
+            window.addEventListener("pointermove", onMove, true);
+            window.addEventListener("pointerup", onUp, true);
+            window.addEventListener("pointercancel", onCancel, true);
+            window.addEventListener("keydown", onEscCancel, true);
+        });
+
         // Smooth pointer-based drag-and-drop for compact Stats Arrange rows
         shadowRoot.addEventListener("pointerdown", (e) => {
             if (e.button !== 0 || !state.editingStatsLayout) return;
@@ -10514,6 +10816,11 @@
 
             const openEl = target.closest("[data-open-link]");
             if (openEl) {
+                if (Date.now() < clistDragSuppressClickUntil) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
                 e.stopPropagation();
                 const dest = openEl.getAttribute("data-open-link");
                 if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) location.hash = dest;
