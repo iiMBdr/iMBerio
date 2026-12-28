@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.2
+ * @version 3.2.3
  * @author iiMBdr
  * @default true
- * @changelog Match watch streak badge blending to native Stremio navbar icons across all themes and hero banners via var(--foreground-color-primary) at 0.36 opacity.
+ * @changelog Tier list picker now browses the full public catalog immediately with Popular/Top Rated sort, Genre & Year filters, Hide Already Ranked toggle, infinite pagination, and instant 1-character search.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -6986,9 +6986,71 @@
             cursor: pointer;
             transition: border-color 0.14s, transform 0.14s;
             position: relative;
+            content-visibility: auto;
+            contain-intrinsic-size: 144px 258px;
         }
         .picker-card:hover { border-color: rgba(139, 92, 246, 0.5); transform: translateY(-1px); }
         .picker-card.selected { border-color: var(--emerald); background: rgba(52, 211, 153, 0.09); }
+        .picker-tier-tag {
+            position: absolute;
+            top: 6px;
+            left: 6px;
+            padding: 2px 7px;
+            border-radius: 99px;
+            background: rgba(17, 15, 31, 0.86);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: #e9d5ff;
+            font-size: 10px;
+            font-weight: 700;
+            backdrop-filter: blur(8px);
+            pointer-events: none;
+        }
+        .picker-filter-select {
+            height: 30px;
+            padding: 0 10px;
+            border-radius: 99px;
+            border: 1px solid var(--line);
+            background: rgba(16, 15, 30, 0.85);
+            color: var(--text);
+            font-size: 11.5px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            outline: none;
+        }
+        .picker-filter-select:hover,
+        .picker-filter-select:focus {
+            border-color: rgba(139, 92, 246, 0.6);
+        }
+        .picker-filter-select option {
+            background: #141226;
+            color: #f5f3ff;
+        }
+        .picker-load-more-wrap {
+            display: flex;
+            justify-content: center;
+            padding: 16px 0 8px;
+        }
+        .picker-load-more-btn {
+            padding: 7px 18px;
+            border-radius: 99px;
+            border: 1px solid rgba(139, 92, 246, 0.42);
+            background: rgba(123, 91, 245, 0.16);
+            color: #ede9fe;
+            font-size: 12px;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+        .picker-load-more-btn:hover:not(:disabled) {
+            background: rgba(123, 91, 245, 0.3);
+            border-color: rgba(167, 139, 250, 0.72);
+        }
+        .picker-load-more-btn:disabled {
+            opacity: 0.6;
+            cursor: default;
+        }
         .picker-poster-wrap {
             position: relative;
             width: 100%;
@@ -7838,16 +7900,162 @@
         `;
     }
 
+    const PICKER_GENRES = [
+        "Action", "Adventure", "Animation", "Biography", "Comedy", "Crime",
+        "Documentary", "Drama", "Family", "Fantasy", "History", "Horror",
+        "Mystery", "Romance", "Sci-Fi", "Sport", "Thriller", "War", "Western",
+    ];
+    const PICKER_YEARS = (() => {
+        const cur = new Date().getFullYear();
+        const yrs = [];
+        for (let y = Math.max(2026, cur); y >= 1970; y--) yrs.push(String(y));
+        return yrs;
+    })();
+    const PICKER_CATALOG_CACHE = new Map();
+    const MAX_PICKER_CACHE_KEYS = 24;
+    let pickerCatalogReqSeq = 0;
+    let pickerSearchReqSeq = 0;
+
+    function getPickerCatalogCacheKey(pm) {
+        return `${pm.typeFilter || "all"}|${pm.catalogSort || "top"}|${pm.genreFilter || ""}|${pm.yearFilter || ""}`;
+    }
+
+    function normalizeCinemetaCatalogMeta(m, fallbackType) {
+        const imdb = m?.imdb_id || m?.id;
+        if (!imdb || !/^tt\d+$/i.test(imdb)) return null;
+        const type = m.type === "movie" ? "movie" : m.type === "series" ? "series" : fallbackType;
+        const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g)) : [];
+        return {
+            imdb,
+            type,
+            title: m.name || imdb,
+            year: m.releaseInfo ? String(m.releaseInfo).slice(0, 9) : "",
+            poster: m.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
+            genres,
+            _remote: true,
+        };
+    }
+
+    function buildCinemetaCatalogUrl(type, sortId, genre, year, skip) {
+        const catalogId = year ? "year" : (sortId === "imdbRating" ? "imdbRating" : "top");
+        const extras = [];
+        if (year) {
+            extras.push(`genre=${encodeURIComponent(year)}`);
+        } else if (genre) {
+            extras.push(`genre=${encodeURIComponent(genre)}`);
+        }
+        if (skip > 0) extras.push(`skip=${skip}`);
+        const extraPath = extras.length ? `/${extras.join("&")}` : "";
+        return `${CINEMETA_BASE}/catalog/${type}/${catalogId}${extraPath}.json`;
+    }
+
+    async function loadPickerPublicCatalog(reset = false) {
+        const pm = state.pickerModal;
+        if (!pm || pm.source !== "public") return;
+        const cacheKey = getPickerCatalogCacheKey(pm);
+
+        if (reset) {
+            const cached = PICKER_CATALOG_CACHE.get(cacheKey);
+            if (cached && cached.items.length > 0) {
+                pm.publicItems = cached.items.slice();
+                pm.publicSkip = cached.skip;
+                pm.publicHasMore = cached.hasMore;
+                pm.loadingPublic = false;
+                render();
+                return;
+            }
+            pm.publicItems = [];
+            pm.publicSkip = 0;
+            pm.publicHasMore = true;
+        } else if (pm.loadingPublic || !pm.publicHasMore) {
+            return;
+        }
+
+        const reqId = ++pickerCatalogReqSeq;
+        pm.loadingPublic = true;
+        render();
+
+        const skip = pm.publicSkip || 0;
+        const sortId = pm.catalogSort || "top";
+        const genre = pm.genreFilter || "";
+        const year = pm.yearFilter || "";
+        const types = pm.typeFilter === "series" ? ["series"] : pm.typeFilter === "movie" ? ["movie"] : ["series", "movie"];
+
+        try {
+            const responses = await Promise.all(
+                types.map((t) =>
+                    fetch(buildCinemetaCatalogUrl(t, sortId, genre, year, skip))
+                        .then((r) => (r.ok ? r.json() : { metas: [] }))
+                        .catch(() => ({ metas: [] }))
+                )
+            );
+            if (!state.pickerModal || reqId !== pickerCatalogReqSeq || getPickerCatalogCacheKey(state.pickerModal) !== cacheKey) {
+                return;
+            }
+
+            const existingKeys = new Set((state.pickerModal.publicItems || []).map((x) => `${x.type}:${x.imdb}`));
+            const lists = responses.map((res, idx) => {
+                const metas = Array.isArray(res?.metas) ? res.metas : [];
+                return metas.map((m) => normalizeCinemetaCatalogMeta(m, types[idx])).filter(Boolean);
+            });
+
+            const interleaved = [];
+            const maxLen = lists.reduce((m, arr) => Math.max(m, arr.length), 0);
+            for (let i = 0; i < maxLen; i++) {
+                for (const arr of lists) {
+                    if (i < arr.length) interleaved.push(arr[i]);
+                }
+            }
+
+            const added = [];
+            for (const item of interleaved) {
+                if (year && genre && item.genres.length > 0 && !item.genres.some((g) => g.toLowerCase() === genre.toLowerCase())) {
+                    continue;
+                }
+                const k = `${item.type}:${item.imdb}`;
+                if (existingKeys.has(k)) continue;
+                existingKeys.add(k);
+                added.push(item);
+            }
+
+            const rawFetchedMax = responses.reduce((m, r) => Math.max(m, Array.isArray(r?.metas) ? r.metas.length : 0), 0);
+            const nextItems = [...(state.pickerModal.publicItems || []), ...added];
+            const nextSkip = skip + Math.max(25, rawFetchedMax || 50);
+            const hasMore = rawFetchedMax >= 20 && nextItems.length < 600;
+
+            state.pickerModal.publicItems = nextItems;
+            state.pickerModal.publicSkip = nextSkip;
+            state.pickerModal.publicHasMore = hasMore;
+
+            if (PICKER_CATALOG_CACHE.has(cacheKey)) {
+                PICKER_CATALOG_CACHE.delete(cacheKey);
+            } else if (PICKER_CATALOG_CACHE.size >= MAX_PICKER_CACHE_KEYS) {
+                const oldest = PICKER_CATALOG_CACHE.keys().next().value;
+                if (oldest) PICKER_CATALOG_CACHE.delete(oldest);
+            }
+            PICKER_CATALOG_CACHE.set(cacheKey, { items: nextItems.slice(), skip: nextSkip, hasMore });
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Public catalog load failed:", err);
+        } finally {
+            if (state.pickerModal && reqId === pickerCatalogReqSeq) {
+                state.pickerModal.loadingPublic = false;
+                render();
+            }
+        }
+    }
+
     async function searchPickerTitles(query) {
         const pm = state.pickerModal;
         if (!pm) return;
         const q = String(query || "").trim();
-        if (q.length < 2) {
+        if (q.length < 1) {
+            pickerSearchReqSeq++;
             pm.remoteResults = [];
             pm.searching = false;
             render();
             return;
         }
+        const reqId = ++pickerSearchReqSeq;
         pm.searching = true;
         render();
         const encoded = encodeURIComponent(q);
@@ -7859,7 +8067,7 @@
             ];
             if (traktConfig?.clientId) {
                 reqs.push(
-                    fetch(`${TRAKT_API}/search/show,movie?query=${encoded}&limit=24`, {
+                    fetch(`${TRAKT_API}/search/show,movie?query=${encoded}&limit=28`, {
                         headers: {
                             "trakt-api-version": "2",
                             "trakt-api-key": traktConfig.clientId,
@@ -7870,12 +8078,11 @@
                 );
             }
             const [seriesRes, movieRes, traktSearchRes] = await Promise.all(reqs);
-            if (!state.pickerModal || state.pickerModal.query.trim() !== curQuery) return;
+            if (!state.pickerModal || reqId !== pickerSearchReqSeq || state.pickerModal.query.trim() !== curQuery) return;
             const out = [];
             const seen = new Set();
             const sMetas = Array.isArray(seriesRes?.metas) ? seriesRes.metas : [];
             const mMetas = Array.isArray(movieRes?.metas) ? movieRes.metas : [];
-            // Interleave series & movie Cinemeta hits so both appear near the top when "All" is selected
             const interleaved = [];
             const maxLen = Math.max(sMetas.length, mMetas.length);
             for (let i = 0; i < maxLen; i++) {
@@ -7883,20 +8090,12 @@
                 if (i < mMetas.length) interleaved.push(mMetas[i]);
             }
             for (const m of interleaved) {
-                const imdb = m?.imdb_id || m?.id;
-                if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
-                const type = m.type === "movie" ? "movie" : "series";
-                const k = `${type}:${imdb}`;
+                const norm = normalizeCinemetaCatalogMeta(m, "series");
+                if (!norm) continue;
+                const k = `${norm.type}:${norm.imdb}`;
                 if (seen.has(k)) continue;
                 seen.add(k);
-                out.push({
-                    imdb,
-                    type,
-                    title: m.name || imdb,
-                    year: m.releaseInfo ? String(m.releaseInfo).slice(0, 9) : "",
-                    poster: m.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
-                    _remote: true,
-                });
+                out.push(norm);
             }
             if (Array.isArray(traktSearchRes)) {
                 for (const row of traktSearchRes) {
@@ -7914,15 +8113,16 @@
                         title: obj.title || imdb,
                         year: obj.year ? String(obj.year) : "",
                         poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                        genres: [],
                         _remote: true,
                     });
                 }
             }
-            state.pickerModal.remoteResults = out.slice(0, 60);
+            state.pickerModal.remoteResults = out.slice(0, 80);
         } catch (err) {
             console.warn("[TVTimeCalendar] Picker search failed:", err);
         } finally {
-            if (state.pickerModal && state.pickerModal.query.trim() === curQuery) {
+            if (state.pickerModal && reqId === pickerSearchReqSeq && state.pickerModal.query.trim() === curQuery) {
                 state.pickerModal.searching = false;
                 render();
             }
@@ -8126,8 +8326,23 @@
         if (!list) return "";
 
         const selectedSet = new Set(list.items.map((it) => `${it.type}:${it.imdb}`));
+        const rankedMap = new Map();
+        for (const cl of customLists) {
+            if (!Array.isArray(cl.items)) continue;
+            const tag = cl.kind === "tier" && cl.tier ? `${cl.tier}-Tier` : cl.name;
+            for (const it of cl.items) {
+                const k = `${it.type}:${it.imdb}`;
+                if (!rankedMap.has(k)) rankedMap.set(k, { listId: cl.id, label: tag, color: cl.color || "#8b5cf6" });
+            }
+        }
+
         const showsByImdb = new Map(state.shows.map((s) => [s.imdb, s]));
+        const source = pm.source === "tracked" ? "tracked" : "public";
         const statusFilter = pm.statusFilter || "all";
+        const catalogSort = pm.catalogSort || "top";
+        const genreFilter = pm.genreFilter || "";
+        const yearFilter = pm.yearFilter || "";
+        const hideRanked = Boolean(pm.hideRanked);
         const q = pm.query.trim().toLowerCase();
         const combined = [];
         const seen = new Set();
@@ -8157,27 +8372,42 @@
             return { status: "none", pct: 0, cls: "", tip: "" };
         };
 
-        // Only include unwatched remote search results when the user is actively searching (q.length >= 2)
-        const sourceItems = q.length >= 2
-            ? [...state.watchedCatalog, ...(pm.remoteResults || [])]
-            : state.watchedCatalog;
+        const sourceItems = q.length >= 1
+            ? (source === "tracked"
+                ? [...state.watchedCatalog, ...(pm.remoteResults || [])]
+                : [...(pm.remoteResults || []), ...(pm.publicItems || []), ...state.watchedCatalog])
+            : (source === "public" ? (pm.publicItems || []) : state.watchedCatalog);
 
         for (const item of sourceItems) {
             if (pm.typeFilter !== "all" && item.type !== pm.typeFilter) continue;
             const isRemote = Boolean(item._remote);
-            if (q && !isRemote && !item.title.toLowerCase().includes(q) && !item.imdb.toLowerCase().includes(q)) {
+            if (q && !(pm.remoteResults && pm.remoteResults.includes(item))) {
+                const matchTitle = item.title.toLowerCase().includes(q) || item.imdb.toLowerCase().includes(q);
+                if (!matchTitle) continue;
+            }
+            if (q && genreFilter && Array.isArray(item.genres) && item.genres.length > 0) {
+                if (!item.genres.some((g) => g.toLowerCase() === genreFilter.toLowerCase())) continue;
+            }
+            if (q && yearFilter && item.year && !String(item.year).startsWith(yearFilter)) {
                 continue;
             }
             const stInfo = getPickerStatus(item);
-            // When searching globally, never hide unwatched search results behind a watched-status pill
-            if (statusFilter !== "all" && !isRemote && stInfo.status !== statusFilter) continue;
+            if (source === "tracked" && statusFilter !== "all" && !isRemote && stInfo.status !== statusFilter) continue;
             const k = `${item.type}:${item.imdb}`;
+            if (hideRanked && rankedMap.has(k) && !selectedSet.has(k)) continue;
             if (seen.has(k)) continue;
             seen.add(k);
-            combined.push({ ...item, _st: stInfo, _isUnwatchedSearch: isRemote && stInfo.status === "none" });
+            combined.push({ ...item, _st: stInfo, _rank: rankedMap.get(k) || null });
         }
 
         const displayItems = combined;
+        const canLoadMore = source === "public" && !q && Boolean(pm.publicHasMore);
+
+        const subSummary = q.length >= 1
+            ? `${displayItems.length} ${displayItems.length === 1 ? "result" : "results"} across all shows & movies`
+            : source === "public"
+                ? `${displayItems.length} public ${displayItems.length === 1 ? "title" : "titles"} loaded · Scroll to browse more`
+                : `${displayItems.length} tracked ${displayItems.length === 1 ? "title" : "titles"}`;
 
         return `
             <div class="modal-backdrop" data-close-picker="1">
@@ -8185,18 +8415,18 @@
                     <div class="modal-head" style="flex:0 0 auto;">
                         <div>
                             <div class="modal-title">Add Titles to ${escapeHtml(list.name)}</div>
-                            <div class="modal-sub">${
-                                q.length >= 2
-                                    ? `${displayItems.length} ${displayItems.length === 1 ? "result" : "results"} · Includes unwatched shows & movies`
-                                    : `${displayItems.length} watched ${displayItems.length === 1 ? "title" : "titles"} · Search to add any unwatched show or movie`
-                            }</div>
+                            <div class="modal-sub">${subSummary}</div>
                         </div>
                         <button class="circle-btn" data-close-picker="1" title="Close">${ICONS.close}</button>
                     </div>
                     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+                        <div class="view-seg">
+                            <button type="button" class="view-seg-btn ${source === "public" ? "active" : ""}" data-picker-source="public">Public Catalog</button>
+                            <button type="button" class="view-seg-btn ${source === "tracked" ? "active" : ""}" data-picker-source="tracked">My Tracked</button>
+                        </div>
                         <div class="search-wrap" style="flex:1;min-width:200px;">
                             ${ICONS.search}
-                            <input id="tvtc-picker-search" class="search-input" style="width:100%;" type="search" value="${escapeHtml(pm.query)}" placeholder="Search shows or movies..." />
+                            <input id="tvtc-picker-search" class="search-input" style="width:100%;" type="search" value="${escapeHtml(pm.query)}" placeholder="Search any show or movie (instant)..." />
                         </div>
                         <div class="view-seg">
                             <button type="button" class="view-seg-btn ${pm.typeFilter === "all" ? "active" : ""}" data-picker-type="all">All</button>
@@ -8205,12 +8435,30 @@
                         </div>
                     </div>
                     <div class="picker-status-bar">
-                        <button type="button" class="picker-status-pill ${statusFilter === "all" ? "active" : ""}" data-picker-status="all">All Status</button>
-                        <button type="button" class="picker-status-pill is-done ${statusFilter === "done" ? "active" : ""}" data-picker-status="done"><span class="picker-dot" style="background:#34d399"></span>Completed (100%)</button>
-                        <button type="button" class="picker-status-pill is-watching ${statusFilter === "watching" ? "active" : ""}" data-picker-status="watching"><span class="picker-dot" style="background:#a78bfa"></span>Watching</button>
-                        <button type="button" class="picker-status-pill is-dropped ${statusFilter === "dropped" ? "active" : ""}" data-picker-status="dropped"><span class="picker-dot" style="background:#fb7185"></span>Dropped</button>
+                        ${
+                            source === "public"
+                                ? `
+                                    <button type="button" class="picker-status-pill ${catalogSort === "top" ? "active" : ""}" data-picker-sort="top">Popular</button>
+                                    <button type="button" class="picker-status-pill ${catalogSort === "imdbRating" ? "active" : ""}" data-picker-sort="imdbRating">Top Rated</button>
+                                    <select id="tvtc-picker-genre" class="picker-filter-select" aria-label="Filter by genre">
+                                        <option value="">All Genres</option>
+                                        ${PICKER_GENRES.map((g) => `<option value="${escapeHtml(g)}" ${genreFilter === g ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
+                                    </select>
+                                    <select id="tvtc-picker-year" class="picker-filter-select" aria-label="Filter by year">
+                                        <option value="">Any Year</option>
+                                        ${PICKER_YEARS.map((y) => `<option value="${y}" ${yearFilter === y ? "selected" : ""}>${y}</option>`).join("")}
+                                    </select>
+                                `
+                                : `
+                                    <button type="button" class="picker-status-pill ${statusFilter === "all" ? "active" : ""}" data-picker-status="all">All Status</button>
+                                    <button type="button" class="picker-status-pill is-done ${statusFilter === "done" ? "active" : ""}" data-picker-status="done"><span class="picker-dot" style="background:#34d399"></span>Completed (100%)</button>
+                                    <button type="button" class="picker-status-pill is-watching ${statusFilter === "watching" ? "active" : ""}" data-picker-status="watching"><span class="picker-dot" style="background:#a78bfa"></span>Watching</button>
+                                    <button type="button" class="picker-status-pill is-dropped ${statusFilter === "dropped" ? "active" : ""}" data-picker-status="dropped"><span class="picker-dot" style="background:#fb7185"></span>Dropped</button>
+                                `
+                        }
+                        <button type="button" class="picker-status-pill ${hideRanked ? "active" : ""}" data-picker-hide-ranked="1" style="margin-left:auto;">${hideRanked ? "Hiding Already Ranked" : "Hide Already Ranked"}</button>
                     </div>
-                    ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching Cinemeta…</div>` : ""}
+                    ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching catalog…</div>` : ""}
                     ${
                         displayItems.length
                             ? `<div class="picker-grid"><div class="picker-grid-inner">
@@ -8218,12 +8466,14 @@
                                     .map((it) => {
                                         const isSel = selectedSet.has(`${it.type}:${it.imdb}`);
                                         const st = it._st;
+                                        const otherRank = it._rank && it._rank.listId !== list.id ? it._rank : null;
                                         const cleanItem = { imdb: it.imdb, type: it.type, title: it.title, year: it.year, poster: it.poster };
                                         const payload = escapeHtml(JSON.stringify(cleanItem));
                                         return `
                                             <div class="picker-card ${isSel ? "selected" : ""}" data-toggle-picker-item="${payload}">
                                                 <div class="picker-poster-wrap">
-                                                    <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                    <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" decoding="async" alt="" />
+                                                    ${otherRank ? `<span class="picker-tier-tag" style="border-color:${escapeHtml(otherRank.color)}66;">${escapeHtml(otherRank.label)}</span>` : ""}
                                                     ${
                                                         st && st.pct > 0
                                                             ? `<div class="clist-prog-track" title="${escapeHtml(st.tip)}"><div class="clist-prog-fill ${st.cls}" style="width:${st.pct}%"></div></div>`
@@ -8233,14 +8483,20 @@
                                                 ${isSel ? `<span class="picker-check">${ICONS.check}</span>` : ""}
                                                 <div class="picker-meta">
                                                     <div class="picker-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
-                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}${it._isUnwatchedSearch ? " · Unwatched" : ""}</div>
+                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}</div>
                                                 </div>
                                             </div>
                                         `;
                                     })
                                     .join("")}
-                            </div></div>`
-                            : `<div class="empty" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
+                            </div>
+                            ${
+                                canLoadMore
+                                    ? `<div class="picker-load-more-wrap"><button type="button" class="picker-load-more-btn" data-picker-load-more="1" ${pm.loadingPublic ? "disabled" : ""}>${pm.loadingPublic ? "Loading more…" : "Load More"}</button></div>`
+                                    : ""
+                            }
+                            </div>`
+                            : `<div class="empty" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;margin-top:14px;padding:28px 16px;"><h3>${pm.loadingPublic || pm.searching ? "Loading titles…" : "No matching titles"}</h3><p>${pm.loadingPublic || pm.searching ? "Fetching public shows and movies…" : "Try another filter, genre, year, or search term."}</p></div>`
                     }
                     <div style="flex:0 0 auto;display:flex;justify-content:flex-end;margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.07);">
                         <button type="button" class="btn btn-solid" data-close-picker="1" data-picker-done-btn="1">Done (${list.items.length})</button>
@@ -9262,9 +9518,46 @@
                 render();
                 pickerSearchTimer = setTimeout(() => {
                     void searchPickerTitles(qVal);
-                }, 320);
+                }, 240);
             }
         });
+
+        shadowRoot.addEventListener("change", (e) => {
+            if (!state.pickerModal || !e.target) return;
+            if (e.target.id === "tvtc-picker-genre") {
+                state.pickerModal.genreFilter = e.target.value || "";
+                const pg = shadowRoot.querySelector(".picker-grid");
+                if (pg) pg.scrollTop = 0;
+                if (state.pickerModal.source === "public" && !state.pickerModal.query.trim()) {
+                    void loadPickerPublicCatalog(true);
+                } else {
+                    render();
+                }
+            } else if (e.target.id === "tvtc-picker-year") {
+                state.pickerModal.yearFilter = e.target.value || "";
+                const pg = shadowRoot.querySelector(".picker-grid");
+                if (pg) pg.scrollTop = 0;
+                if (state.pickerModal.source === "public" && !state.pickerModal.query.trim()) {
+                    void loadPickerPublicCatalog(true);
+                } else {
+                    render();
+                }
+            }
+        });
+
+        shadowRoot.addEventListener(
+            "scroll",
+            (e) => {
+                const target = e.target;
+                if (!(target instanceof Element) || !target.classList.contains("picker-grid")) return;
+                const pm = state.pickerModal;
+                if (!pm || pm.source !== "public" || pm.query.trim() || pm.loadingPublic || !pm.publicHasMore) return;
+                if (target.scrollHeight - target.scrollTop - target.clientHeight < 340) {
+                    void loadPickerPublicCatalog(false);
+                }
+            },
+            true
+        );
 
         const stopInputKeyBubble = (e) => {
             const el = e.target;
@@ -9624,8 +9917,25 @@
             if (openPickerBtn) {
                 e.stopPropagation();
                 const listId = openPickerBtn.getAttribute("data-open-picker");
-                state.pickerModal = { listId, query: "", typeFilter: "all", statusFilter: "all", remoteResults: [], searching: false };
+                state.pickerModal = {
+                    listId,
+                    source: "public",
+                    catalogSort: "top",
+                    genreFilter: "",
+                    yearFilter: "",
+                    hideRanked: false,
+                    query: "",
+                    typeFilter: "all",
+                    statusFilter: "all",
+                    publicItems: [],
+                    publicSkip: 0,
+                    publicHasMore: true,
+                    loadingPublic: false,
+                    remoteResults: [],
+                    searching: false,
+                };
                 render();
+                void loadPickerPublicCatalog(true);
                 return;
             }
 
@@ -9639,11 +9949,60 @@
                 }
             }
 
+            const pickerSourceBtn = target.closest("[data-picker-source]");
+            if (pickerSourceBtn && state.pickerModal) {
+                const nextSrc = pickerSourceBtn.getAttribute("data-picker-source") === "tracked" ? "tracked" : "public";
+                if (state.pickerModal.source !== nextSrc) {
+                    state.pickerModal.source = nextSrc;
+                    const pg = shadowRoot.querySelector(".picker-grid");
+                    if (pg) pg.scrollTop = 0;
+                    if (nextSrc === "public" && !state.pickerModal.query.trim()) {
+                        void loadPickerPublicCatalog(true);
+                    } else {
+                        render();
+                    }
+                }
+                return;
+            }
+
+            const pickerSortBtn = target.closest("[data-picker-sort]");
+            if (pickerSortBtn && state.pickerModal) {
+                const nextSort = pickerSortBtn.getAttribute("data-picker-sort") === "imdbRating" ? "imdbRating" : "top";
+                if (state.pickerModal.catalogSort !== nextSort) {
+                    state.pickerModal.catalogSort = nextSort;
+                    state.pickerModal.yearFilter = "";
+                    const pg = shadowRoot.querySelector(".picker-grid");
+                    if (pg) pg.scrollTop = 0;
+                    void loadPickerPublicCatalog(true);
+                }
+                return;
+            }
+
+            const pickerHideRankedBtn = target.closest("[data-picker-hide-ranked]");
+            if (pickerHideRankedBtn && state.pickerModal) {
+                state.pickerModal.hideRanked = !state.pickerModal.hideRanked;
+                render();
+                return;
+            }
+
+            const pickerLoadMoreBtn = target.closest("[data-picker-load-more]");
+            if (pickerLoadMoreBtn && state.pickerModal) {
+                e.stopPropagation();
+                void loadPickerPublicCatalog(false);
+                return;
+            }
+
             const pickerTypeBtn = target.closest("[data-picker-type]");
             if (pickerTypeBtn && state.pickerModal) {
                 const t = pickerTypeBtn.getAttribute("data-picker-type");
                 state.pickerModal.typeFilter = t === "series" || t === "movie" ? t : "all";
-                render();
+                const pg = shadowRoot.querySelector(".picker-grid");
+                if (pg) pg.scrollTop = 0;
+                if (state.pickerModal.source === "public" && !state.pickerModal.query.trim()) {
+                    void loadPickerPublicCatalog(true);
+                } else {
+                    render();
+                }
                 return;
             }
 
