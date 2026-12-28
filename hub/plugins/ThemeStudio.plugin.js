@@ -1,10 +1,10 @@
-﻿/**
+/**
  * @name Theme Studio
- * @description Premium live theme customizer with 8 curated presets, full color pickers for every UI surface, border radius & glass controls, custom saved themes, and 1-click JSON share/import.
- * @version 1.0.0
+ * @description Full-layout & color theme studio for iMBerio: switch complete app layouts (Default, Netflix, Apple TV+, or Custom Layout builder) plus 8 curated color presets, live color pickers, roundness/blur controls, and JSON export/import.
+ * @version 2.0.0
  * @author iiMBdr
  * @default false
- * @changelog Initial release: live real-time Theme Studio drawer (top-right Palette icon or Ctrl+Shift+T) with 8 premium presets, full custom color pickers, roundness & glow controls, and personal theme saving/export.
+ * @changelog Major v2.0.0 update: added full-layout themes (Netflix Cinema Top Bar, Apple TV+ Floating Glass Dock, and Custom Layout builder with nav position, poster style, card titles, density & top bar controls) engineered for 100% compatibility with Popup Panels, Continue Watching Spotlight, Board Catalog Switcher, TVTime Calendar, StremioSync, and Player overlays.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ThemeStudio.plugin.js
  */
 
@@ -15,12 +15,22 @@
         try { window.__imberioThemeStudioCleanup(); } catch {}
     }
 
-    const STORAGE_KEY = "imberio_theme_studio_state_v1";
+    const STORAGE_KEY = "imberio_theme_studio_state_v2";
+    const LEGACY_KEY = "imberio_theme_studio_state_v1";
     const SAVED_KEY = "imberio_theme_studio_saved_v1";
     const LIVE_STYLE_ID = "imberio-theme-studio-live-css";
     const BTN_WRAP_ID = "imberio-ts-nav-wrap";
     const BTN_STYLE_ID = "imberio-ts-nav-css";
     const DRAWER_HOST_ID = "imberio-ts-drawer-host";
+
+    const DEFAULT_LAYOUT = {
+        layoutId: "default", // "default" | "netflix" | "appletv" | "custom"
+        navPosition: "left", // "left" | "top" | "bottom" | "autohide"
+        posterStyle: "default", // "default" | "sharp" | "squircle" | "zoom"
+        posterTitles: "always", // "always" | "hover" | "hidden"
+        contentPadding: "balanced", // "edge" | "balanced" | "centered"
+        topBarStyle: "transparent", // "transparent" | "glass" | "minimal"
+    };
 
     const DEFAULT_THEME = {
         presetId: "default",
@@ -32,10 +42,69 @@
         muted: "#8c89a6",
         radius: 14,
         blur: 16,
-        ambientGlow: true,
+        ambientGlow: false,
+        ...DEFAULT_LAYOUT,
     };
 
-    const PRESETS = [
+    const LAYOUT_PRESETS = [
+        {
+            id: "default",
+            name: "iMBerio Classic",
+            badge: "Stock",
+            desc: "Original left sidebar, clean top bar, and classic poster cards.",
+            layout: {
+                layoutId: "default",
+                navPosition: "left",
+                posterStyle: "default",
+                posterTitles: "always",
+                contentPadding: "balanced",
+                topBarStyle: "transparent",
+            },
+            pairColorPreset: null,
+        },
+        {
+            id: "netflix",
+            name: "Netflix Cinema",
+            badge: "Full Width",
+            desc: "Top horizontal nav bar, edge-to-edge hero, sharp cards with dramatic hover zoom.",
+            layout: {
+                layoutId: "netflix",
+                navPosition: "top",
+                posterStyle: "sharp",
+                posterTitles: "hover",
+                contentPadding: "edge",
+                topBarStyle: "minimal",
+            },
+            pairColorPreset: "crimson",
+        },
+        {
+            id: "appletv",
+            name: "Apple TV+",
+            badge: "Floating Dock",
+            desc: "Floating frosted-glass bottom dock, spacious squircle posters, and luminous borders.",
+            layout: {
+                layoutId: "appletv",
+                navPosition: "bottom",
+                posterStyle: "squircle",
+                posterTitles: "always",
+                contentPadding: "centered",
+                topBarStyle: "glass",
+            },
+            pairColorPreset: "oled",
+        },
+        {
+            id: "custom",
+            name: "Custom Layout",
+            badge: "Builder",
+            desc: "Mix and match nav position, poster shape, titles, spacing, and top bar style.",
+            layout: {
+                layoutId: "custom",
+            },
+            pairColorPreset: null,
+        },
+    ];
+
+    const COLOR_PRESETS = [
         {
             id: "default",
             name: "iMBerio Default",
@@ -60,8 +129,8 @@
             secondary: "#10b981",
             text: "#ffffff",
             muted: "#888898",
-            radius: 14,
-            blur: 18,
+            radius: 16,
+            blur: 20,
             ambientGlow: true,
         },
         {
@@ -81,14 +150,14 @@
         {
             id: "crimson",
             name: "Crimson Cinema",
-            tag: "Theater",
+            tag: "Netflix",
             bg: "#0b0709",
-            surface: "#181014",
+            surface: "#171014",
             accent: "#e50914",
             secondary: "#f59e0b",
             text: "#fff5f5",
             muted: "#9a7d84",
-            radius: 12,
+            radius: 8,
             blur: 16,
             ambientGlow: true,
         },
@@ -155,7 +224,8 @@
 
     let alive = true;
     let drawerOpen = false;
-    let activeTab = "presets"; // "presets" | "customize"
+    let activeTab = "layouts"; // "layouts" | "presets" | "customize"
+    let pairColorsOnLayout = true;
     let state = loadState();
     let savedThemes = loadSavedThemes();
     let statusFlash = "";
@@ -164,7 +234,7 @@
 
     function loadState() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
+            const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_KEY);
             if (!raw) return { ...DEFAULT_THEME };
             const parsed = JSON.parse(raw);
             return { ...DEFAULT_THEME, ...(parsed && typeof parsed === "object" ? parsed : {}) };
@@ -212,7 +282,18 @@
         return `${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}`;
     }
 
-    function isDefaultState() {
+    function isPlayerRoute() {
+        const clean = (location.hash || "").split("?")[0].toLowerCase();
+        return clean === "#/player" || clean.startsWith("#/player/");
+    }
+
+    function syncRouteFlags() {
+        const inPlayer = isPlayerRoute();
+        document.documentElement.dataset.imberioTsPlayer = inPlayer ? "1" : "0";
+        document.documentElement.dataset.imberioTsLayout = state.layoutId || "default";
+    }
+
+    function isColorDefault() {
         return (
             state.presetId === "default" &&
             state.bg.toLowerCase() === DEFAULT_THEME.bg &&
@@ -226,9 +307,284 @@
         );
     }
 
+    function isLayoutDefault() {
+        return (
+            state.layoutId === "default" &&
+            state.navPosition === "left" &&
+            state.posterStyle === "default" &&
+            state.posterTitles === "always" &&
+            state.contentPadding === "balanced" &&
+            state.topBarStyle === "transparent"
+        );
+    }
+
+    function buildLayoutCSS(accentRgb, surfaceRgb, bgRgb, radius, blur) {
+        if (isLayoutDefault()) return "";
+
+        const chunks = [];
+        // Guard: NEVER alter Popup Panels active route or Video Player route
+        const safeScope = `html:not(.imberio-route-modal-active):not([data-imberio-ts-player="1"])`;
+        const fullWidthContent = state.navPosition === "top" || state.navPosition === "bottom" || state.navPosition === "autohide";
+
+        // --------------------------------------------------------------------
+        // 1. NAVIGATION POSITION (transforms Stremio's REAL vertical-nav-bar
+        //    so ALL native & plugin nav links like TVTime Calendar keep working!)
+        // --------------------------------------------------------------------
+        if (state.navPosition === "top") {
+            // Netflix-style horizontal top-left navigation bar
+            chunks.push(`
+                ${safeScope} [class*="vertical-nav-bar-container-"] {
+                    position: fixed !important;
+                    top: calc(var(--safe-area-inset-top, 0px) + 12px) !important;
+                    left: 68px !important;
+                    right: auto !important;
+                    bottom: auto !important;
+                    width: auto !important;
+                    height: 40px !important;
+                    flex-direction: row !important;
+                    align-items: center !important;
+                    justify-content: flex-start !important;
+                    gap: 4px !important;
+                    padding: 4px 8px !important;
+                    border-radius: 999px !important;
+                    background: rgba(${surfaceRgb}, 0.62) !important;
+                    backdrop-filter: blur(${blur}px) saturate(1.4) !important;
+                    -webkit-backdrop-filter: blur(${blur}px) saturate(1.4) !important;
+                    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+                    z-index: 35 !important;
+                    overflow: visible !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] > a,
+                ${safeScope} [class*="vertical-nav-bar-container-"] > button,
+                ${safeScope} [class*="vertical-nav-bar-container-"] > div[role="button"] {
+                    width: auto !important;
+                    height: 32px !important;
+                    min-width: 34px !important;
+                    padding: 0 11px !important;
+                    margin: 0 !important;
+                    border-radius: 999px !important;
+                    flex-direction: row !important;
+                    gap: 6px !important;
+                    transition: background-color 160ms ease, color 160ms ease !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] > a:hover,
+                ${safeScope} [class*="vertical-nav-bar-container-"] > button:hover {
+                    background: rgba(255, 255, 255, 0.09) !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] [class*="selected"] {
+                    background: rgba(${accentRgb}, 0.22) !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] [class*="label-"] {
+                    font-size: 12px !important;
+                    font-weight: 600 !important;
+                    white-space: nowrap !important;
+                }
+            `);
+        } else if (state.navPosition === "bottom") {
+            // Apple TV+ / visionOS floating frosted glass bottom dock
+            chunks.push(`
+                ${safeScope} [class*="vertical-nav-bar-container-"] {
+                    position: fixed !important;
+                    top: auto !important;
+                    left: 50% !important;
+                    right: auto !important;
+                    bottom: 20px !important;
+                    transform: translateX(-50%) !important;
+                    width: auto !important;
+                    height: 54px !important;
+                    flex-direction: row !important;
+                    align-items: center !important;
+                    justify-content: center !important;
+                    gap: 6px !important;
+                    padding: 6px 10px !important;
+                    border-radius: 999px !important;
+                    background: rgba(${surfaceRgb}, 0.72) !important;
+                    backdrop-filter: blur(${Math.max(blur, 22)}px) saturate(1.7) !important;
+                    -webkit-backdrop-filter: blur(${Math.max(blur, 22)}px) saturate(1.7) !important;
+                    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+                    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+                    z-index: 35 !important;
+                    overflow: visible !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] > a,
+                ${safeScope} [class*="vertical-nav-bar-container-"] > button,
+                ${safeScope} [class*="vertical-nav-bar-container-"] > div[role="button"] {
+                    width: auto !important;
+                    min-width: 44px !important;
+                    height: 42px !important;
+                    padding: 0 14px !important;
+                    margin: 0 !important;
+                    border-radius: 999px !important;
+                    flex-direction: row !important;
+                    gap: 7px !important;
+                    transition: background-color 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] > a:hover,
+                ${safeScope} [class*="vertical-nav-bar-container-"] > button:hover {
+                    background: rgba(255, 255, 255, 0.1) !important;
+                    transform: translateY(-2px) !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] [class*="selected"] {
+                    background: rgba(${accentRgb}, 0.26) !important;
+                    box-shadow: inset 0 0 0 1px rgba(${accentRgb}, 0.45) !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"] [class*="label-"] {
+                    font-size: 12px !important;
+                    font-weight: 600 !important;
+                    white-space: nowrap !important;
+                }
+                ${safeScope} [class*="board-content-"],
+                ${safeScope} [class*="discover-content-"],
+                ${safeScope} [class*="library-content-"] {
+                    padding-bottom: 92px !important;
+                }
+            `);
+        } else if (state.navPosition === "autohide") {
+            // Compact sleek auto-hide left rail (peeks cleanly on hover)
+            chunks.push(`
+                ${safeScope} [class*="vertical-nav-bar-container-"] {
+                    position: fixed !important;
+                    top: var(--safe-area-inset-top, 0px) !important;
+                    left: 0 !important;
+                    bottom: 0 !important;
+                    z-index: 35 !important;
+                    opacity: 0.18 !important;
+                    transform: translateX(-62%) !important;
+                    background: rgba(${bgRgb}, 0.88) !important;
+                    backdrop-filter: blur(${blur}px) !important;
+                    border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+                    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease !important;
+                }
+                ${safeScope} [class*="vertical-nav-bar-container-"]:hover {
+                    opacity: 1 !important;
+                    transform: translateX(0) !important;
+                }
+            `);
+        }
+
+        // Expand main content to full edge-to-edge width when sidebar is moved/hidden
+        if (fullWidthContent) {
+            chunks.push(`
+                ${safeScope} [class*="nav-content-container-"] {
+                    left: 0 !important;
+                    width: 100% !important;
+                    max-width: 100% !important;
+                    padding-left: 0 !important;
+                    margin-left: 0 !important;
+                }
+            `);
+        }
+
+        // --------------------------------------------------------------------
+        // 2. CONTENT SPACING / MARGINS (never breaks BoardCatalogSwitcher widths)
+        // --------------------------------------------------------------------
+        if (state.contentPadding === "edge") {
+            chunks.push(`
+                ${safeScope} [class*="board-content-"] [class*="meta-row-container-"] {
+                    padding-left: 36px !important;
+                    padding-right: 36px !important;
+                }
+            `);
+        } else if (state.contentPadding === "centered") {
+            chunks.push(`
+                ${safeScope} [class*="board-content-"] [class*="meta-row-container-"] {
+                    padding-left: 56px !important;
+                    padding-right: 56px !important;
+                }
+            `);
+        }
+
+        // --------------------------------------------------------------------
+        // 3. POSTER CARD STYLE (sharp Netflix / squircle Apple TV+ / zoom)
+        // --------------------------------------------------------------------
+        if (state.posterStyle === "sharp") {
+            chunks.push(`
+                ${safeScope} [class*="meta-item-container-"] [class*="poster-container-"] {
+                    border-radius: 6px !important;
+                    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms ease !important;
+                }
+                ${safeScope} [class*="meta-item-container-"]:hover [class*="poster-container-"] {
+                    transform: scale(1.06) translateY(-4px) !important;
+                    box-shadow: 0 18px 36px rgba(0, 0, 0, 0.7), 0 0 0 2px rgba(${accentRgb}, 0.85) !important;
+                    z-index: 4 !important;
+                }
+            `);
+        } else if (state.posterStyle === "squircle") {
+            chunks.push(`
+                ${safeScope} [class*="meta-item-container-"] [class*="poster-container-"] {
+                    border-radius: 18px !important;
+                    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+                    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease !important;
+                }
+                ${safeScope} [class*="meta-item-container-"]:hover [class*="poster-container-"] {
+                    transform: scale(1.045) translateY(-3px) !important;
+                    box-shadow: 0 22px 44px rgba(0, 0, 0, 0.62), 0 0 0 2px rgba(255, 255, 255, 0.32) !important;
+                }
+            `);
+        } else if (state.posterStyle === "zoom") {
+            chunks.push(`
+                ${safeScope} [class*="meta-item-container-"] [class*="poster-container-"] {
+                    border-radius: ${Math.max(4, radius - 2)}px !important;
+                    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms ease !important;
+                }
+                ${safeScope} [class*="meta-item-container-"]:hover [class*="poster-container-"] {
+                    transform: scale(1.055) translateY(-4px) !important;
+                    box-shadow: 0 16px 34px rgba(0, 0, 0, 0.6), 0 0 0 2px rgba(${accentRgb}, 0.72) !important;
+                }
+            `);
+        }
+
+        // --------------------------------------------------------------------
+        // 4. POSTER TITLES (always / reveal on hover / hidden clean)
+        // --------------------------------------------------------------------
+        if (state.posterTitles === "hover") {
+            chunks.push(`
+                ${safeScope} [class*="meta-item-container-"] [class*="title-bar-container-"] {
+                    opacity: 0 !important;
+                    transform: translateY(-4px) !important;
+                    transition: opacity 180ms ease, transform 180ms ease !important;
+                }
+                ${safeScope} [class*="meta-item-container-"]:hover [class*="title-bar-container-"] {
+                    opacity: 1 !important;
+                    transform: translateY(0) !important;
+                }
+            `);
+        } else if (state.posterTitles === "hidden") {
+            chunks.push(`
+                ${safeScope} [class*="meta-item-container-"] [class*="title-bar-container-"] {
+                    display: none !important;
+                }
+            `);
+        }
+
+        // --------------------------------------------------------------------
+        // 5. TOP BAR STYLE (transparent / frosted glass / minimal)
+        // --------------------------------------------------------------------
+        if (state.topBarStyle === "glass") {
+            chunks.push(`
+                ${safeScope} [class*="horizontal-nav-bar-container-"] {
+                    background: rgba(${surfaceRgb}, 0.56) !important;
+                    backdrop-filter: blur(${Math.max(blur, 18)}px) saturate(1.5) !important;
+                    -webkit-backdrop-filter: blur(${Math.max(blur, 18)}px) saturate(1.5) !important;
+                    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+                }
+            `);
+        } else if (state.topBarStyle === "minimal") {
+            chunks.push(`
+                ${safeScope} [class*="horizontal-nav-bar-container-"] {
+                    background: linear-gradient(180deg, rgba(${bgRgb}, 0.88) 0%, transparent 100%) !important;
+                    border-bottom: 0 !important;
+                }
+            `);
+        }
+
+        return chunks.join("\n");
+    }
+
     function applyLiveTheme() {
+        syncRouteFlags();
         const existing = document.getElementById(LIVE_STYLE_ID);
-        if (isDefaultState()) {
+        if (isColorDefault() && isLayoutDefault()) {
             if (existing) existing.remove();
             return;
         }
@@ -253,7 +609,9 @@
             ? `radial-gradient(900px 420px at 50% -10%, rgba(${accentRgb}, 0.22), transparent 68%), ${bg}`
             : bg;
 
-        style.textContent = `
+        const colorCSS = isColorDefault()
+            ? ""
+            : `
             :root, html, body {
                 --primary-background-color: ${bg} !important;
                 --secondary-background-color: ${surface} !important;
@@ -304,20 +662,13 @@
                 -webkit-backdrop-filter: blur(${blur}px) !important;
             }
 
-            [class*="meta-item-container"] [class*="poster-container"] {
-                border-radius: ${Math.max(4, radius - 2)}px !important;
-            }
-            [class*="meta-item-container"]:hover [class*="poster-container"] {
-                box-shadow: 0 0 0 2px rgba(${accentRgb}, 0.7), 0 12px 28px rgba(0, 0, 0, 0.45) !important;
-            }
-
             [class*="toggle-container"][class*="checked"],
             [class*="button-container"][class*="primary"],
             [class*="install-button-container"] {
                 background-color: ${accent} !important;
             }
 
-            /* Harmonize Popup Panels Cinema Floating Sheet with active Theme Studio colors */
+            /* Harmonize Popup Panels 16:9 Cinema Floating Sheet with Theme Studio colors */
             html.imberio-route-modal-active .route-container:last-child > .route-content {
                 background:
                     radial-gradient(620px 210px at 50% 0%, rgba(${accentRgb}, 0.24), transparent 72%),
@@ -325,6 +676,9 @@
                 border-color: rgba(${accentRgb}, 0.28) !important;
             }
         `;
+
+        const layoutCSS = buildLayoutCSS(accentRgb, surfaceRgb, bgRgb, radius, blur);
+        style.textContent = `${colorCSS}\n${layoutCSS}`;
     }
 
     function flashStatus(msg) {
@@ -442,8 +796,9 @@
         }
     }
 
-    function applyPreset(preset) {
+    function applyColorPreset(preset) {
         state = {
+            ...state,
             presetId: preset.id,
             bg: preset.bg,
             surface: preset.surface,
@@ -460,11 +815,77 @@
         renderDrawer();
     }
 
+    function applyLayoutPreset(lp) {
+        state = {
+            ...state,
+            ...lp.layout,
+        };
+        if (pairColorsOnLayout && lp.pairColorPreset) {
+            const cp = COLOR_PRESETS.find((c) => c.id === lp.pairColorPreset);
+            if (cp) {
+                state = {
+                    ...state,
+                    presetId: cp.id,
+                    bg: cp.bg,
+                    surface: cp.surface,
+                    accent: cp.accent,
+                    secondary: cp.secondary,
+                    text: cp.text,
+                    muted: cp.muted,
+                    radius: cp.radius,
+                    blur: cp.blur,
+                    ambientGlow: Boolean(cp.ambientGlow),
+                };
+            }
+        } else if (lp.id === "default" && pairColorsOnLayout) {
+            state = { ...DEFAULT_THEME };
+        }
+        saveState();
+        applyLiveTheme();
+        renderDrawer();
+    }
+
+    function updateLayoutField(key, value) {
+        state[key] = value;
+        state.layoutId = "custom";
+        saveState();
+        applyLiveTheme();
+        renderDrawer();
+    }
+
     function updateField(key, value) {
         state[key] = value;
         state.presetId = "custom";
         saveState();
         applyLiveTheme();
+    }
+
+    function renderLayoutWireframe(id) {
+        if (id === "netflix") {
+            return `<div class="wf wf-nf"><div class="wf-top"><i></i><i></i><i></i></div><div class="wf-hero"></div><div class="wf-row"><span></span><span></span><span></span><span></span></div></div>`;
+        }
+        if (id === "appletv") {
+            return `<div class="wf wf-atv"><div class="wf-hero"></div><div class="wf-row"><span></span><span></span><span></span></div><div class="wf-dock"><i></i><i></i><i></i><i></i></div></div>`;
+        }
+        if (id === "custom") {
+            return `<div class="wf wf-cus"><div class="wf-side"></div><div class="wf-main"><div class="wf-hero"></div><div class="wf-row"><span></span><span></span><span></span></div></div></div>`;
+        }
+        return `<div class="wf wf-def"><div class="wf-side"><i></i><i></i><i></i></div><div class="wf-main"><div class="wf-hero"></div><div class="wf-row"><span></span><span></span><span></span></div></div></div>`;
+    }
+
+    function segRow(key, label, options) {
+        return `
+            <div class="seg-group">
+                <div class="seg-lbl">${label}</div>
+                <div class="seg-pills">
+                    ${options
+                        .map(
+                            ([val, text]) =>
+                                `<button type="button" class="seg-pill${state[key] === val ? " on" : ""}" data-lkey="${key}" data-lval="${val}">${text}</button>`
+                        )
+                        .join("")}
+                </div>
+            </div>`;
     }
 
     function renderDrawer() {
@@ -478,7 +899,54 @@
         }
         const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
 
-        const presetCards = PRESETS.map((p) => {
+        const layoutCards = LAYOUT_PRESETS.map((lp) => {
+            const isSel = state.layoutId === lp.id;
+            return `
+                <button type="button" class="layout-card${isSel ? " active" : ""}" data-layout="${escapeHtml(lp.id)}">
+                    ${renderLayoutWireframe(lp.id)}
+                    <div class="layout-info">
+                        <div class="layout-top">
+                            <span class="layout-name">${escapeHtml(lp.name)}</span>
+                            <span class="layout-badge">${isSel ? "Active" : escapeHtml(lp.badge)}</span>
+                        </div>
+                        <div class="layout-desc">${escapeHtml(lp.desc)}</div>
+                    </div>
+                </button>`;
+        }).join("");
+
+        const customBuilderHtml = `
+            <div class="sec-hd"><span>Custom Layout Controls</span><span>Live</span></div>
+            <div class="c-group" style="padding:10px 12px;display:flex;flex-direction:column;gap:11px;">
+                ${segRow("navPosition", "Navigation Bar", [
+                    ["left", "Left Rail"],
+                    ["top", "Top Bar"],
+                    ["bottom", "Glass Dock"],
+                    ["autohide", "Auto-Hide"],
+                ])}
+                ${segRow("posterStyle", "Poster Cards", [
+                    ["default", "Classic"],
+                    ["sharp", "Netflix"],
+                    ["squircle", "Apple TV+"],
+                    ["zoom", "Zoom"],
+                ])}
+                ${segRow("posterTitles", "Poster Titles", [
+                    ["always", "Always"],
+                    ["hover", "On Hover"],
+                    ["hidden", "Hidden"],
+                ])}
+                ${segRow("contentPadding", "Row Width", [
+                    ["edge", "Edge"],
+                    ["balanced", "Balanced"],
+                    ["centered", "Spacious"],
+                ])}
+                ${segRow("topBarStyle", "Top Navbar", [
+                    ["transparent", "Blend"],
+                    ["glass", "Glass"],
+                    ["minimal", "Cinema"],
+                ])}
+            </div>`;
+
+        const presetCards = COLOR_PRESETS.map((p) => {
             const isSel = state.presetId === p.id;
             return `
                 <button type="button" class="preset-card${isSel ? " active" : ""}" data-preset="${escapeHtml(p.id)}">
@@ -511,7 +979,7 @@
                             </span>
                             <span class="saved-name">${escapeHtml(t.name)}</span>
                         </button>
-                        <button type="button" class="saved-del" data-del-saved="${escapeHtml(t.id)}" title="Delete">âœ•</button>
+                        <button type="button" class="saved-del" data-del-saved="${escapeHtml(t.id)}" title="Delete">✕</button>
                     </div>`
                     )
                     .join("")}
@@ -552,7 +1020,7 @@
                     position: fixed;
                     top: 56px;
                     right: 20px;
-                    width: min(392px, calc(100vw - 24px));
+                    width: min(410px, calc(100vw - 24px));
                     max-height: calc(100vh - 76px);
                     display: flex;
                     flex-direction: column;
@@ -570,7 +1038,7 @@
                     animation: tsIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
                 }
                 .hd {
-                    padding: 16px 18px 12px;
+                    padding: 16px 18px 10px;
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
@@ -606,7 +1074,7 @@
                 .close-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
                 .tabs {
                     display: grid;
-                    grid-template-columns: 1fr 1fr;
+                    grid-template-columns: repeat(3, 1fr);
                     padding: 0 14px;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
                 }
@@ -647,11 +1115,134 @@
                     color: rgba(255, 255, 255, 0.42);
                     margin-top: 2px;
                 }
-                .preset-grid {
-                    display: grid;
-                    grid-template-columns: 1fr 1fr;
-                    gap: 9px;
+
+                /* Layout Cards + Wireframes */
+                .layout-list { display: flex; flex-direction: column; gap: 9px; }
+                .layout-card {
+                    padding: 10px 11px;
+                    border-radius: 14px;
+                    border: 1px solid rgba(255, 255, 255, 0.08);
+                    background: rgba(255, 255, 255, 0.03);
+                    display: flex;
+                    align-items: center;
+                    gap: 12px;
+                    text-align: left;
+                    font-family: inherit;
+                    color: inherit;
+                    cursor: pointer;
+                    transition: border-color 150ms ease, background 150ms ease, transform 140ms ease;
                 }
+                .layout-card:hover {
+                    background: rgba(255, 255, 255, 0.06);
+                    border-color: rgba(167, 139, 250, 0.42);
+                }
+                .layout-card.active {
+                    background: rgba(123, 91, 245, 0.14);
+                    border-color: rgba(167, 139, 250, 0.68);
+                    box-shadow: 0 6px 20px rgba(123, 91, 245, 0.2);
+                }
+                .layout-info { flex: 1; min-width: 0; }
+                .layout-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+                .layout-name { font-size: 13px; font-weight: 700; color: #fff; }
+                .layout-badge {
+                    padding: 2px 7px;
+                    border-radius: 999px;
+                    background: rgba(255, 255, 255, 0.08);
+                    color: rgba(255, 255, 255, 0.65);
+                    font-size: 10px;
+                    font-weight: 700;
+                }
+                .layout-card.active .layout-badge {
+                    background: rgba(123, 91, 245, 0.3);
+                    color: #d8ccff;
+                }
+                .layout-desc { font-size: 11px; color: rgba(255, 255, 255, 0.52); line-height: 1.38; margin-top: 3px; }
+
+                .wf {
+                    width: 74px;
+                    height: 48px;
+                    border-radius: 8px;
+                    background: #0b0918;
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    padding: 4px;
+                    flex: 0 0 auto;
+                    display: flex;
+                    gap: 4px;
+                    position: relative;
+                    overflow: hidden;
+                }
+                .wf-side {
+                    width: 10px;
+                    border-radius: 4px;
+                    background: rgba(255, 255, 255, 0.1);
+                    display: flex;
+                    flex-direction: column;
+                    gap: 3px;
+                    padding: 3px 2px;
+                }
+                .wf-side i { height: 4px; border-radius: 2px; background: rgba(167, 139, 250, 0.6); display: block; }
+                .wf-main { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+                .wf-hero { flex: 1.2; border-radius: 4px; background: linear-gradient(135deg, rgba(123, 91, 245, 0.42), rgba(255, 255, 255, 0.08)); }
+                .wf-row { display: flex; gap: 3px; height: 14px; }
+                .wf-row span { flex: 1; border-radius: 3px; background: rgba(255, 255, 255, 0.14); }
+                .wf-nf { flex-direction: column; }
+                .wf-nf .wf-top { display: flex; gap: 3px; height: 5px; }
+                .wf-nf .wf-top i { width: 12px; border-radius: 99px; background: #e50914; display: block; }
+                .wf-nf .wf-top i:not(:first-child) { background: rgba(255, 255, 255, 0.22); }
+                .wf-nf .wf-hero { background: linear-gradient(135deg, rgba(229, 9, 20, 0.45), rgba(255, 255, 255, 0.06)); }
+                .wf-atv { flex-direction: column; }
+                .wf-atv .wf-row span { border-radius: 5px; }
+                .wf-atv .wf-dock {
+                    position: absolute;
+                    bottom: 3px;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    display: flex;
+                    gap: 3px;
+                    padding: 2px 5px;
+                    border-radius: 99px;
+                    background: rgba(255, 255, 255, 0.22);
+                    border: 1px solid rgba(255, 255, 255, 0.3);
+                }
+                .wf-atv .wf-dock i { width: 5px; height: 5px; border-radius: 50%; background: #fff; display: block; }
+
+                .pair-row {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    padding: 8px 11px;
+                    border-radius: 11px;
+                    background: rgba(255, 255, 255, 0.035);
+                    border: 1px solid rgba(255, 255, 255, 0.07);
+                    font-size: 11.5px;
+                    color: rgba(255, 255, 255, 0.78);
+                }
+                .seg-group { display: flex; flex-direction: column; gap: 6px; }
+                .seg-lbl { font-size: 11.5px; font-weight: 600; color: rgba(255, 255, 255, 0.85); }
+                .seg-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+                .seg-pill {
+                    flex: 1 1 auto;
+                    height: 28px;
+                    padding: 0 9px;
+                    border-radius: 8px;
+                    border: 1px solid rgba(255, 255, 255, 0.09);
+                    background: rgba(255, 255, 255, 0.04);
+                    color: rgba(255, 255, 255, 0.65);
+                    font-size: 11px;
+                    font-weight: 600;
+                    font-family: inherit;
+                    cursor: pointer;
+                    transition: all 140ms ease;
+                }
+                .seg-pill:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
+                .seg-pill.on {
+                    background: #7b5bf5;
+                    border-color: rgba(167, 139, 250, 0.6);
+                    color: #fff;
+                }
+
+                /* Color Presets */
+                .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
                 .preset-card {
                     padding: 10px;
                     border-radius: 13px;
@@ -790,11 +1381,7 @@
                 .slider-row:last-child { border-bottom: 0; }
                 .slider-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: #fff; }
                 .slider-val { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #c7b8ff; }
-                input[type="range"] {
-                    width: 100%;
-                    accent-color: #7b5bf5;
-                    cursor: pointer;
-                }
+                input[type="range"] { width: 100%; accent-color: #7b5bf5; cursor: pointer; }
                 .sw {
                     width: 38px;
                     height: 22px;
@@ -803,6 +1390,7 @@
                     background: rgba(255, 255, 255, 0.15);
                     position: relative;
                     cursor: pointer;
+                    flex: 0 0 auto;
                     transition: background 160ms ease;
                 }
                 .sw::after {
@@ -819,10 +1407,7 @@
                 .sw.on { background: #7b5bf5; }
                 .sw.on::after { transform: translateX(16px); }
 
-                .save-box {
-                    display: flex;
-                    gap: 7px;
-                }
+                .save-box { display: flex; gap: 7px; }
                 .save-in {
                     flex: 1;
                     height: 34px;
@@ -888,20 +1473,30 @@
                         <div class="hd-badge">${ICON_PALETTE}</div>
                         <div>
                             <div class="hd-title">Theme Studio</div>
-                            <div class="hd-sub">Live custom colors &amp; presets</div>
+                            <div class="hd-sub">Layouts, presets &amp; live custom colors</div>
                         </div>
                     </div>
                     <button type="button" class="close-btn" id="ts-close" title="Close (Esc)">${ICON_CLOSE}</button>
                 </div>
                 <div class="tabs">
-                    <button type="button" class="tab${activeTab === "presets" ? " active" : ""}" data-tab="presets">Presets</button>
+                    <button type="button" class="tab${activeTab === "layouts" ? " active" : ""}" data-tab="layouts">Layouts</button>
+                    <button type="button" class="tab${activeTab === "presets" ? " active" : ""}" data-tab="presets">Colors</button>
                     <button type="button" class="tab${activeTab === "customize" ? " active" : ""}" data-tab="customize">Customize</button>
                 </div>
                 <div class="body">
                     ${
-                        activeTab === "presets"
+                        activeTab === "layouts"
                             ? `
-                            <div class="sec-hd"><span>Curated Presets</span><span>${PRESETS.length}</span></div>
+                            <div class="sec-hd"><span>App Layouts</span><span>Plugin-Safe</span></div>
+                            <div class="layout-list">${layoutCards}</div>
+                            <div class="pair-row">
+                                <span>Auto-pair signature colors with layout</span>
+                                <button type="button" class="sw${pairColorsOnLayout ? " on" : ""}" id="ts-pair"></button>
+                            </div>
+                            ${customBuilderHtml}`
+                            : activeTab === "presets"
+                            ? `
+                            <div class="sec-hd"><span>Curated Color Presets</span><span>${COLOR_PRESETS.length}</span></div>
                             <div class="preset-grid">${presetCards}</div>
                             ${savedCards}`
                             : `
@@ -932,7 +1527,7 @@
                                     <button type="button" class="sw${state.ambientGlow ? " on" : ""}" id="ts-glow"></button>
                                 </div>
                             </div>
-                            <div class="sec-hd"><span>Save As Preset</span><span>Local</span></div>
+                            <div class="sec-hd"><span>Save Full Theme (Layout + Colors)</span><span>Local</span></div>
                             <div class="save-box">
                                 <input type="text" class="save-in" id="ts-save-name" placeholder="Name your theme..." maxlength="24" />
                                 <button type="button" class="save-btn" id="ts-save-btn">Save</button>
@@ -945,7 +1540,7 @@
                         <button type="button" class="f-btn" id="ts-export" title="Copy theme JSON">Export</button>
                         <button type="button" class="f-btn" id="ts-import" title="Paste theme JSON">Import</button>
                     </div>
-                    <button type="button" class="f-btn reset" id="ts-reset">Reset Default</button>
+                    <button type="button" class="f-btn reset" id="ts-reset">Reset All</button>
                 </div>
             </div>
         `;
@@ -955,18 +1550,39 @@
         shadow.querySelectorAll(".tab").forEach((t) => {
             t.addEventListener("click", () => {
                 const next = t.getAttribute("data-tab");
-                if (next === "presets" || next === "customize") {
+                if (next === "layouts" || next === "presets" || next === "customize") {
                     activeTab = next;
                     renderDrawer();
                 }
             });
         });
 
+        shadow.querySelectorAll("[data-layout]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const id = btn.getAttribute("data-layout");
+                const found = LAYOUT_PRESETS.find((x) => x.id === id);
+                if (found) applyLayoutPreset(found);
+            });
+        });
+
+        shadow.getElementById("ts-pair")?.addEventListener("click", () => {
+            pairColorsOnLayout = !pairColorsOnLayout;
+            renderDrawer();
+        });
+
+        shadow.querySelectorAll("[data-lkey]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const key = btn.getAttribute("data-lkey");
+                const val = btn.getAttribute("data-lval");
+                if (key && val) updateLayoutField(key, val);
+            });
+        });
+
         shadow.querySelectorAll("[data-preset]").forEach((btn) => {
             btn.addEventListener("click", () => {
                 const id = btn.getAttribute("data-preset");
-                const found = PRESETS.find((x) => x.id === id);
-                if (found) applyPreset(found);
+                const found = COLOR_PRESETS.find((x) => x.id === id);
+                if (found) applyColorPreset(found);
             });
         });
 
@@ -974,7 +1590,12 @@
             btn.addEventListener("click", () => {
                 const id = btn.getAttribute("data-load-saved");
                 const found = savedThemes.find((x) => x.id === id);
-                if (found) applyPreset(found);
+                if (found) {
+                    state = { ...DEFAULT_THEME, ...found, presetId: found.id };
+                    saveState();
+                    applyLiveTheme();
+                    renderDrawer();
+                }
             });
         });
 
@@ -1059,7 +1680,7 @@
         shadow.getElementById("ts-export")?.addEventListener("click", async () => {
             try {
                 await navigator.clipboard.writeText(JSON.stringify(state));
-                flashStatus("Theme JSON copied to clipboard!");
+                flashStatus("Theme + Layout JSON copied!");
             } catch {
                 flashStatus("Could not copy to clipboard");
             }
@@ -1070,8 +1691,11 @@
                 const text = await navigator.clipboard.readText();
                 const parsed = JSON.parse(text);
                 if (parsed && parsed.bg && parsed.accent) {
-                    applyPreset({ ...DEFAULT_THEME, ...parsed, id: "custom" });
-                    flashStatus("Imported theme from clipboard!");
+                    state = { ...DEFAULT_THEME, ...parsed, presetId: "custom" };
+                    saveState();
+                    applyLiveTheme();
+                    renderDrawer();
+                    flashStatus("Imported theme & layout!");
                 } else {
                     flashStatus("Clipboard does not contain a valid theme");
                 }
@@ -1081,8 +1705,11 @@
         });
 
         shadow.getElementById("ts-reset")?.addEventListener("click", () => {
-            applyPreset(PRESETS[0]);
-            flashStatus("Restored iMBerio Default");
+            state = { ...DEFAULT_THEME };
+            saveState();
+            applyLiveTheme();
+            renderDrawer();
+            flashStatus("Restored iMBerio Classic Default");
         });
     }
 
@@ -1110,28 +1737,36 @@
         closeDrawer();
     }
 
+    function onHashChange() {
+        syncRouteFlags();
+        setTimeout(mountNavButton, 80);
+    }
+
     window.__imberioThemeStudioCleanup = function () {
         alive = false;
         closeDrawer();
         if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
         if (navObserver) { try { navObserver.disconnect(); } catch {} navObserver = null; }
         window.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener("hashchange", onHashChange);
         document.removeEventListener("mousedown", onMouseDown);
         document.getElementById(LIVE_STYLE_ID)?.remove();
         document.getElementById(BTN_STYLE_ID)?.remove();
         document.getElementById(BTN_WRAP_ID)?.remove();
+        delete document.documentElement.dataset.imberioTsPlayer;
+        delete document.documentElement.dataset.imberioTsLayout;
     };
 
     function boot() {
         applyLiveTheme();
         mountNavButton();
         window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("hashchange", onHashChange);
         document.addEventListener("mousedown", onMouseDown);
         navObserver = new MutationObserver(() => mountNavButton());
         if (document.body) {
             navObserver.observe(document.body, { childList: true, subtree: true });
         }
-        window.addEventListener("hashchange", () => setTimeout(mountNavButton, 80));
     }
 
     if (document.readyState === "loading") {
