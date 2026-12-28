@@ -67,6 +67,17 @@
       "default": true
     },
     {
+      "name": "Theme Studio",
+      "author": "iiMBdr",
+      "description": "Premium live theme customizer with 8 curated presets, full color pickers for every UI surface, border radius & glass controls, custom saved themes, and 1-click JSON share/import.",
+      "version": "1.0.0",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/theme-studio.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/ThemeStudio.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ThemeStudio.plugin.js",
+      "sha256": "2ed2c7947f07383e5d383cd296a3b09e3ffe5ad53481d2d2a650b563df3925e0",
+      "default": false
+    },
+    {
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
