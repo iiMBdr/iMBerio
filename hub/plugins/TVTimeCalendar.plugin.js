@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.5
+ * @version 3.2.6
  * @author iiMBdr
  * @default true
- * @changelog Hold and drag posters smoothly between tier lists or reorder within the same tier with a floating poster preview, exact drop-slot caret, edge auto-scroll, and Esc cancel.
+ * @changelog Added 88px circular Spotlight profile avatar on the top-left of My Calendar and Friend Calendar headers with click-to-zoom lightbox preview.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -7220,6 +7220,53 @@
             border: 1px solid rgba(139, 92, 246, 0.32);
             color: #ddd6fe;
         }
+        .profile-hero-row {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            min-width: 0;
+        }
+        .profile-spotlight-av {
+            width: 88px;
+            height: 88px;
+            min-width: 88px;
+            min-height: 88px;
+            border-radius: 9999px;
+            padding: 3.5px;
+            border: 2px solid rgba(255, 255, 255, 0.22);
+            background: var(--bg, #100e24);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+            position: relative;
+            flex-shrink: 0;
+            transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        .profile-spotlight-av.is-clickable {
+            cursor: pointer;
+        }
+        .profile-spotlight-av.is-clickable:hover {
+            transform: scale(1.03);
+            border-color: rgba(167, 139, 250, 0.62);
+            box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58), 0 0 22px rgba(123, 91, 245, 0.22);
+        }
+        .profile-spotlight-img,
+        .profile-spotlight-fallback {
+            width: 100%;
+            height: 100%;
+            border-radius: 9999px;
+            display: block;
+            object-fit: cover;
+        }
+        .profile-spotlight-fallback {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, rgba(123, 91, 245, 0.55), rgba(56, 189, 248, 0.35));
+            color: #f8fafc;
+            font-size: 30px;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            user-select: none;
+        }
         .friend-status-badge.offline {
             background: rgba(245, 158, 11, 0.12);
             border-color: rgba(245, 158, 11, 0.32);
@@ -9306,6 +9353,80 @@
         }
     }
 
+    function resolveProfileAvatarUrl(code) {
+        if (typeof code === "string") {
+            const trimmed = code.trim();
+            if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{16,60000}$/i.test(trimmed)) return trimmed;
+            if (/^https?:\/\//i.test(trimmed)) return trimmed;
+            if (/^\d{1,2}$/.test(trimmed)) {
+                const n = Number(trimmed);
+                if (n >= 0 && n <= 11) return `https://www.stremio.com/images/avatars/avatar-${n}.png`;
+            }
+            return "";
+        }
+        if (Number.isInteger(code) && code >= 0 && code <= 11) {
+            return `https://www.stremio.com/images/avatars/avatar-${code}.png`;
+        }
+        return "";
+    }
+
+    function readStremioSyncStore() {
+        try {
+            const raw = localStorage.getItem("stremiosync:v1");
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function getMyHeaderAvatarUrl() {
+        const ss = readStremioSyncStore();
+        if (ss && typeof ss === "object") {
+            const custom = resolveProfileAvatarUrl(ss.customAvatar);
+            if (custom) return custom;
+            const synced = resolveProfileAvatarUrl(ss.avatar);
+            if (synced) return synced;
+        }
+        try {
+            const navImg = document.querySelector(
+                '[class*="trigger-avatar-"] img, [class*="menu-button-container-"] img, [class*="user-info-container-"] [class*="avatar-container-"] img'
+            );
+            const src = navImg?.getAttribute("src") || "";
+            if (src && !/anonymous\.png$/i.test(src)) {
+                const resolved = resolveProfileAvatarUrl(src);
+                if (resolved) return resolved;
+            }
+        } catch {}
+        const prof = getStremioProfile();
+        const stremioAv = resolveProfileAvatarUrl(prof?.auth?.user?.avatar);
+        if (stremioAv) return stremioAv;
+        return "";
+    }
+
+    function getFriendHeaderAvatarUrl(view) {
+        if (!view) return "";
+        const ss = readStremioSyncStore();
+        if (ss && Array.isArray(ss.friends)) {
+            const hit = ss.friends.find((f) => f && f.pub === view.pub);
+            if (hit) {
+                const resolved = resolveProfileAvatarUrl(hit.avatar);
+                if (resolved) return resolved;
+            }
+        }
+        const direct = resolveProfileAvatarUrl(view.avatar || view.data?.avatar);
+        if (direct) return direct;
+        return "";
+    }
+
+    function renderSpotlightAvatar(avatarUrl, labelName) {
+        const cleanName = String(labelName || "U").trim();
+        const initial = escapeHtml((cleanName[0] || "U").toUpperCase());
+        if (avatarUrl) {
+            return `<div class="profile-spotlight-av is-clickable" data-zoom-img="${escapeHtml(avatarUrl)}" role="button" tabindex="0" aria-label="View profile photo"><img class="profile-spotlight-img" src="${escapeHtml(avatarUrl)}" alt="" data-av-fallback="${initial}" /></div>`;
+        }
+        return `<div class="profile-spotlight-av"><span class="profile-spotlight-fallback">${initial}</span></div>`;
+    }
+
     function renderFriendPage(view) {
         const data = view.data;
         let body = "";
@@ -9346,14 +9467,18 @@
               : data && view.updatedAt
                 ? `<span class="friend-status-badge">Updated ${escapeHtml(formatAgoShort(view.updatedAt))}</span>`
                 : "";
+        const friendAvatarUrl = getFriendHeaderAvatarUrl(view);
         return `
             <div class="wrap">
                 <div class="container">
                     <header class="header">
-                        <div class="title-block">
-                            <button class="btn" data-friend-back="1" style="margin-bottom:12px">← My Calendar</button>
-                            <h1>${escapeHtml(view.name)}'s Calendar</h1>
-                            <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${data.shows.length} shows · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${data.shows.length} shows · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
+                        <div class="profile-hero-row">
+                            ${renderSpotlightAvatar(friendAvatarUrl, view.name)}
+                            <div class="title-block">
+                                <button class="btn" data-friend-back="1" style="margin-bottom:8px">← My Calendar</button>
+                                <h1>${escapeHtml(view.name)}'s Calendar</h1>
+                                <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${data.shows.length} shows · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${data.shows.length} shows · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
+                            </div>
                         </div>
                         <div class="header-right"><button class="btn ${view.refreshing ? "spinning" : ""}" data-friend-refresh="1">${ICONS.refresh} Refresh</button></div>
                     </header>
@@ -9447,18 +9572,23 @@
         const prevWrapScroll = shadowRoot.querySelector(".wrap")?.scrollTop ?? null;
         const prevHostScroll = hostEl ? hostEl.scrollTop : null;
 
+        const myAvatarUrl = getMyHeaderAvatarUrl();
+        const myDisplayName = (readStremioSyncStore()?.username || profile?.auth?.user?.fullname || profile?.auth?.user?.email || "Me");
         shadowRoot.innerHTML = `
             <style>${SHADOW_CSS}</style>
             <div class="wrap">
                 <div class="container">
                     <header class="header">
-                        <div class="title-block">
-                            <h1>Upcoming Calendar</h1>
-                            <div class="title-meta">${
-                                totalMyTitlesCount > 0
-                                    ? (showMode ? `${totalMyTitlesCount} titles · ${upcomingShowsCount} upcoming shows` : `${totalMyTitlesCount} titles · ${upcomingList.length} upcoming episodes`)
-                                    : "Chronological episode schedule"
-                            }</div>
+                        <div class="profile-hero-row">
+                            ${renderSpotlightAvatar(myAvatarUrl, myDisplayName)}
+                            <div class="title-block">
+                                <h1>Upcoming Calendar</h1>
+                                <div class="title-meta">${
+                                    totalMyTitlesCount > 0
+                                        ? (showMode ? `${totalMyTitlesCount} titles · ${upcomingShowsCount} upcoming shows` : `${totalMyTitlesCount} titles · ${upcomingList.length} upcoming episodes`)
+                                        : "Chronological episode schedule"
+                                }</div>
+                            </div>
                         </div>
                         <div class="header-right">
                             <button class="btn ${connected ? "" : "btn-trakt-off"}" data-open-trakt="1">
@@ -9568,6 +9698,11 @@
                 const el = e.target;
                 if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
                     el.style.display = "none";
+                } else if (el instanceof HTMLImageElement && el.classList.contains("profile-spotlight-img")) {
+                    const span = document.createElement("span");
+                    span.className = "profile-spotlight-fallback";
+                    span.textContent = el.getAttribute("data-av-fallback") || "U";
+                    el.replaceWith(span);
                 } else if (el instanceof HTMLImageElement && el.classList.contains("hi-flag-img")) {
                     const chip = document.createElement("span");
                     chip.className = "hi-code-chip";
@@ -11774,6 +11909,11 @@
                 const el = e.target;
                 if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
                     el.style.display = "none";
+                } else if (el instanceof HTMLImageElement && el.classList.contains("profile-spotlight-img")) {
+                    const span = document.createElement("span");
+                    span.className = "profile-spotlight-fallback";
+                    span.textContent = el.getAttribute("data-av-fallback") || "U";
+                    el.replaceWith(span);
                 } else if (el instanceof HTMLImageElement && el.classList.contains("hi-flag-img")) {
                     const chip = document.createElement("span");
                     chip.className = "hi-code-chip";
