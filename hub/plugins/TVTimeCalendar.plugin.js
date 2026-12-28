@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.3
+ * @version 3.2.4
  * @author iiMBdr
  * @default true
- * @changelog Tier list picker now browses the full public catalog immediately with Popular/Top Rated sort, Genre & Year filters, Hide Already Ranked toggle, infinite pagination, and instant 1-character search.
+ * @changelog Replaced Top Countries & Top Languages text code chips with crisp FlagCDN country flags (with automatic code fallback offline).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -5759,6 +5759,18 @@
             font-size: 10px;
             font-weight: 800;
             letter-spacing: 0.04em;
+            flex-shrink: 0;
+        }
+        .hi-flag-img {
+            width: 22px;
+            height: 15px;
+            border-radius: 3px;
+            object-fit: cover;
+            display: block;
+            flex-shrink: 0;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+            background: rgba(255, 255, 255, 0.06);
         }
         .hi-origin-val {
             font-size: 11.5px;
@@ -8129,6 +8141,33 @@
         }
     }
 
+    const LANG_TO_FLAG_CC = {
+        en: "us", ja: "jp", ko: "kr", es: "es", fr: "fr", de: "de", it: "it",
+        ar: "sa", zh: "cn", hi: "in", pt: "br", tr: "tr", ru: "ru", sv: "se",
+        da: "dk", no: "no", nb: "no", nn: "no", nl: "nl", pl: "pl", th: "th",
+        tl: "ph", he: "il", iw: "il", uk: "ua", cs: "cz", el: "gr", fi: "fi",
+        id: "id", vi: "vn", fa: "ir", hu: "hu", ro: "ro", is: "is", ms: "my",
+        ur: "pk", bn: "bd", ta: "in", te: "in", ml: "in", pa: "in", sr: "rs",
+        hr: "hr", sk: "sk", bg: "bg", et: "ee", lv: "lv", lt: "lt", sl: "si",
+        ka: "ge", sq: "al", mk: "mk", bs: "ba", ca: "es", eu: "es", gl: "es",
+        cy: "gb", ga: "ie", af: "za", sw: "ke",
+    };
+
+    function renderOriginBadge(code, mode) {
+        const raw = String(code || "").trim().toLowerCase();
+        let cc = "";
+        if (mode === "languages") {
+            cc = LANG_TO_FLAG_CC[raw] || "";
+        } else {
+            const norm = raw === "uk" ? "gb" : raw;
+            if (/^[a-z]{2}$/.test(norm)) cc = norm;
+        }
+        if (cc) {
+            return `<img class="hi-flag-img" src="https://flagcdn.com/w40/${cc}.png" srcset="https://flagcdn.com/w80/${cc}.png 2x" width="22" height="15" loading="lazy" decoding="async" alt="" data-flag-fallback="${escapeHtml(String(code || "").toUpperCase())}" />`;
+        }
+        return `<span class="hi-code-chip">${escapeHtml(String(code || "").toUpperCase())}</span>`;
+    }
+
     function renderListsSection(lists = customLists, readOnly = false, username = "", showsRef = state.shows) {
         const safeLists = Array.isArray(lists) ? lists : [];
         const totalItems = safeLists.reduce((sum, l) => sum + (Array.isArray(l.items) ? l.items.length : 0), 0);
@@ -8705,7 +8744,7 @@
                                                         return `
                                                             <div class="hi-origin-row">
                                                                 <div class="hi-origin-top">
-                                                                    <span class="hi-origin-lbl"><span class="hi-code-chip">${escapeHtml(row.code)}</span><span>${escapeHtml(row.name)}</span></span>
+                                                                    <span class="hi-origin-lbl">${renderOriginBadge(row.code, originMode)}<span>${escapeHtml(row.name)}</span></span>
                                                                     <span class="hi-origin-val">${formatNum(row.count)} · ${row.pct}%</span>
                                                                 </div>
                                                                 <div class="hi-origin-track"><div class="hi-origin-bar" style="width:${wPct}%"></div></div>
@@ -9476,6 +9515,11 @@
                 const el = e.target;
                 if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
                     el.style.display = "none";
+                } else if (el instanceof HTMLImageElement && el.classList.contains("hi-flag-img")) {
+                    const chip = document.createElement("span");
+                    chip.className = "hi-code-chip";
+                    chip.textContent = el.getAttribute("data-flag-fallback") || "";
+                    el.replaceWith(chip);
                 }
             },
             true
@@ -11423,6 +11467,11 @@
                 const el = e.target;
                 if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
                     el.style.display = "none";
+                } else if (el instanceof HTMLImageElement && el.classList.contains("hi-flag-img")) {
+                    const chip = document.createElement("span");
+                    chip.className = "hi-code-chip";
+                    chip.textContent = el.getAttribute("data-flag-fallback") || "";
+                    el.replaceWith(chip);
                 }
             },
             true
