@@ -69,12 +69,12 @@
     {
       "name": "Theme Studio",
       "author": "iiMBdr",
-      "description": "Complete visual & layout studio for iMBerio: customize every page & plugin — full app layouts, Meta Details & Streams layouts, TVTime Calendar full theming, every color token, poster & button shapes, brand logo tint, custom scrollbars, typography, and Shadow DOM plugin sync.",
-      "version": "3.1.0",
+      "description": "Flagship full UI/UX overhaul engine for iMBerio: 8 complete streaming OS themes (Netflix Cinema, Apple TV+ Studio, Lumen Spatial, Max Editorial, Prime Theater, OLED Gallery, Classic, Custom), Cinemeta rotating Hero Billboard, 16:9 Landscape Continue Watching with show logos, Netflix-style Hover Preview Cards, sculptural Top 10 ranks, Apple TV+ Bottom Episode Shelf & Max Cinema-Split Details, custom scrollbars, typography, and Shadow DOM sync across all plugins.",
+      "version": "4.0.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/theme-studio.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ThemeStudio.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ThemeStudio.plugin.js",
-      "sha256": "1f23588cdbd3c1ec5b933be47b9324fc9d4dde4a06387fbd11830fce0b585fac",
+      "sha256": "db17b6f2857cba4b200f2e7b3014bc50cef4a52e4ebc9ed3001dabe10ee1ce86",
       "default": false
     },
     {
