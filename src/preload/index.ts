@@ -40,6 +40,7 @@ import { installStremioToastBridge } from "./ui/stremioToastBridge";
 import { setupPreloadTestBridge } from "./ui/testBridgePreload";
 import { setupKeyboardNavigationFix } from "./ui/keyboardNavFix";
 import { setupEscKeyManager } from "./ui/escKeyManager";
+import { setupLibrarySortMenu } from "./ui/librarySortMenu";
 import { setupCustomShortcuts } from "./ui/customShortcuts";
 import { setupControllerShim, setNativeGamepadSuppressed } from "./ui/controller/controllerShim";
 import { controllerEngine } from "./ui/controller/controllerEngine";
@@ -301,6 +302,7 @@ window.addEventListener("load", () => {
 
     loadEnabledPlugins();
     setupCastXRayControl();
+    setupLibrarySortMenu();
 
     let isTransparencyEnabled = false;
 

@@ -3,8 +3,8 @@ import { subscribeBodyMutations } from "../../../utils/domObserver";
 /**
  * Finds the currently visible top-right horizontal navbar anchor in Stremio Web.
  * Stremio keeps previous routes mounted in stacked `.route-container` nodes;
- * naive `document.querySelector` often matches an inactive/hidden route's navbar,
- * causing injected update pills to vanish until Ctrl+R.
+ * mounting persistently into EVERY navbar anchor via `findAllNavbarAnchors()`
+ * prevents injected icons from disappearing or flickering on tab switches.
  */
 function isElementVisible(el: HTMLElement): boolean {
     if (!el.isConnected) return false;
@@ -21,15 +21,37 @@ function isElementVisible(el: HTMLElement): boolean {
     return true;
 }
 
+function getButtonsContainer(nav: HTMLElement): HTMLElement | null {
+    return (
+        nav.querySelector<HTMLElement>('[class*="buttons-container"]') ||
+        nav.querySelector<HTMLElement>('[class*="menu-button-container"]')?.parentElement ||
+        null
+    );
+}
+
+export function findAllNavbarAnchors(): HTMLElement[] {
+    const navbars = Array.from(document.querySelectorAll<HTMLElement>('[class*="horizontal-nav-bar"]'));
+    const anchors: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    for (let i = navbars.length - 1; i >= 0; i--) {
+        const nav = navbars[i];
+        const buttonsContainer = getButtonsContainer(nav);
+        const anchor = buttonsContainer || nav;
+        if (!seen.has(anchor)) {
+            seen.add(anchor);
+            anchors.push(anchor);
+        }
+    }
+    return anchors;
+}
+
 export function findVisibleNavbarAnchor(): HTMLElement | null {
     const navbars = Array.from(document.querySelectorAll<HTMLElement>('[class*="horizontal-nav-bar"]'));
     // Iterate from last to first because Stremio stacks active routes at the end of the DOM.
     for (let i = navbars.length - 1; i >= 0; i--) {
         const nav = navbars[i];
         if (!isElementVisible(nav)) continue;
-        const buttonsContainer =
-            nav.querySelector<HTMLElement>('[class*="buttons-container"]') ||
-            nav.querySelector<HTMLElement>('[class*="menu-button-container"]')?.parentElement;
+        const buttonsContainer = getButtonsContainer(nav);
         if (buttonsContainer && isElementVisible(buttonsContainer)) {
             return buttonsContainer;
         }
@@ -44,12 +66,13 @@ export function isMountedInAnchor(el: HTMLElement | null, anchor: HTMLElement | 
 
 const listeners = new Set<() => void>();
 let observerStarted = false;
-let scheduledRaf: number | null = null;
+let notifyMicroQueued = false;
 
 function scheduleNotify(): void {
-    if (scheduledRaf !== null) return;
-    scheduledRaf = requestAnimationFrame(() => {
-        scheduledRaf = null;
+    if (notifyMicroQueued) return;
+    notifyMicroQueued = true;
+    Promise.resolve().then(() => {
+        notifyMicroQueued = false;
         for (const fn of listeners) {
             try {
                 fn();

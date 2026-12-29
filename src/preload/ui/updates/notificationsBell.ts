@@ -5,7 +5,7 @@ import Properties from "../../../core/Properties";
 import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getLogger } from "../../../utils/logger";
 import { onPendingPluginUpdatesChanged } from "../mod/pluginUpdateBadge";
-import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "./navbarAnchor";
+import { findAllNavbarAnchors, findVisibleNavbarAnchor, onNavbarChange } from "./navbarAnchor";
 import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("NotificationsBell");
@@ -276,52 +276,59 @@ function hasActiveNotifications(): boolean {
     return feed.length > 0 && getUnreadCount() > 0;
 }
 
+function removeAllBellWraps(): void {
+    document.querySelectorAll(`[data-imberio-bell-wrap="1"], #${BELL_WRAP_ID}`).forEach((el) => el.remove());
+}
+
 function mountBellButton(): void {
     if (!hasActiveNotifications()) {
         if (popoverOpen) {
             popoverOpen = false;
             document.getElementById(POPOVER_HOST_ID)?.remove();
         }
-        document.getElementById(BELL_WRAP_ID)?.remove();
+        removeAllBellWraps();
         return;
     }
 
     injectBellStyles();
-    const anchor = findVisibleNavbarAnchor();
-    if (!anchor) return;
+    const anchors = findAllNavbarAnchors();
+    if (anchors.length === 0) return;
 
-    let wrap = document.getElementById(BELL_WRAP_ID);
-    if (!wrap) {
-        wrap = document.createElement("div");
-        wrap.id = BELL_WRAP_ID;
-        wrap.innerHTML = `
-            <button type="button" class="imberio-bell-btn" id="imberio-bell-btn" aria-label="Notifications">
-                ${ICON_BELL}
-                <span class="imberio-bell-dot" id="imberio-bell-dot"></span>
-            </button>
-        `;
-        const btn = wrap.querySelector<HTMLButtonElement>("#imberio-bell-btn");
-        btn?.addEventListener("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            togglePopover();
-        });
-    }
-
-    const streakEl = findStreakNode(anchor);
-    if (!isMountedInAnchor(wrap, anchor)) {
-        if (streakEl) {
-            anchor.insertBefore(wrap, streakEl);
-        } else {
-            const pluginUpd = anchor.querySelector<HTMLElement>("#imberio-plugin-upd-wrap");
-            if (pluginUpd && pluginUpd.nextSibling) {
-                anchor.insertBefore(wrap, pluginUpd.nextSibling);
+    for (const anchor of anchors) {
+        let wrap = anchor.querySelector<HTMLElement>(`:scope > [data-imberio-bell-wrap="1"]`);
+        if (!wrap) {
+            wrap = document.createElement("div");
+            wrap.id = BELL_WRAP_ID;
+            wrap.setAttribute("data-imberio-bell-wrap", "1");
+            wrap.innerHTML = `
+                <button type="button" class="imberio-bell-btn" id="imberio-bell-btn" aria-label="Notifications">
+                    ${ICON_BELL}
+                    <span class="imberio-bell-dot" id="imberio-bell-dot"></span>
+                </button>
+            `;
+            const btn = wrap.querySelector<HTMLButtonElement>(".imberio-bell-btn");
+            btn?.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                togglePopover();
+            });
+            const streakEl = findStreakNode(anchor);
+            if (streakEl) {
+                anchor.insertBefore(wrap, streakEl);
             } else {
-                anchor.insertBefore(wrap, anchor.firstChild);
+                const pluginUpd = anchor.querySelector<HTMLElement>(`[data-imberio-pupd-wrap="1"], #imberio-plugin-upd-wrap`);
+                if (pluginUpd && pluginUpd.nextSibling) {
+                    anchor.insertBefore(wrap, pluginUpd.nextSibling);
+                } else {
+                    anchor.insertBefore(wrap, anchor.firstChild);
+                }
+            }
+        } else {
+            const streakEl = findStreakNode(anchor);
+            if (streakEl && wrap.nextElementSibling !== streakEl) {
+                anchor.insertBefore(wrap, streakEl);
             }
         }
-    } else if (streakEl && wrap.nextElementSibling !== streakEl) {
-        anchor.insertBefore(wrap, streakEl);
     }
 
     syncBellBadge();
@@ -333,23 +340,26 @@ function syncBellBadge(): void {
             popoverOpen = false;
             document.getElementById(POPOVER_HOST_ID)?.remove();
         }
-        document.getElementById(BELL_WRAP_ID)?.remove();
+        removeAllBellWraps();
         return;
     }
 
-    if (!document.getElementById(BELL_WRAP_ID)) {
+    const wraps = Array.from(document.querySelectorAll<HTMLElement>(`[data-imberio-bell-wrap="1"]`));
+    if (wraps.length === 0) {
         mountBellButton();
         return;
     }
 
     const unread = getUnreadCount();
-    const dot = document.getElementById("imberio-bell-dot");
-    const btn = document.getElementById("imberio-bell-btn");
-    if (dot) dot.classList.toggle("show", unread > 0);
-    if (btn) {
-        btn.classList.toggle("open", popoverOpen);
-        btn.removeAttribute("title");
-        btn.setAttribute("aria-label", unread > 0 ? `Notifications (${unread} unread)` : "Notifications");
+    for (const wrap of wraps) {
+        const dot = wrap.querySelector<HTMLElement>(".imberio-bell-dot");
+        const btn = wrap.querySelector<HTMLElement>(".imberio-bell-btn");
+        if (dot) dot.classList.toggle("show", unread > 0);
+        if (btn) {
+            btn.classList.toggle("open", popoverOpen);
+            btn.removeAttribute("title");
+            btn.setAttribute("aria-label", unread > 0 ? `Notifications (${unread} unread)` : "Notifications");
+        }
     }
 }
 
@@ -400,7 +410,10 @@ function openPluginFromNotif(itemId: string): void {
 }
 
 function positionPopover(panelEl: HTMLElement): void {
-    const btn = document.getElementById("imberio-bell-btn");
+    const visibleAnchor = findVisibleNavbarAnchor();
+    const btn =
+        visibleAnchor?.querySelector<HTMLElement>(".imberio-bell-btn") ||
+        document.querySelector<HTMLElement>(".imberio-bell-btn");
     const width = 360;
     let top = 56;
     let left = Math.max(12, window.innerWidth - width - 20);
@@ -995,10 +1008,9 @@ export function setupNotificationsBell(): void {
     // Close popover when clicking outside or pressing Escape
     document.addEventListener("mousedown", (e) => {
         if (!popoverOpen) return;
-        const target = e.target as Node | null;
-        const bellWrap = document.getElementById(BELL_WRAP_ID);
+        const target = e.target as Element | null;
         const popHost = document.getElementById(POPOVER_HOST_ID);
-        if (bellWrap && target && bellWrap.contains(target)) return;
+        if (target?.closest(`[data-imberio-bell-wrap="1"], #${BELL_WRAP_ID}`)) return;
         if (popHost && target && (popHost === target || popHost.contains(target))) return;
         closePopover();
     });

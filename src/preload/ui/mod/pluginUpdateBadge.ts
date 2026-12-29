@@ -5,7 +5,7 @@ import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import { openPluginsModal } from "./pluginsModal";
 import { isPopupPanelsEnabled } from "./routeModal";
-import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "../updates/navbarAnchor";
+import { findAllNavbarAnchors, onNavbarChange } from "../updates/navbarAnchor";
 import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("PluginUpdateBadge");
@@ -454,12 +454,11 @@ export async function applyPluginUpdatesAndReload(targets?: PendingPluginUpdate[
 
 export function renderPluginUpdateBadgeUI(): void {
     const count = badgeState.updates.length;
-    const existingWrap = document.getElementById(PILL_WRAP_ID);
     const existingDrawer = document.getElementById(DRAWER_HOST_ID);
 
     // Suppress separate circular plugin button when Unified App+Plugins Update pill is active
     if (count === 0 || badgeState.unifiedAppUpdateActive) {
-        existingWrap?.remove();
+        document.querySelectorAll(`[data-imberio-pupd-wrap="1"], #${PILL_WRAP_ID}`).forEach((el) => el.remove());
         existingDrawer?.remove();
         badgeState.drawerOpen = false;
         return;
@@ -467,16 +466,28 @@ export function renderPluginUpdateBadgeUI(): void {
 
     ensureBadgeStyles();
 
-    const anchor = findVisibleNavbarAnchor();
-    let wrap = existingWrap;
-    if (anchor) {
+    const anchors = findAllNavbarAnchors();
+    const ariaText = `${count} plugin ${count === 1 ? "update" : "updates"} available`;
+    for (const anchor of anchors) {
+        let wrap = anchor.querySelector<HTMLElement>(`:scope > [data-imberio-pupd-wrap="1"]`);
         if (!wrap) {
             wrap = document.createElement("div");
             wrap.id = PILL_WRAP_ID;
+            wrap.setAttribute("data-imberio-pupd-wrap", "1");
             wrap.className = "imberio-pupd-wrap";
-        }
-        if (!isMountedInAnchor(wrap, anchor)) {
-            const appPill = anchor.querySelector("#imberio-update-pill-wrap");
+            wrap.innerHTML = `
+                <button type="button" id="imberio-plugin-upd-btn" class="imberio-pupd-btn" aria-label="${ariaText}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+                    <span class="imberio-pupd-dot"></span>
+                </button>
+            `;
+            wrap.querySelector(".imberio-pupd-btn")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                badgeState.drawerOpen = !badgeState.drawerOpen;
+                badgeState.errorMsg = "";
+                renderPluginUpdateBadgeUI();
+            });
+            const appPill = anchor.querySelector(`[data-imberio-upd-wrap="1"], #imberio-update-pill-wrap`);
             if (appPill && appPill.parentElement === anchor) {
                 appPill.insertAdjacentElement("afterend", wrap);
             } else if (anchor.firstElementChild) {
@@ -484,22 +495,10 @@ export function renderPluginUpdateBadgeUI(): void {
             } else {
                 anchor.appendChild(wrap);
             }
+        } else {
+            const btn = wrap.querySelector<HTMLElement>(".imberio-pupd-btn");
+            if (btn) btn.setAttribute("aria-label", ariaText);
         }
-    }
-
-    if (wrap) {
-        wrap.innerHTML = `
-            <button type="button" id="imberio-plugin-upd-btn" class="imberio-pupd-btn" aria-label="${count} plugin ${count === 1 ? "update" : "updates"} available">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
-                <span class="imberio-pupd-dot"></span>
-            </button>
-        `;
-        wrap.querySelector("#imberio-plugin-upd-btn")?.addEventListener("click", (e) => {
-            e.stopPropagation();
-            badgeState.drawerOpen = !badgeState.drawerOpen;
-            badgeState.errorMsg = "";
-            renderPluginUpdateBadgeUI();
-        });
     }
 
     if (!badgeState.drawerOpen) {
@@ -672,17 +671,17 @@ export function setupPluginUpdateBadge(): void {
         if (!badgeState.drawerOpen) return;
         const path = typeof e.composedPath === "function" ? e.composedPath() : [];
         const drawerHost = document.getElementById(DRAWER_HOST_ID);
-        const wrap = document.getElementById(PILL_WRAP_ID);
-        if ((drawerHost && path.includes(drawerHost)) || (wrap && path.includes(wrap))) return;
+        if (drawerHost && path.includes(drawerHost)) return;
+        const t = e.target as Element | null;
+        if (t?.closest(`[data-imberio-pupd-wrap="1"], #${PILL_WRAP_ID}`)) return;
         badgeState.drawerOpen = false;
         renderPluginUpdateBadgeUI();
     });
 
     onNavbarChange(() => {
         if (badgeState.updates.length === 0 || badgeState.unifiedAppUpdateActive) return;
-        const wrap = document.getElementById(PILL_WRAP_ID);
-        const anchor = findVisibleNavbarAnchor();
-        if (anchor && !isMountedInAnchor(wrap, anchor)) {
+        const anchors = findAllNavbarAnchors();
+        if (anchors.some((a) => !a.querySelector(`:scope > [data-imberio-pupd-wrap="1"]`))) {
             renderPluginUpdateBadgeUI();
         }
     });

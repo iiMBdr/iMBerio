@@ -14,7 +14,7 @@ import {
     setUnifiedAppUpdateActive,
 } from "../mod/pluginUpdateBadge";
 import { syncMissingDefaultHubPlugins } from "../../setup/initialization";
-import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "../updates/navbarAnchor";
+import { findAllNavbarAnchors, onNavbarChange } from "../updates/navbarAnchor";
 import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("UpdatesSettings");
@@ -372,7 +372,7 @@ const UPD_PILL_WRAP_ID = "imberio-update-pill-wrap";
 function clearNavbarUpdateBadge(): void {
     navUpdateState = null;
     removeEscLayer("update-drawer");
-    document.getElementById(UPD_PILL_WRAP_ID)?.remove();
+    document.querySelectorAll(`[data-imberio-upd-wrap="1"], #${UPD_PILL_WRAP_ID}`).forEach((el) => el.remove());
     document.getElementById(UPD_DRAWER_HOST_ID)?.remove();
     setUnifiedAppUpdateActive(false);
 }
@@ -897,38 +897,39 @@ function renderNavbarUpdateUI(): void {
                         ? "Restarting…"
                         : `Update v${st.release.version}`;
 
-    const anchor = findVisibleNavbarAnchor();
-    let pillWrap = document.getElementById(UPD_PILL_WRAP_ID);
-    if (anchor) {
+    const anchors = findAllNavbarAnchors();
+    const fillWidth = busy ? Math.max(st.pct, st.stage === "installing" || st.stage === "staging" ? 100 : 6) : 0;
+    const stagedCls = st.stage === "staged" ? " is-staged" : "";
+    const pillMarkup = `
+        <button type="button" id="imberio-update-pill" class="imberio-upd-pill${stagedCls}">
+            <div class="imberio-upd-pill-fill" style="width:${fillWidth}%"></div>
+            <span class="imberio-upd-dot"></span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>${escapeHtml(pillText)}</span>
+            ${pluginCount > 0 && !busy && st.stage !== "staged" ? `<span class="imberio-upd-extra">+${pluginCount}</span>` : ""}
+        </button>
+    `;
+    const stateSig = `${pillText}|${fillWidth}|${stagedCls}|${pluginCount}|${busy ? 1 : 0}`;
+    for (const anchor of anchors) {
+        let pillWrap = anchor.querySelector<HTMLElement>(`:scope > [data-imberio-upd-wrap="1"]`);
         if (!pillWrap) {
             pillWrap = document.createElement("div");
             pillWrap.id = UPD_PILL_WRAP_ID;
+            pillWrap.setAttribute("data-imberio-upd-wrap", "1");
             pillWrap.className = "imberio-upd-wrap";
-        }
-        if (!isMountedInAnchor(pillWrap, anchor)) {
+            pillWrap.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (!navUpdateState) return;
+                navUpdateState.drawerOpen = !navUpdateState.drawerOpen;
+                renderNavbarUpdateUI();
+            });
             if (anchor.firstElementChild) anchor.insertBefore(pillWrap, anchor.firstElementChild);
             else anchor.appendChild(pillWrap);
         }
-    }
-
-    if (pillWrap) {
-        const fillWidth = busy ? Math.max(st.pct, st.stage === "installing" || st.stage === "staging" ? 100 : 6) : 0;
-        const stagedCls = st.stage === "staged" ? " is-staged" : "";
-        pillWrap.innerHTML = `
-            <button type="button" id="imberio-update-pill" class="imberio-upd-pill${stagedCls}">
-                <div class="imberio-upd-pill-fill" style="width:${fillWidth}%"></div>
-                <span class="imberio-upd-dot"></span>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>${escapeHtml(pillText)}</span>
-                ${pluginCount > 0 && !busy && st.stage !== "staged" ? `<span class="imberio-upd-extra">+${pluginCount}</span>` : ""}
-            </button>
-        `;
-        pillWrap.querySelector("#imberio-update-pill")?.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (!navUpdateState) return;
-            navUpdateState.drawerOpen = !navUpdateState.drawerOpen;
-            renderNavbarUpdateUI();
-        });
+        if (pillWrap.dataset.stateSig !== stateSig) {
+            pillWrap.dataset.stateSig = stateSig;
+            pillWrap.innerHTML = pillMarkup;
+        }
     }
 
     syncUpdateDrawerEscLayer();
@@ -1196,18 +1197,16 @@ function mountNavbarUpdateBadge(
             if (!navUpdateState?.drawerOpen) return;
             const path = typeof e.composedPath === "function" ? e.composedPath() : [];
             const drawerHost = document.getElementById(UPD_DRAWER_HOST_ID);
-            const pillWrapEl = document.getElementById(UPD_PILL_WRAP_ID);
-            if ((drawerHost && path.includes(drawerHost)) || (pillWrapEl && path.includes(pillWrapEl))) return;
+            if (drawerHost && path.includes(drawerHost)) return;
             const t = e.target as HTMLElement | null;
-            if (t?.closest(`#${UPD_DRAWER_HOST_ID}`) || t?.closest(`#${UPD_PILL_WRAP_ID}`)) return;
+            if (t?.closest(`#${UPD_DRAWER_HOST_ID}`) || t?.closest(`[data-imberio-upd-wrap="1"], #${UPD_PILL_WRAP_ID}`)) return;
             navUpdateState.drawerOpen = false;
             renderNavbarUpdateUI();
         });
         onNavbarChange(() => {
             if (!navUpdateState) return;
-            const wrap = document.getElementById(UPD_PILL_WRAP_ID);
-            const anchor = findVisibleNavbarAnchor();
-            if (anchor && !isMountedInAnchor(wrap, anchor)) {
+            const anchors = findAllNavbarAnchors();
+            if (anchors.some((a) => !a.querySelector(`:scope > [data-imberio-upd-wrap="1"]`))) {
                 renderNavbarUpdateUI();
             }
         });
