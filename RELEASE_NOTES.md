@@ -1,2 +1,1 @@
-- [improved] Compacted the Library sort bar so "Last Watched" stays standalone while all other sort/filter options live inside a circular Sliders button that expands into an active pill when another option is selected, with a modern rounded dropdown menu.
-- [fixed] Eliminated tab-switch flickering on navbar icons (Notifications Bell, Plugin Updates, App Update Pill, and TVTime Calendar Watch Streak) by persisting each control per route navbar and syncing on microtask before paint.
+- [fixed] Library sort dropdown now reliably matches Stremio's live Library chip deep-link values across All, Movies, and Series, keeping "Last Watched" standalone and collapsing all remaining options into the circular Sliders -> Active Pill dropdown.

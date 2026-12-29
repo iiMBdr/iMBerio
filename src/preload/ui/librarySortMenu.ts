@@ -5,6 +5,7 @@ const STYLE_ID = "imberio-lib-sort-menu-css";
 const TRIGGER_CLASS = "imberio-lib-sort-btn";
 const MENU_ID = "imberio-lib-sort-portal-menu";
 const ESC_LAYER_ID = "library-sort-dropdown";
+const COLLAPSED_ATTR = "data-imberio-lib-collapsed";
 
 const SLIDERS_ICON = `<svg class="imberio-ls-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>`;
 const CHEVRON_ICON = `<svg class="imberio-ls-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
@@ -20,18 +21,33 @@ let initialized = false;
 let microQueued = false;
 let activeMenuTrigger: HTMLButtonElement | null = null;
 
+function isLastWatchedChip(el: HTMLElement, index: number, allChips: HTMLElement[]): boolean {
+    const val = (el.getAttribute("data-value") || "").toLowerCase();
+    const lbl = (el.textContent || "").trim().toLowerCase();
+    if (/last[_-]?watched/i.test(val) || lbl === "last watched") return true;
+    const anyExplicitLastWatched = allChips.some((c) => {
+        const v = (c.getAttribute("data-value") || "").toLowerCase();
+        const t = (c.textContent || "").trim().toLowerCase();
+        return /last[_-]?watched/i.test(v) || t === "last watched";
+    });
+    return !anyExplicitLastWatched && index === 0;
+}
+
 function ensureStyles(): void {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-        /* Keep only "Last Watched" visible inline in Library sort chips; collapse all other options into the circular dropdown */
-        [class*="library-content-"] [class*="selectable-inputs-container-"] [class*="chips-"]:has([data-value="lastwatched"]) [data-value]:not([data-value="lastwatched"]) {
+        /* Keep only "Last Watched" visible inline in Library sort chips; collapse all other sort/filter chips into the circular dropdown */
+        [class*="library-content-"] [class*="selectable-inputs-container-"] [${COLLAPSED_ATTR}="1"],
+        [class*="library-content-"] [class*="selectable-inputs-container-"] [class*="chips-"] [data-value]:not(:first-child):not([data-value*="lastwatched" i]):not([data-value*="last_watched" i]) {
             display: none !important;
         }
-        [class*="library-content-"] [class*="selectable-inputs-container-"]:has([data-value="lastwatched"]) [class*="chips-"] {
+        [class*="library-content-"] [class*="selectable-inputs-container-"] > [data-imberio-lib-chips-host="1"],
+        [class*="library-content-"] [class*="selectable-inputs-container-"] [class*="chips-"] {
             flex: 0 0 auto !important;
             width: auto !important;
+            max-width: fit-content !important;
             min-width: 0 !important;
             overflow: visible !important;
         }
@@ -164,17 +180,37 @@ function escapeHtml(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function readOtherSortOptions(bar: HTMLElement): ChipOption[] {
-    const chips = Array.from(bar.querySelectorAll<HTMLElement>('[class*="chips-"] [data-value]'));
-    const out: ChipOption[] = [];
-    for (const el of chips) {
+function findSortChipsInBar(bar: HTMLElement): HTMLElement[] {
+    const insideChips = Array.from(bar.querySelectorAll<HTMLElement>('[class*="chips-"] [data-value]')).filter(
+        (el) => !el.closest('[class*="menu-container-"], [class*="multiselect-menu-"]')
+    );
+    if (insideChips.length >= 2) return insideChips;
+
+    // Fallback if Stremio ever renames `chips-*`: find any sibling group of >=2 `[data-value]` buttons outside MultiselectMenu
+    const candidates = Array.from(bar.querySelectorAll<HTMLElement>("[data-value]")).filter(
+        (el) => !el.closest('[class*="menu-container-"], [class*="multiselect-menu-"]')
+    );
+    return candidates.length >= 2 ? candidates : [];
+}
+
+function readOtherSortOptions(bar: HTMLElement): { allChips: HTMLElement[]; others: ChipOption[] } {
+    const allChips = findSortChipsInBar(bar);
+    const others: ChipOption[] = [];
+    for (let i = 0; i < allChips.length; i++) {
+        const el = allChips[i];
+        if (isLastWatchedChip(el, i, allChips)) {
+            if (el.hasAttribute(COLLAPSED_ATTR)) el.removeAttribute(COLLAPSED_ATTR);
+            continue;
+        }
+        if (el.getAttribute(COLLAPSED_ATTR) !== "1") {
+            el.setAttribute(COLLAPSED_ATTR, "1");
+        }
         const value = el.getAttribute("data-value") || "";
-        if (!value || value === "lastwatched") continue;
         const label = (el.textContent || "").trim() || value;
         const active = Array.from(el.classList).some((c) => c === "active" || c.startsWith("active-"));
-        out.push({ value, label, active, el });
+        others.push({ value, label, active, el });
     }
-    return out;
+    return { allChips, others };
 }
 
 function closeMenu(): void {
@@ -198,7 +234,7 @@ function positionMenu(menu: HTMLElement, trigger: HTMLElement): void {
 
 function openMenu(bar: HTMLElement, trigger: HTMLButtonElement): void {
     closeMenu();
-    const options = readOtherSortOptions(bar);
+    const { others: options } = readOtherSortOptions(bar);
     if (options.length === 0) return;
 
     activeMenuTrigger = trigger;
@@ -228,7 +264,7 @@ function openMenu(bar: HTMLElement, trigger: HTMLButtonElement): void {
         closeMenu();
         if (targetOpt && targetOpt.el.isConnected) {
             targetOpt.el.click();
-            queueSync();
+            schedulePostActionSync();
         }
     });
 
@@ -244,11 +280,23 @@ function openMenu(bar: HTMLElement, trigger: HTMLButtonElement): void {
 }
 
 function syncBarButton(bar: HTMLElement): void {
-    const chipsBox = bar.querySelector<HTMLElement>('[class*="chips-"]:has([data-value="lastwatched"])');
-    if (!chipsBox) return;
+    const { allChips, others: options } = readOtherSortOptions(bar);
+    if (allChips.length < 2 || options.length === 0) return;
 
-    const options = readOtherSortOptions(bar);
-    if (options.length === 0) return;
+    // Anchor right after the direct child of `bar` that holds the sort chips
+    let anchorNode: HTMLElement = allChips[0];
+    while (anchorNode.parentElement && anchorNode.parentElement !== bar) {
+        anchorNode = anchorNode.parentElement;
+    }
+    if (anchorNode.parentElement === bar && anchorNode.getAttribute("data-imberio-lib-chips-host") !== "1") {
+        anchorNode.setAttribute("data-imberio-lib-chips-host", "1");
+    }
+
+    // Bind one lightweight click sync on `bar` so clicking native "Last Watched" snaps pill back to circle instantly
+    if (bar.dataset.imberioLibSortBound !== "1") {
+        bar.dataset.imberioLibSortBound = "1";
+        bar.addEventListener("click", () => schedulePostActionSync(), true);
+    }
 
     let trigger = bar.querySelector<HTMLButtonElement>(`:scope > .${TRIGGER_CLASS}`);
     if (!trigger) {
@@ -267,9 +315,9 @@ function syncBarButton(bar: HTMLElement): void {
                 openMenu(bar, trigger!);
             }
         });
-        chipsBox.insertAdjacentElement("afterend", trigger);
-    } else if (chipsBox.nextElementSibling !== trigger) {
-        chipsBox.insertAdjacentElement("afterend", trigger);
+        anchorNode.insertAdjacentElement("afterend", trigger);
+    } else if (anchorNode.nextElementSibling !== trigger) {
+        anchorNode.insertAdjacentElement("afterend", trigger);
     }
 
     const activeOther = options.find((o) => o.active) || null;
@@ -311,6 +359,12 @@ function queueSync(): void {
     });
 }
 
+function schedulePostActionSync(): void {
+    queueSync();
+    requestAnimationFrame(() => syncAllLibraryBars());
+    setTimeout(() => syncAllLibraryBars(), 80);
+}
+
 export function setupLibrarySortMenu(): void {
     if (initialized) return;
     initialized = true;
@@ -320,7 +374,7 @@ export function setupLibrarySortMenu(): void {
     subscribeBodyMutations(queueSync);
     window.addEventListener("hashchange", () => {
         closeMenu();
-        queueSync();
+        schedulePostActionSync();
     });
     window.addEventListener("resize", () => {
         const menu = document.getElementById(MENU_ID);
