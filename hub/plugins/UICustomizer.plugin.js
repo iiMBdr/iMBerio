@@ -1,10 +1,10 @@
 /**
  * @name UI Customizer
- * @description Adds a "UI" panel under Settings -> iMBerio where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.
- * @version 1.0.0
+ * @description Adds a "UI" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.
+ * @version 1.0.1
  * @author iiMBdr
  * @default false
- * @changelog Initial release: Settings -> iMBerio -> UI interactive visual customizer with exact Stremio 5.1 replicas, Shadow DOM isolation, instant live CSS hiding, one-click restore chips, and clean unload restore.
+ * @changelog Moved the "UI" tab to the main Settings sidebar and Hub menu directly below Shortcuts so it stays visible even when iMBerio is collapsed.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/UICustomizer.plugin.js
  */
 
@@ -2442,56 +2442,83 @@ button {
 
         ensureRouteStyle();
 
-        // 1. Desktop Sidebar item under iMBerio
-        const navInner = document.querySelector('[data-enhanced-nav] .enhanced-nav-items-inner');
-        if (navInner && !navInner.querySelector(`[data-enhanced-item="${CATEGORY_KEY}"]`)) {
-            const sample = navInner.querySelector('a[data-enhanced-item="plugins"]') || navInner.querySelector("a[data-enhanced-item]");
-            if (sample) {
-                const link = sample.cloneNode(true);
-                link.className = Array.from(sample.classList).filter((c) => !c.startsWith("selected-")).join(" ");
-                link.setAttribute("href", `#/settings/enhanced/${CATEGORY_KEY}`);
-                link.setAttribute("data-enhanced-item", CATEGORY_KEY);
-                link.setAttribute(NAV_ITEM_ATTR, "desktop");
-                const oldSvg = link.querySelector("svg");
-                if (oldSvg) {
-                    const iconClass = oldSvg.getAttribute("class") || "";
-                    const wrap = document.createElement("div");
-                    wrap.innerHTML = renderIcon("ui-nav", iconClass);
-                    if (wrap.firstElementChild) oldSvg.replaceWith(wrap.firstElementChild);
+        // 1. Desktop Sidebar item in main Preferences group, directly below Shortcuts
+        const nav = document.querySelector('[class*="settings-content-"] > nav');
+        const prefsGroup = nav?.querySelector('a[href="#/settings/integrations"]')?.closest('div[class*="group-"]');
+        if (prefsGroup) {
+            const shortcutsLink =
+                prefsGroup.querySelector('a[data-enhanced-moved="shortcuts"]') ||
+                prefsGroup.querySelector('a[href="#/settings/shortcuts"]');
+            let link = prefsGroup.querySelector(`a[data-enhanced-item="${CATEGORY_KEY}"]`);
+            if (!link) {
+                const sample =
+                    shortcutsLink ||
+                    prefsGroup.querySelector('a[href="#/settings/integrations"]') ||
+                    prefsGroup.querySelector("a");
+                if (sample) {
+                    link = sample.cloneNode(true);
+                    link.className = Array.from(sample.classList).filter((c) => !c.startsWith("selected-")).join(" ");
+                    link.removeAttribute("data-enhanced-moved");
+                    link.removeAttribute("title");
+                    link.setAttribute("tabindex", "0");
+                    link.setAttribute("href", `#/settings/enhanced/${CATEGORY_KEY}`);
+                    link.setAttribute("data-enhanced-item", CATEGORY_KEY);
+                    link.setAttribute(NAV_ITEM_ATTR, "desktop");
+                    const oldSvg = link.querySelector("svg");
+                    if (oldSvg) {
+                        const iconClass = oldSvg.getAttribute("class") || "";
+                        const wrap = document.createElement("div");
+                        wrap.innerHTML = renderIcon("ui-nav", iconClass);
+                        if (wrap.firstElementChild) oldSvg.replaceWith(wrap.firstElementChild);
+                    }
+                    const labelDiv = link.querySelector("div");
+                    if (labelDiv) labelDiv.textContent = "UI";
+                    if (shortcutsLink) shortcutsLink.insertAdjacentElement("afterend", link);
+                    else prefsGroup.appendChild(link);
                 }
-                const labelDiv = link.querySelector("div");
-                if (labelDiv) labelDiv.textContent = "UI";
-                const pluginsLink = navInner.querySelector('a[data-enhanced-item="plugins"]');
-                if (pluginsLink && pluginsLink.nextSibling) navInner.insertBefore(link, pluginsLink.nextSibling);
-                else navInner.appendChild(link);
+            } else if (shortcutsLink && shortcutsLink.nextElementSibling !== link) {
+                shortcutsLink.insertAdjacentElement("afterend", link);
             }
         }
 
-        // 2. Narrow/Hub Menu item under iMBerio
-        const hubInner = document.querySelector('[data-enhanced-hub-nav="card"] .enhanced-nav-items-inner');
-        if (hubInner && !hubInner.querySelector(`[data-enhanced-item="${CATEGORY_KEY}"]`)) {
-            const sample = hubInner.querySelector('a[data-enhanced-item="plugins"]') || hubInner.querySelector("a[data-enhanced-item]");
-            if (sample) {
-                const link = sample.cloneNode(true);
-                link.className = Array.from(sample.classList).filter((c) => !c.startsWith("selected-")).join(" ");
-                link.setAttribute("href", `#/settings/enhanced/${CATEGORY_KEY}`);
-                link.setAttribute("data-enhanced-item", CATEGORY_KEY);
-                link.setAttribute("title", "UI");
-                link.setAttribute(NAV_ITEM_ATTR, "hub");
-                const oldSvg = link.querySelector('svg[class*="icon-"]') || link.querySelector("svg");
-                if (oldSvg) {
-                    const iconClass = oldSvg.getAttribute("class") || "";
-                    const wrap = document.createElement("div");
-                    wrap.innerHTML = renderIcon("ui-nav", iconClass);
-                    if (wrap.firstElementChild) oldSvg.replaceWith(wrap.firstElementChild);
+        // 2. Narrow/Hub Menu item in main Preferences card, directly below Shortcuts
+        const hub = document.querySelector('[class*="settings-content-"] [class*="hub-"]');
+        const prefsCard = hub?.querySelector('a[href="#/settings/integrations"]')?.closest('div[class*="card-"]');
+        if (prefsCard) {
+            const shortcutsLink =
+                prefsCard.querySelector('a[data-enhanced-moved="shortcuts"]') ||
+                prefsCard.querySelector('a[href="#/settings/shortcuts"]');
+            let link = prefsCard.querySelector(`a[data-enhanced-item="${CATEGORY_KEY}"]`);
+            if (!link) {
+                const sample =
+                    shortcutsLink ||
+                    prefsCard.querySelector('a[href="#/settings/integrations"]') ||
+                    prefsCard.querySelector("a");
+                if (sample) {
+                    link = sample.cloneNode(true);
+                    link.className = Array.from(sample.classList).filter((c) => !c.startsWith("selected-")).join(" ");
+                    link.removeAttribute("data-enhanced-moved");
+                    link.setAttribute("tabindex", "0");
+                    link.setAttribute("href", `#/settings/enhanced/${CATEGORY_KEY}`);
+                    link.setAttribute("data-enhanced-item", CATEGORY_KEY);
+                    link.setAttribute("title", "UI");
+                    link.setAttribute(NAV_ITEM_ATTR, "hub");
+                    const oldSvg = link.querySelector('svg[class*="icon-"]') || link.querySelector("svg");
+                    if (oldSvg) {
+                        const iconClass = oldSvg.getAttribute("class") || "";
+                        const wrap = document.createElement("div");
+                        wrap.innerHTML = renderIcon("ui-nav", iconClass);
+                        if (wrap.firstElementChild) oldSvg.replaceWith(wrap.firstElementChild);
+                    }
+                    const titleEl = link.querySelector('div[class*="title-"]');
+                    if (titleEl) titleEl.textContent = "UI";
+                    const summaryEl = link.querySelector('div[class*="summary-"]');
+                    if (summaryEl) summaryEl.textContent = "Hide or restore app buttons and UI elements";
+                    if (shortcutsLink) shortcutsLink.insertAdjacentElement("afterend", link);
+                    else prefsCard.appendChild(link);
                 }
-                const titleEl = link.querySelector('div[class*="title-"]');
-                if (titleEl) titleEl.textContent = "UI";
-                const summaryEl = link.querySelector('div[class*="summary-"]');
-                if (summaryEl) summaryEl.textContent = "Hide or restore app buttons and UI elements";
-                const pluginsLink = hubInner.querySelector('a[data-enhanced-item="plugins"]');
-                if (pluginsLink && pluginsLink.nextSibling) hubInner.insertBefore(link, pluginsLink.nextSibling);
-                else hubInner.appendChild(link);
+            } else if (shortcutsLink && shortcutsLink.nextElementSibling !== link) {
+                shortcutsLink.insertAdjacentElement("afterend", link);
             }
         }
 
@@ -2528,11 +2555,6 @@ button {
             document.querySelectorAll('[class*="settings-content-"] > nav a').forEach((a) => {
                 a.classList.toggle(selCls, a.getAttribute("data-enhanced-item") === CATEGORY_KEY);
             });
-            const toggle = document.querySelector("[data-enhanced-nav-toggle]");
-            const body = document.querySelector("[data-enhanced-nav-body]");
-            if (toggle && body && !body.classList.contains("expanded")) {
-                toggle.click();
-            }
         }
     }
 
@@ -2622,11 +2644,21 @@ button {
     observer = new MutationObserver(() => {
         if (!active) return;
         if (!location.hash.startsWith("#/settings")) return;
-        const navInner = document.querySelector('[data-enhanced-nav] .enhanced-nav-items-inner');
+        const nav = document.querySelector('[class*="settings-content-"] > nav');
+        const prefsGroup = nav?.querySelector('a[href="#/settings/integrations"]')?.closest('div[class*="group-"]');
+        const navShortcuts = prefsGroup?.querySelector('a[data-enhanced-moved="shortcuts"], a[href="#/settings/shortcuts"]');
+        const navUi = prefsGroup?.querySelector(`a[data-enhanced-item="${CATEGORY_KEY}"]`);
+        const needsNav = Boolean(prefsGroup && (!navUi || (navShortcuts && navShortcuts.nextElementSibling !== navUi)));
+
+        const hub = document.querySelector('[class*="settings-content-"] [class*="hub-"]');
+        const prefsCard = hub?.querySelector('a[href="#/settings/integrations"]')?.closest('div[class*="card-"]');
+        const hubShortcuts = prefsCard?.querySelector('a[data-enhanced-moved="shortcuts"], a[href="#/settings/shortcuts"]');
+        const hubUi = prefsCard?.querySelector(`a[data-enhanced-item="${CATEGORY_KEY}"]`);
+        const needsHub = Boolean(prefsCard && (!hubUi || (hubShortcuts && hubShortcuts.nextElementSibling !== hubUi)));
+
         const enhancedPage = document.getElementById("enhanced");
-        const needsNav = Boolean(navInner && !navInner.querySelector(`[data-enhanced-item="${CATEGORY_KEY}"]`));
         const needsCat = Boolean(enhancedPage && !enhancedPage.querySelector(`.enhanced-category[data-category="${CATEGORY_KEY}"]`));
-        if (needsNav || needsCat) {
+        if (needsNav || needsHub || needsCat) {
             scheduleSync();
         }
     });

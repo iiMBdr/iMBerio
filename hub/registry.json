@@ -91,11 +91,11 @@
     {
       "name": "UI Customizer",
       "author": "iiMBdr",
-      "description": "Adds a \"UI\" panel under Settings -> iMBerio where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
-      "version": "1.0.0",
+      "description": "Adds a \"UI\" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
+      "version": "1.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/UICustomizer.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/UICustomizer.plugin.js",
-      "sha256": "b91246c2110c91e78965948a098b940d825fe84545f2ce0837e46ab07a092119",
+      "sha256": "ef49c0197921c1c53d9f9cb2ff7c486b4cf3c176356ace59272e0de5dbaec25c",
       "default": false
     }
   ],
