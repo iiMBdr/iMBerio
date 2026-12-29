@@ -48,11 +48,11 @@
       "name": "Popup Panels",
       "author": "iiMBdr",
       "description": "Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.",
-      "version": "2.4.1",
+      "version": "2.4.2",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/popup-panels.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js",
-      "sha256": "5970acda096987b1005da0f03b044dece824f30e3832a0e80c60184eed6d62bc",
+      "sha256": "0a4200dd9211b1141ebe8762575e063713e605dd3808d1b9a48307d0c7a4f143",
       "default": false
     },
     {

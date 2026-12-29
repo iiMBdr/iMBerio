@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, and a live real-time blurred background with zero refresh flicker.
- * @version 2.4.1
+ * @version 2.4.2
  * @author iiMBdr
  * @default false
- * @changelog Fixed a quick refresh flash when clicking outside Settings, Addons, or Plugins to close the popup so the background stays completely still and seamless.
+ * @changelog Completely eliminated the background fade-in refresh effect when closing Settings, Addons, or Plugins, and fixed the profile dropdown closing smoothly when opening Settings.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -24,16 +24,17 @@
     let active = true;
     let lastNonModalHash = "#/";
     let lastNonModalHistoryIdx = null;
+    let modalHistoryDepth = 0;
+    let lastModalHash = "";
     let wasModalOpen = false;
     let downOnBackdrop = false;
-    let capturingBackdrop = false;
     let closingModal = false;
     let finishingClose = false;
     let closeTimer = null;
     let finishFallbackTimer = null;
     let popFallbackTimer = null;
     let enterTimer = null;
-    let noFlashTimer = null;
+    let pendingOpenCleanupTimer = null;
     let routesObserver = null;
     let savedScrollPositions = [];
 
@@ -65,7 +66,7 @@
         if (finishFallbackTimer) { clearTimeout(finishFallbackTimer); finishFallbackTimer = null; }
         if (popFallbackTimer) { clearTimeout(popFallbackTimer); popFallbackTimer = null; }
         if (enterTimer) { clearTimeout(enterTimer); enterTimer = null; }
-        if (noFlashTimer) { clearTimeout(noFlashTimer); noFlashTimer = null; }
+        if (pendingOpenCleanupTimer) { clearTimeout(pendingOpenCleanupTimer); pendingOpenCleanupTimer = null; }
     }
 
     function disconnectRoutesObserver() {
@@ -78,7 +79,9 @@
     function snapshotUnderlyingRoute() {
         const routes = Array.from(document.querySelectorAll(".route-container"));
         const target = routes.length ? routes[routes.length - 1] : null;
-        document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
+        document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => {
+            if (el !== target) el.removeAttribute(BG_ATTR);
+        });
         savedScrollPositions = [];
         if (!target) return false;
 
@@ -120,7 +123,7 @@
         const activeRoute = routes.length ? routes[routes.length - 1] : null;
         let bg = document.querySelector(`.route-container[${BG_ATTR}="1"]`);
         if (bg && bg.isConnected) {
-            // Keep bg pinned even for the 1 frame before React mounts the incoming modal route
+            // Keep bg pinned even during the frame before React mounts the incoming modal route
             if (routes.length <= 1 || bg !== activeRoute) {
                 return true;
             }
@@ -134,6 +137,17 @@
             }
         }
         return false;
+    }
+
+    function closeOpenStremioPortals() {
+        // Stremio's Profile/Account dropdown renders inside a [class*="portal-layer-"] backdrop
+        // that closes natively when clicked directly (e.target === e.currentTarget).
+        document.querySelectorAll('[class*="portal-layer-"]').forEach((portal) => {
+            try {
+                portal.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+                portal.click();
+            } catch {}
+        });
     }
 
     function injectStyles() {
@@ -152,16 +166,23 @@
                 display: none !important;
             }
 
-            /* Suppress Stremio Web 5.1 View Transition full-page crossfade when opening/closing popups */
+            /* Keep snapshotted underlying route continuously display:block so Chromium NEVER
+               hides it (which would reset scrollTop and restart .animation-fade-in rows!). */
+            .routes-container .route-container[${BG_ATTR}="1"] {
+                display: block !important;
+                visibility: visible !important;
+                opacity: 1 !important;
+            }
+
+            /* Suppress Stremio Web 5.1 View Transition full-page crossfade while modal is active/closing.
+               NOTE: Never set animation:none on .route-container * because removing it later restarts
+               Stremio's .animation-fade-in keyframes on every row! */
             html.imberio-route-modal-active::view-transition-group(*),
             html.imberio-route-modal-active::view-transition-old(*),
             html.imberio-route-modal-active::view-transition-new(*),
             html.imberio-rm-finishing::view-transition-group(*),
             html.imberio-rm-finishing::view-transition-old(*),
-            html.imberio-rm-finishing::view-transition-new(*),
-            html.imberio-rm-no-flash::view-transition-group(*),
-            html.imberio-rm-no-flash::view-transition-old(*),
-            html.imberio-rm-no-flash::view-transition-new(*) {
+            html.imberio-rm-finishing::view-transition-new(*) {
                 animation: none !important;
                 animation-duration: 0s !important;
             }
@@ -179,13 +200,6 @@
                 display: none !important;
             }
 
-            /* Suppress Stremio route enter animation right after closing popup */
-            html.imberio-rm-no-flash .route-container,
-            html.imberio-rm-no-flash .route-container * {
-                animation: none !important;
-                transition: none !important;
-            }
-
             /* ================================================================
                LIVE REAL-TIME UNDERLYING BACKGROUND (Locked scroll, Depth Zoom + Blur)
                ================================================================ */
@@ -200,13 +214,13 @@
                 filter: blur(14px) brightness(0.52) saturate(1.12) !important;
                 transform-origin: center center !important;
                 will-change: transform, filter !important;
-                transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), filter 300ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+                transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms cubic-bezier(0.22, 1, 0.36, 1) !important;
             }
 
             html.imberio-route-modal-active.imberio-rm-live-bg.imberio-route-modal-closing .route-container[${BG_ATTR}="1"] {
                 transform: scale(1) !important;
                 filter: blur(0px) brightness(1) saturate(1) !important;
-                transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+                transition: transform 195ms cubic-bezier(0.22, 1, 0.36, 1), filter 195ms cubic-bezier(0.22, 1, 0.36, 1) !important;
             }
 
             /* Seamless zero-frame handoff while React unmounts the closing modal route */
@@ -245,7 +259,7 @@
                 justify-content: center !important;
                 padding: 28px !important;
                 overflow: hidden !important;
-                transition: opacity 190ms ease, background-color 190ms ease !important;
+                transition: opacity 185ms ease, background-color 185ms ease !important;
             }
 
             html.imberio-route-modal-active.imberio-rm-entering:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) {
@@ -289,17 +303,17 @@
                     0 36px 96px rgba(0, 0, 0, 0.78),
                     0 0 0 1px rgba(255, 255, 255, 0.05) inset !important;
                 overflow: hidden !important;
-                transition: transform 190ms cubic-bezier(0.4, 0, 1, 1), opacity 170ms ease !important;
+                transition: transform 185ms cubic-bezier(0.4, 0, 1, 1), opacity 165ms ease !important;
             }
 
             /* Play entrance animation ONLY on initial open, never when switching tabs */
             html.imberio-route-modal-active.imberio-rm-entering:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
-                animation: imberioRmSheetIn 300ms cubic-bezier(0.16, 1, 0.3, 1);
+                animation: imberioRmSheetIn 280ms cubic-bezier(0.16, 1, 0.3, 1);
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
                 opacity: 0 !important;
-                transform: translateY(20px) scale(0.965) !important;
+                transform: translateY(18px) scale(0.968) !important;
             }
 
             html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > :not(.route-content) {
@@ -449,6 +463,8 @@
         wasModalOpen = false;
         closingModal = false;
         finishingClose = false;
+        modalHistoryDepth = 0;
+        lastModalHash = "";
 
         if (!getModalRouteType(location.hash)) {
             if (location.hash) lastNonModalHash = location.hash;
@@ -529,27 +545,26 @@
             }
 
             finishingClose = true;
-            // Lock outgoing modal to display:none and keep underlying page pinned cleanly at scale(1) blur(0)
-            // BEFORE triggering route navigation so zero refresh flash or scroll reset can occur.
-            document.documentElement.classList.add("imberio-rm-finishing", "imberio-rm-no-flash");
-            if (noFlashTimer) clearTimeout(noFlashTimer);
-            noFlashTimer = setTimeout(() => {
-                noFlashTimer = null;
-                document.documentElement.classList.remove("imberio-rm-no-flash");
-            }, 320);
+            // Lock outgoing modal to display:none and keep underlying page continuously display:block
+            // at scale(1) blur(0) while React unmounts Settings/Addons — zero blink, zero animation restart!
+            document.documentElement.classList.add("imberio-rm-finishing");
 
             const target = getModalRouteType(lastNonModalHash) ? "#/" : lastNonModalHash || "#/";
             const curIdx = getCurrentHistoryIdx();
-            const delta =
-                lastNonModalHistoryIdx !== null && curIdx !== null ? lastNonModalHistoryIdx - curIdx : 0;
+            let stepsBack = 0;
+            if (lastNonModalHistoryIdx !== null && curIdx !== null && curIdx > lastNonModalHistoryIdx) {
+                stepsBack = curIdx - lastNonModalHistoryIdx;
+            } else if (modalHistoryDepth > 0) {
+                stepsBack = modalHistoryDepth;
+            }
 
             waitForModalUnmountThenFinalize(outgoingModalEl);
 
             // Pop back to the exact pre-modal history entry so Stremio Web 5.1 treats this as a POP
             // (never PUSH -> never triggers document.startViewTransition full-page crossfade!)
-            if (delta < 0 && delta >= -40) {
+            if (stepsBack > 0 && stepsBack <= 40) {
                 try {
-                    window.history.go(delta);
+                    window.history.go(-stepsBack);
                 } catch {
                     location.hash = target;
                 }
@@ -563,7 +578,7 @@
             } else {
                 location.hash = target;
             }
-        }, 205);
+        }, 200);
     }
 
     function ensureModalHeader(routeType) {
@@ -670,10 +685,23 @@
         const routeType = getModalRouteType(location.hash);
         if (routeType) {
             if (finishingClose) {
-                // Ignore intermediate hashchange events while history.go(-N) is still unwinding
                 return;
             }
+            if (pendingOpenCleanupTimer) {
+                clearTimeout(pendingOpenCleanupTimer);
+                pendingOpenCleanupTimer = null;
+            }
+
             const isFreshOpen = !wasModalOpen;
+            if (isFreshOpen) {
+                modalHistoryDepth = 1;
+                lastModalHash = location.hash;
+                closeOpenStremioPortals();
+            } else if (location.hash !== lastModalHash) {
+                modalHistoryDepth = Math.min(40, modalHistoryDepth + 1);
+                lastModalHash = location.hash;
+            }
+
             wasModalOpen = true;
             closingModal = false;
             disconnectRoutesObserver();
@@ -689,7 +717,7 @@
                 enterTimer = setTimeout(() => {
                     enterTimer = null;
                     document.documentElement.classList.remove("imberio-rm-entering");
-                }, 340);
+                }, 320);
             } else {
                 document.documentElement.classList.remove("imberio-rm-entering");
             }
@@ -744,12 +772,7 @@
                     document.querySelector(`.route-container[${MODAL_ATTR}="1"]`) ||
                     document.querySelector(`.route-container:last-child:not([${BG_ATTR}="1"])`);
                 finishingClose = true;
-                document.documentElement.classList.add("imberio-rm-finishing", "imberio-rm-no-flash");
-                if (noFlashTimer) clearTimeout(noFlashTimer);
-                noFlashTimer = setTimeout(() => {
-                    noFlashTimer = null;
-                    document.documentElement.classList.remove("imberio-rm-no-flash");
-                }, 280);
+                document.documentElement.classList.add("imberio-rm-finishing");
                 waitForModalUnmountThenFinalize(outgoing);
             } else {
                 if (location.hash) lastNonModalHash = location.hash;
@@ -770,46 +793,27 @@
 
     function onClick(e) {
         if (!active) return;
-        // Snapshot the underlying route & scroll positions right before opening the popup
-        if (!getModalRouteType(location.hash) && !capturingBackdrop) {
+        // Snapshot the underlying route right before opening the popup — WITHOUT blocking Stremio's
+        // native <a href> click so the Profile dropdown closes cleanly in React and history.state.idx stays valid!
+        if (!getModalRouteType(location.hash)) {
             const targetEl = e.target;
             const link = targetEl && targetEl.closest ? targetEl.closest('a[href="#/addons"], a[href^="#/addons/"], a[href="#/settings"], a[href^="#/settings/"]') : null;
             const href = link ? link.getAttribute("href") || "" : "";
             if (link && href && getModalRouteType(href)) {
-                e.preventDefault();
-                e.stopPropagation();
-                capturingBackdrop = true;
                 if (location.hash) lastNonModalHash = location.hash;
                 const idx = getCurrentHistoryIdx();
                 if (idx !== null) lastNonModalHistoryIdx = idx;
-
-                const hasLiveRoute = snapshotUnderlyingRoute();
-                document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-                document.body.click();
-
-                if (hasLiveRoute) {
-                    // Instant zero-stall open when live underlying route is already mounted
-                    requestAnimationFrame(() => {
-                        capturingBackdrop = false;
-                        location.hash = href;
-                    });
-                } else {
-                    requestAnimationFrame(() => {
-                        requestAnimationFrame(async () => {
-                            try {
-                                const cap = window.StremioEnhancedAPI?.captureBackdrop;
-                                if (typeof cap === "function") {
-                                    const dataUrl = await cap();
-                                    if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
-                                        document.documentElement.style.setProperty("--imberio-rm-backdrop-img", `url("${dataUrl}")`);
-                                    }
-                                }
-                            } catch {}
-                            capturingBackdrop = false;
-                            location.hash = href;
-                        });
-                    });
+                snapshotUnderlyingRoute();
+                if (link.id === "imberio-menu-plugins") {
+                    closeOpenStremioPortals();
                 }
+                if (pendingOpenCleanupTimer) clearTimeout(pendingOpenCleanupTimer);
+                pendingOpenCleanupTimer = setTimeout(() => {
+                    pendingOpenCleanupTimer = null;
+                    if (active && !getModalRouteType(location.hash) && !wasModalOpen) {
+                        document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
+                    }
+                }, 450);
                 return;
             }
         }
@@ -853,6 +857,8 @@
         wasModalOpen = false;
         closingModal = false;
         finishingClose = false;
+        modalHistoryDepth = 0;
+        lastModalHash = "";
         clearTimers();
         disconnectRoutesObserver();
         window.__imberioPopupPanelsEnabled = false;
@@ -868,8 +874,7 @@
             "imberio-route-modal-closing",
             "imberio-rm-entering",
             "imberio-rm-live-bg",
-            "imberio-rm-finishing",
-            "imberio-rm-no-flash"
+            "imberio-rm-finishing"
         );
         delete document.documentElement.dataset.imberioRouteModal;
         document.documentElement.style.removeProperty("--imberio-rm-backdrop-img");
