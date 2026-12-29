@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.5.1
+ * @version 2.5.2
  * @author iiMBdr
  * @default false
- * @changelog Fixed the persistent 16:9 sheet frame covering Settings, Addons, and Plugins content due to Stremio's #app and .routes-container stacking context.
+ * @changelog Hid the Settings left sidebar when viewing the Plugins tab so Plugins fills the entire centered 16:9 sheet cleanly.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -886,11 +886,31 @@
                 margin-right: auto !important;
             }
 
+            /* In Plugins tab, hide the Settings left sidebar (<nav>) & redundant headings so Plugins fills the full centered 16:9 sheet cleanly */
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] > nav,
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="side-menu-container"],
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .enhanced-back-link,
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content #enhanced > .enhanced-head,
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content #enhanced [data-category="plugins"] > .enhanced-category-heading,
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content #enhanced > [class*="section-label"],
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content #enhanced > [class*="heading"],
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .enhanced-page-container > [class*="section-label"] {
                 display: none !important;
+            }
+
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="pane-"] {
+                width: 100% !important;
+                max-width: 100% !important;
+                padding: 0.75rem 2.25rem 2rem !important;
+            }
+
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .enhanced-page-container,
+            html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content #enhanced {
+                width: 100% !important;
+                max-width: 1280px !important;
+                margin-left: auto !important;
+                margin-right: auto !important;
+                padding: 0.35rem 0 1rem !important;
             }
 
             html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-content"],
