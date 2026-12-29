@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.0.3
+ * @version 2.0.4
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Made the Watch Party navbar button persistent across tab switches and Ctrl+R reloads via per-navbar mounting and instant MutationObserver sync with zero flicker.
+ * @changelog Fixed custom profile photo reverting/flashing to Stremio's default avatar when switching pages by adding instant frame-zero CSS override, zero-delay microtask sync, and hashchange coverage.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -3618,9 +3618,12 @@
     const CURRENT_AVATAR_SPOTS = [
       '[class*="trigger-avatar-"] img',
       '[class*="menu-button-container-"] img',
+      '[class*="menu-toggle-"] img',
       '[class*="user-info-container-"] [class*="avatar-container-"] img',
+      '[class*="user-info-container-"] [class*="avatar-"] img',
       '[class*="profile-header-"] [class*="profile-avatar-"] img',
-      '[class*="profile-row-selected-"] img'
+      '[class*="profile-row-selected-"] img',
+      '.enhanced-profile-card.selected .enhanced-profile-avatar img'
     ].join(",");
     const STREMIO_PICTURE = /^https:\/\/web\.stremio\.com\/(?:[0-9a-f]{6,64}\/)?images\/(default_avatar|anonymous)\.png$/;
     function readAvatar() {
@@ -11697,10 +11700,37 @@ ${SERVERS_CSS}
     }
     // ---- Custom profile photo: replace Stremio's own avatar everywhere + upload control in Manage Profiles ----
     const AVATAR_EXTRA_SPOTS = '[class*="account-row"] img, [class*="profile-card"] img, [class*="avatar-container-"] img';
+    const CUSTOM_AVATAR_STYLE_ID = "stremiosync-custom-avatar-css";
     function validCustomAvatar() {
       return typeof settings.customAvatar === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]{16,36000}$/.test(settings.customAvatar) ? settings.customAvatar : "";
     }
+    function syncCustomAvatarStyle(custom) {
+      let st = document.getElementById(CUSTOM_AVATAR_STYLE_ID);
+      if (!custom) {
+        if (st) st.remove();
+        return;
+      }
+      const css = [
+        '[class*="horizontal-nav-bar-container-"] [class*="menu-button-container-"] img:not([src*="anonymous"])',
+        '[class*="horizontal-nav-bar-container-"] [class*="menu-toggle-"] img:not([src*="anonymous"])',
+        '[class*="trigger-avatar-"] img:not([src*="anonymous"])',
+        '[class*="user-info-container-"] [class*="avatar-container-"] img:not([src*="anonymous"])',
+        '[class*="user-info-container-"] [class*="avatar-"] img:not([src*="anonymous"])',
+        '[class*="profile-header-"] [class*="profile-avatar-"] img:not([src*="anonymous"])',
+        '[class*="profile-row-selected-"] img:not([src*="anonymous"])',
+        '[class*="account-row"] [class*="avatar-"] img:not([src*="anonymous"])',
+        '.enhanced-profile-card.selected .enhanced-profile-avatar img:not([src*="anonymous"])'
+      ].join(",\n") + ` {\n  content: url("${custom}") !important;\n  object-fit: cover !important;\n}`;
+      if (!st) {
+        st = document.createElement("style");
+        st.id = CUSTOM_AVATAR_STYLE_ID;
+        (document.head || document.documentElement).appendChild(st);
+      }
+      if (st.textContent !== css) st.textContent = css;
+    }
     function inAvatarPicker(img) {
+      if (!img || img.closest('[class*="horizontal-nav-bar"], .enhanced-profiles-grid')) return false;
+      if (!location.hash.startsWith("#/settings") && !document.getElementById("ss-custom-avatar-bar")) return false;
       let el = img.parentElement;
       for (let i = 0; i < 3 && el; i++, el = el.parentElement) {
         let n = 0;
@@ -11711,6 +11741,7 @@ ${SERVERS_CSS}
     }
     function applyCustomAvatarToStremioUI() {
       const custom = validCustomAvatar();
+      syncCustomAvatarStyle(custom);
       if (!custom) {
         for (const img of document.querySelectorAll("img[data-ss-orig-src]")) {
           img.src = img.dataset.ssOrigSrc;
@@ -11719,12 +11750,17 @@ ${SERVERS_CSS}
         return;
       }
       const main = new Set(document.querySelectorAll(CURRENT_AVATAR_SPOTS));
+      const profileCards = document.querySelectorAll('[class*="profile-card"]');
+      const hasMultiProfileCards = profileCards.length > 1 && Number.isInteger(settings.avatar);
+      const ownAvatarNeedle = hasMultiProfileCards ? `/images/avatars/avatar-${settings.avatar}.png` : "";
       for (const img of document.querySelectorAll(CURRENT_AVATAR_SPOTS + "," + AVATAR_EXTRA_SPOTS)) {
         if (img.closest("#ss-custom-avatar-bar") || img.closest("#stremiosync-root")) continue;
         if (!main.has(img) && inAvatarPicker(img)) continue;
         const cur = img.getAttribute("src") || "";
         if (cur === custom) continue;
         if (!/\/images\/avatars\/avatar-\d|default_avatar|anonymous/.test(cur)) continue;
+        if (/anonymous/.test(cur)) continue;
+        if (hasMultiProfileCards && !main.has(img) && img.closest('[class*="profile-card"]') && !cur.includes(ownAvatarNeedle)) continue;
         img.dataset.ssOrigSrc = cur;
         img.src = custom;
         img.style.objectFit = "cover";
@@ -12484,10 +12520,23 @@ ${SERVERS_CSS}
       buildUI();
       initPrefs();
       new MutationObserver(enhanceSettingsPage).observe(document.body, { childList: true });
-      let avatarTimer = 0;
+      let avatarMicroQueued = false;
+      let manageProfilesTimer = 0;
+      const queueImmediateAvatarApply = () => {
+        if (avatarMicroQueued) return;
+        avatarMicroQueued = true;
+        Promise.resolve().then(() => {
+          avatarMicroQueued = false;
+          applyCustomAvatarToStremioUI();
+        });
+      };
       new MutationObserver(() => {
-        if (avatarTimer) return;
-        avatarTimer = setTimeout(() => { avatarTimer = 0; refreshAvatarUI(); }, 150);
+        if (validCustomAvatar()) queueImmediateAvatarApply();
+        if (location.hash.startsWith("#/settings")) {
+          if (!manageProfilesTimer) {
+            manageProfilesTimer = setTimeout(() => { manageProfilesTimer = 0; enhanceManageProfilesPage(); }, 80);
+          }
+        }
       }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
       refreshAvatarUI();
       root.addEventListener("click", onClick);
@@ -12561,6 +12610,7 @@ ${SERVERS_CSS}
       joinFromLink();
       window.addEventListener("hashchange", () => {
         syncDock();
+        applyCustomAvatarToStremioUI();
         render();
         joinFromLink();
       });
