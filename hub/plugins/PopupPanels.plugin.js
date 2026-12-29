@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.5.2
+ * @version 2.5.3
  * @author iiMBdr
  * @default false
- * @changelog Hid the Settings left sidebar when viewing the Plugins tab so Plugins fills the entire centered 16:9 sheet cleanly.
+ * @changelog Fixed the Settings/Addons/Plugins switcher bar floating on top when opening an inner popup (like Spotlight catalogs, Shortcuts, or Addon dialogs) inside the sheet, and polished inner overlay panels with rounded corners.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -65,8 +65,14 @@
     }
 
     function hasOpenStremioInnerModal() {
+        const modalContainers = document.querySelectorAll('.modals-container, [class*="modals-container"]');
+        for (let i = 0; i < modalContainers.length; i++) {
+            if (modalContainers[i].children.length > 0) return true;
+        }
         return Boolean(
-            document.querySelector('[class*="modals-container"] [class*="modal-dialog-container"], [class*="modal-dialog-content"]')
+            document.querySelector(
+                '[class*="modal-dialog-container"], [class*="modal-dialog-content"], [class*="bottom-sheet-"][class*="open-"], [class*="shortcuts-modal-"], [class*="gamepad-modal-"], [class*="welcome-modal-"], [role="dialog"][aria-modal="true"], .enhanced-modal-dialog'
+            )
         );
     }
 
@@ -717,9 +723,44 @@
                 transition: opacity 165ms ease !important;
             }
 
-            /* Automatically lift route stacking context above persistent header when a Stremio inner dialog opens */
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]):has([class*="modal-dialog-container"]) {
+            /* Automatically lift route stacking context above persistent header whenever ANY Stremio inner modal/overlay/dialog opens */
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]):has(
+                .modals-container:not(:empty),
+                [class*="modals-container"]:not(:empty),
+                [class*="modal-dialog-container"],
+                [class*="bottom-sheet-"][class*="open-"],
+                [class*="shortcuts-modal-"],
+                [class*="gamepad-modal-"],
+                [class*="welcome-modal-"],
+                [role="dialog"][aria-modal="true"]
+            ) {
                 z-index: 95 !important;
+            }
+
+            /* Lift body/#app-portaled Stremio modals (Shortcuts, Streaming Server URL, Gamepad, Bottom Sheet, etc.) above the popup header */
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="shortcuts-modal-"],
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="gamepad-modal-"],
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="welcome-modal-"],
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="modal-container"],
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="bottom-sheet-"][class*="open-"],
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) #app > [class*="router-"] > .modals-container:not(:empty) {
+                z-index: 95 !important;
+            }
+
+            /* Tuck the Settings/Addons/Plugins switcher pill cleanly behind any open inner modal backdrop so it never floats on top */
+            html.imberio-route-modal-active:not(.imberio-rm-finishing):has(
+                .modals-container:not(:empty),
+                [class*="modals-container"]:not(:empty),
+                [class*="modal-dialog-container"],
+                [class*="bottom-sheet-"][class*="open-"],
+                [class*="shortcuts-modal-"],
+                [class*="gamepad-modal-"],
+                [class*="welcome-modal-"],
+                [role="dialog"][aria-modal="true"],
+                .enhanced-modal-dialog
+            ) #${HEADER_HOST_ID} {
+                z-index: 39 !important;
+                pointer-events: none !important;
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child:not([${BG_ATTR}="1"]) {
@@ -773,7 +814,7 @@
                 border: 0 !important;
                 box-shadow: none !important;
             }
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > :not(.route-content) > * {
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > :not(.route-content) > *:not([data-focus-guard]) {
                 pointer-events: auto !important;
             }
 
@@ -783,7 +824,7 @@
                 position: relative !important;
             }
 
-            /* Keep Stremio's inner modals (Add Addon, external stremio:// addon install dialog, etc.) compact, minimal & centered */
+            /* Keep Stremio's inner modals (Spotlight catalogs, Add Addon, external stremio:// addon install dialog, etc.) compact, minimal & centered */
             html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child [class*="modals-container"] {
                 position: fixed !important;
                 inset: 0 !important;
@@ -794,7 +835,7 @@
                 padding: 28px !important;
                 pointer-events: none !important;
             }
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child [class*="modals-container"] > * {
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child [class*="modals-container"] > *:not([data-focus-guard]) {
                 position: fixed !important;
                 inset: 0 !important;
                 z-index: 91 !important;
@@ -806,6 +847,18 @@
                 backdrop-filter: blur(8px) !important;
                 -webkit-backdrop-filter: blur(8px) !important;
                 pointer-events: auto !important;
+            }
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child [class*="modals-container"] > [class*="overlay-"] > [class*="backdrop-"] {
+                background: transparent !important;
+            }
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child [class*="modals-container"] > [class*="overlay-"] > [class*="panel-"] {
+                border-radius: 20px !important;
+                max-width: min(640px, 86vw) !important;
+                max-height: min(680px, 78vh) !important;
+                padding: 0 0 12px !important;
+                border: 1px solid rgba(167, 139, 250, 0.22) !important;
+                box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.04) inset !important;
+                overflow: hidden !important;
             }
             html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child [class*="modal-dialog-container"] {
                 position: relative !important;
