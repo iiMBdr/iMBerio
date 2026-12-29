@@ -760,6 +760,94 @@ function ensurePickerStyles(): void {
     const style = document.createElement('style');
     style.id = STYLE_ID;
     style.textContent = `
+        @keyframes imberioSubSyncPopIn {
+            from { opacity: 0; transform: translateY(8px) scale(0.985); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        /* Native-matched "Sync Subtitle" pill inside Stremio Subtitles Settings */
+        #${MENU_BTN_ID} {
+            width: 100% !important;
+            height: 2.75rem !important;
+            flex: 0 0 auto !important;
+            display: flex !important;
+            align-items: center !important;
+            gap: 0.65rem !important;
+            margin: 0 0 0.35rem 0 !important;
+            padding: 0 0.85rem 0 0.38rem !important;
+            border-radius: 999px !important;
+            border: 1px solid rgba(255, 255, 255, 0.06) !important;
+            background: rgba(255, 255, 255, 0.06) !important;
+            color: rgba(244, 243, 255, 0.94) !important;
+            font-family: inherit !important;
+            font-size: 0.86rem !important;
+            font-weight: 600 !important;
+            line-height: 1 !important;
+            cursor: pointer !important;
+            box-sizing: border-box !important;
+            outline: none !important;
+            transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease !important;
+        }
+        #${MENU_BTN_ID}:hover,
+        #${MENU_BTN_ID}:focus-visible {
+            background: rgba(123, 91, 245, 0.18) !important;
+            border-color: rgba(167, 139, 250, 0.42) !important;
+            box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.14) inset !important;
+        }
+        #${MENU_BTN_ID}:active {
+            background: rgba(123, 91, 245, 0.26) !important;
+        }
+        #${MENU_BTN_ID} .subsync-menu-icon {
+            width: 2rem !important;
+            height: 2rem !important;
+            border-radius: 999px !important;
+            background: rgba(123, 91, 245, 0.22) !important;
+            color: #c4b5fd !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            flex-shrink: 0 !important;
+            transition: background-color 0.16s ease, color 0.16s ease !important;
+        }
+        #${MENU_BTN_ID}:hover .subsync-menu-icon {
+            background: rgba(123, 91, 245, 0.36) !important;
+            color: #ede9fe !important;
+        }
+        #${MENU_BTN_ID} .subsync-menu-icon svg {
+            width: 0.95rem !important;
+            height: 0.95rem !important;
+            display: block !important;
+        }
+        #${MENU_BTN_ID} .subsync-menu-label {
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            text-align: left !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+        #${MENU_BTN_ID} .subsync-menu-kbd {
+            flex-shrink: 0 !important;
+            padding: 3px 8px !important;
+            border-radius: 999px !important;
+            background: rgba(255, 255, 255, 0.06) !important;
+            color: rgba(212, 208, 236, 0.62) !important;
+            font-size: 0.69rem !important;
+            font-weight: 600 !important;
+            letter-spacing: 0.01em !important;
+            white-space: nowrap !important;
+        }
+        #${MENU_BTN_ID}.is-compact-row {
+            width: auto !important;
+            height: 2.35rem !important;
+            margin: 0 !important;
+            padding: 0 0.75rem 0 0.32rem !important;
+        }
+        #${MENU_BTN_ID}.is-compact-row .subsync-menu-kbd {
+            display: none !important;
+        }
+
+        /* Violet Rim Acrylic Sync Subtitle Modal */
         #${BACKDROP_ID} {
             position: fixed !important;
             inset: 0 !important;
@@ -771,14 +859,15 @@ function ensurePickerStyles(): void {
             padding: 24px !important;
             border: none !important;
             box-sizing: border-box !important;
-            background: rgba(5, 5, 10, 0.52) !important;
-            backdrop-filter: blur(4px) !important;
+            background: rgba(4, 3, 12, 0.56) !important;
+            backdrop-filter: blur(6px) !important;
+            -webkit-backdrop-filter: blur(6px) !important;
             z-index: 2147483647 !important;
             display: none;
             align-items: center;
             justify-content: center;
             overflow: hidden !important;
-            color: #ffffff !important;
+            color: #f5f3ff !important;
         }
         #${BACKDROP_ID}.is-open,
         #${BACKDROP_ID}:popover-open {
@@ -787,23 +876,26 @@ function ensurePickerStyles(): void {
         #${PICKER_ID},
         #${PICKER_ID} * {
             box-sizing: border-box !important;
-            font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+            font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
         }
         #${PICKER_ID} {
             position: relative !important;
-            width: min(600px, calc(100vw - 40px)) !important;
-            max-height: min(76vh, 640px) !important;
+            width: min(590px, calc(100vw - 40px)) !important;
+            max-height: min(76vh, 620px) !important;
             display: flex !important;
             flex-direction: column !important;
-            background: rgba(15, 14, 24, 0.97) !important;
-            border: 1px solid rgba(255, 255, 255, 0.14) !important;
-            border-radius: 16px !important;
-            box-shadow: 0 26px 70px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(123, 91, 245, 0.15) !important;
-            color: #ffffff !important;
+            background: linear-gradient(155deg, rgba(22, 19, 42, 0.91), rgba(13, 12, 26, 0.95)) !important;
+            backdrop-filter: blur(28px) saturate(190%) !important;
+            -webkit-backdrop-filter: blur(28px) saturate(190%) !important;
+            border: 1px solid rgba(155, 130, 255, 0.34) !important;
+            border-radius: 20px !important;
+            box-shadow: 0 24px 64px rgba(4, 3, 14, 0.72), 0 0 28px rgba(123, 91, 245, 0.16), inset 0 1px 0 rgba(196, 181, 253, 0.2) !important;
+            color: #f5f3ff !important;
             overflow: hidden !important;
             user-select: none !important;
             font-size: 14px !important;
             line-height: 1.4 !important;
+            animation: imberioSubSyncPopIn 170ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
         }
         #${PICKER_ID} button {
             appearance: none !important;
@@ -823,8 +915,32 @@ function ensurePickerStyles(): void {
             align-items: center !important;
             justify-content: space-between !important;
             gap: 12px !important;
-            padding: 14px 18px 12px !important;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.09) !important;
+            padding: 15px 18px 13px !important;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+        }
+        #${PICKER_ID} .subsync-head-left {
+            display: flex !important;
+            align-items: center !important;
+            gap: 11px !important;
+            min-width: 0 !important;
+            flex: 1 1 auto !important;
+        }
+        #${PICKER_ID} .subsync-head-icon {
+            width: 34px !important;
+            height: 34px !important;
+            border-radius: 999px !important;
+            background: rgba(123, 91, 245, 0.22) !important;
+            border: 1px solid rgba(167, 139, 250, 0.35) !important;
+            color: #c4b5fd !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            flex-shrink: 0 !important;
+        }
+        #${PICKER_ID} .subsync-head-icon svg {
+            width: 16px !important;
+            height: 16px !important;
+            display: block !important;
         }
         #${PICKER_ID} .subsync-title-row {
             display: flex !important;
@@ -835,50 +951,79 @@ function ensurePickerStyles(): void {
         #${PICKER_ID} .subsync-title {
             font-weight: 700 !important;
             font-size: 15px !important;
-            color: #ffffff !important;
+            color: #f8fafc !important;
         }
         #${PICKER_ID} #stremio-subsync-anchor-badge {
-            font-size: 12px !important;
+            font-size: 11.5px !important;
             font-weight: 600 !important;
-            padding: 2px 8px !important;
+            padding: 2px 9px !important;
             border-radius: 999px !important;
-            background: rgba(123, 91, 245, 0.28) !important;
-            border: 1px solid rgba(139, 116, 255, 0.48) !important;
+            background: rgba(123, 91, 245, 0.24) !important;
+            border: 1px solid rgba(167, 139, 250, 0.42) !important;
             color: #e4dcff !important;
             font-variant-numeric: tabular-nums !important;
         }
         #${PICKER_ID} #stremio-subsync-subtitle-meta {
             font-size: 12px !important;
-            color: rgba(255, 255, 255, 0.56) !important;
-            margin-top: 3px !important;
+            color: rgba(203, 198, 232, 0.68) !important;
+            margin-top: 2px !important;
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
         }
         #${PICKER_ID} #stremio-subsync-close {
-            width: 30px !important;
-            height: 30px !important;
+            width: 32px !important;
+            height: 32px !important;
             padding: 0 !important;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
-            background: rgba(255, 255, 255, 0.08) !important;
+            background: rgba(255, 255, 255, 0.07) !important;
             border: 1px solid rgba(255, 255, 255, 0.08) !important;
-            color: #ffffff !important;
+            color: rgba(244, 243, 255, 0.85) !important;
             border-radius: 999px !important;
             cursor: pointer !important;
-            font-size: 18px !important;
             flex: 0 0 auto !important;
-            transition: background 0.14s ease !important;
+            transition: background 0.14s ease, color 0.14s ease !important;
         }
         #${PICKER_ID} #stremio-subsync-close:hover {
-            background: rgba(255, 255, 255, 0.18) !important;
+            background: rgba(255, 255, 255, 0.15) !important;
+            color: #ffffff !important;
+        }
+        #${PICKER_ID} #stremio-subsync-close svg {
+            width: 15px !important;
+            height: 15px !important;
+            display: block !important;
         }
         #${PICKER_ID} #stremio-subsync-slot-tabs {
             flex: 0 0 auto !important;
             display: none;
-            gap: 8px !important;
+            gap: 6px !important;
             padding: 10px 18px 0 !important;
+        }
+        #${PICKER_ID} .subsync-slot-tab {
+            flex: 1 1 0 !important;
+            padding: 7px 12px !important;
+            border-radius: 999px !important;
+            border: 1px solid rgba(255, 255, 255, 0.08) !important;
+            background: rgba(255, 255, 255, 0.04) !important;
+            color: rgba(226, 223, 245, 0.72) !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+            cursor: pointer !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+            transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease !important;
+        }
+        #${PICKER_ID} .subsync-slot-tab:hover {
+            background: rgba(255, 255, 255, 0.09) !important;
+            color: #ffffff !important;
+        }
+        #${PICKER_ID} .subsync-slot-tab.is-active {
+            border-color: rgba(167, 139, 250, 0.58) !important;
+            background: rgba(123, 91, 245, 0.28) !important;
+            color: #ffffff !important;
         }
         #${PICKER_ID} #stremio-subsync-toolbar {
             flex: 0 0 auto !important;
@@ -887,49 +1032,68 @@ function ensurePickerStyles(): void {
             gap: 10px !important;
             padding: 12px 18px 10px !important;
         }
-        #${PICKER_ID} #stremio-subsync-search {
+        #${PICKER_ID} .subsync-search-wrap {
             flex: 1 1 auto !important;
             min-width: 0 !important;
-            height: 34px !important;
-            padding: 0 12px !important;
-            border-radius: 9px !important;
-            border: 1px solid rgba(255, 255, 255, 0.14) !important;
-            background: rgba(255, 255, 255, 0.06) !important;
+            position: relative !important;
+            display: flex !important;
+            align-items: center !important;
+        }
+        #${PICKER_ID} .subsync-search-icon {
+            position: absolute !important;
+            left: 12px !important;
+            width: 14px !important;
+            height: 14px !important;
+            color: rgba(203, 198, 232, 0.5) !important;
+            pointer-events: none !important;
+        }
+        #${PICKER_ID} #stremio-subsync-search {
+            width: 100% !important;
+            height: 36px !important;
+            padding: 0 14px 0 34px !important;
+            border-radius: 999px !important;
+            border: 1px solid rgba(255, 255, 255, 0.1) !important;
+            background: rgba(255, 255, 255, 0.055) !important;
             color: #ffffff !important;
             font-size: 13px !important;
             outline: none !important;
+            transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease !important;
         }
         #${PICKER_ID} #stremio-subsync-search:focus {
-            border-color: rgba(139, 116, 255, 0.72) !important;
-            background: rgba(255, 255, 255, 0.09) !important;
+            border-color: rgba(167, 139, 250, 0.68) !important;
+            background: rgba(255, 255, 255, 0.085) !important;
+            box-shadow: 0 0 0 2px rgba(123, 91, 245, 0.2) !important;
         }
         #${PICKER_ID} #stremio-subsync-search::placeholder {
-            color: rgba(255, 255, 255, 0.42) !important;
+            color: rgba(203, 198, 232, 0.44) !important;
         }
         #${PICKER_ID} #stremio-subsync-window-group {
-            display: flex;
+            display: inline-flex;
             align-items: center !important;
-            gap: 4px !important;
+            gap: 2px !important;
+            padding: 3px !important;
+            border-radius: 999px !important;
+            background: rgba(255, 255, 255, 0.05) !important;
+            border: 1px solid rgba(255, 255, 255, 0.08) !important;
             flex: 0 0 auto !important;
         }
         #${PICKER_ID} .subsync-pill-btn {
-            padding: 6px 10px !important;
-            border-radius: 8px !important;
-            border: 1px solid rgba(255, 255, 255, 0.12) !important;
-            background: rgba(255, 255, 255, 0.06) !important;
-            color: #d4d4d8 !important;
-            font-size: 12px !important;
+            padding: 5px 10px !important;
+            border-radius: 999px !important;
+            border: 1px solid transparent !important;
+            background: transparent !important;
+            color: rgba(226, 223, 245, 0.68) !important;
+            font-size: 11.5px !important;
             font-weight: 600 !important;
             cursor: pointer !important;
             transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease !important;
         }
         #${PICKER_ID} .subsync-pill-btn:hover {
-            background: rgba(255, 255, 255, 0.12) !important;
             color: #ffffff !important;
         }
         #${PICKER_ID} .subsync-pill-btn.is-active {
-            border-color: rgba(139, 116, 255, 0.8) !important;
-            background: rgba(123, 91, 245, 0.3) !important;
+            border-color: rgba(167, 139, 250, 0.5) !important;
+            background: rgba(123, 91, 245, 0.34) !important;
             color: #ffffff !important;
         }
         #${PICKER_ID} #stremio-subsync-anchor-bar {
@@ -942,40 +1106,44 @@ function ensurePickerStyles(): void {
         }
         #${PICKER_ID} .subsync-anchor-label {
             font-size: 12px !important;
-            color: rgba(255, 255, 255, 0.56) !important;
+            color: rgba(203, 198, 232, 0.6) !important;
         }
         #${PICKER_ID} .subsync-segment-group {
             display: inline-flex !important;
             align-items: center !important;
             gap: 2px !important;
-            padding: 2px !important;
-            border-radius: 8px !important;
-            background: rgba(255, 255, 255, 0.06) !important;
-            border: 1px solid rgba(255, 255, 255, 0.1) !important;
+            padding: 3px !important;
+            border-radius: 999px !important;
+            background: rgba(255, 255, 255, 0.05) !important;
+            border: 1px solid rgba(255, 255, 255, 0.08) !important;
         }
         #${PICKER_ID} .subsync-segment-btn {
-            padding: 4px 10px !important;
-            border-radius: 6px !important;
-            border: none !important;
+            padding: 4px 11px !important;
+            border-radius: 999px !important;
+            border: 1px solid transparent !important;
             background: transparent !important;
-            color: rgba(255, 255, 255, 0.68) !important;
+            color: rgba(226, 223, 245, 0.66) !important;
             font-size: 11.5px !important;
             font-weight: 600 !important;
             cursor: pointer !important;
-            transition: background 0.12s ease, color 0.12s ease !important;
+            transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease !important;
         }
         #${PICKER_ID} .subsync-segment-btn:hover {
             color: #ffffff !important;
         }
         #${PICKER_ID} .subsync-segment-btn.is-active {
-            background: rgba(123, 91, 245, 0.36) !important;
+            background: rgba(123, 91, 245, 0.34) !important;
+            border-color: rgba(167, 139, 250, 0.48) !important;
             color: #ffffff !important;
-            box-shadow: 0 0 0 1px rgba(139, 116, 255, 0.55) inset !important;
         }
         #${PICKER_ID} #stremio-subsync-banner {
             flex: 0 0 auto !important;
             display: none;
-            padding: 0 18px 8px !important;
+            margin: 0 18px 8px !important;
+            padding: 7px 12px !important;
+            border-radius: 10px !important;
+            background: rgba(123, 91, 245, 0.12) !important;
+            border: 1px solid rgba(167, 139, 250, 0.22) !important;
             font-size: 12px !important;
             line-height: 1.35 !important;
         }
@@ -985,20 +1153,25 @@ function ensurePickerStyles(): void {
             overflow-y: auto !important;
             padding: 4px 14px 12px 18px !important;
             scrollbar-width: thin !important;
-            scrollbar-color: rgba(255, 255, 255, 0.22) transparent !important;
+            scrollbar-color: rgba(167, 139, 250, 0.28) transparent !important;
         }
         #${PICKER_ID} #stremio-subsync-list::-webkit-scrollbar {
-            width: 6px;
+            width: 5px;
+        }
+        #${PICKER_ID} #stremio-subsync-list::-webkit-scrollbar-button {
+            display: none;
+            width: 0;
+            height: 0;
         }
         #${PICKER_ID} #stremio-subsync-list::-webkit-scrollbar-track {
             background: transparent;
         }
         #${PICKER_ID} #stremio-subsync-list::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.2);
+            background: rgba(167, 139, 250, 0.25);
             border-radius: 999px;
         }
         #${PICKER_ID} #stremio-subsync-list::-webkit-scrollbar-thumb:hover {
-            background: rgba(255, 255, 255, 0.34);
+            background: rgba(167, 139, 250, 0.45);
         }
         #${PICKER_ID} .subsync-cue-row {
             width: 100% !important;
@@ -1006,11 +1179,11 @@ function ensurePickerStyles(): void {
             align-items: center !important;
             justify-content: space-between !important;
             gap: 14px !important;
-            padding: 10px 13px !important;
-            margin: 0 0 7px 0 !important;
-            border-radius: 10px !important;
-            border: 1px solid rgba(255, 255, 255, 0.08) !important;
-            background: rgba(255, 255, 255, 0.035) !important;
+            padding: 10px 14px !important;
+            margin: 0 0 6px 0 !important;
+            border-radius: 13px !important;
+            border: 1px solid rgba(255, 255, 255, 0.055) !important;
+            background: rgba(32, 30, 55, 0.44) !important;
             color: #ffffff !important;
             cursor: pointer !important;
             text-align: left !important;
@@ -1020,8 +1193,8 @@ function ensurePickerStyles(): void {
             margin-bottom: 0 !important;
         }
         #${PICKER_ID} .subsync-cue-row.is-highlighted {
-            border-color: rgba(139, 116, 255, 0.85) !important;
-            background: rgba(123, 91, 245, 0.24) !important;
+            border-color: rgba(167, 139, 250, 0.62) !important;
+            background: rgba(123, 91, 245, 0.22) !important;
         }
         #${PICKER_ID} .subsync-cue-body {
             flex: 1 1 auto !important;
@@ -1030,7 +1203,7 @@ function ensurePickerStyles(): void {
         #${PICKER_ID} .subsync-cue-text {
             font-size: 13.5px !important;
             line-height: 1.42 !important;
-            color: #f4f4f5 !important;
+            color: #f5f3ff !important;
             word-break: break-word !important;
         }
         #${PICKER_ID} .subsync-cue-meta {
@@ -1038,26 +1211,43 @@ function ensurePickerStyles(): void {
             align-items: center !important;
             gap: 6px !important;
             font-size: 11.5px !important;
-            color: rgba(255, 255, 255, 0.48) !important;
+            color: rgba(203, 198, 232, 0.52) !important;
             margin-top: 3px !important;
             font-variant-numeric: tabular-nums !important;
         }
         #${PICKER_ID} .subsync-nearest-tag {
             font-size: 10.5px !important;
             font-weight: 600 !important;
-            padding: 1px 6px !important;
+            padding: 1px 7px !important;
             border-radius: 999px !important;
-            background: rgba(139, 116, 255, 0.24) !important;
+            background: rgba(123, 91, 245, 0.28) !important;
+            border: 1px solid rgba(167, 139, 250, 0.36) !important;
             color: #ddd6fe !important;
         }
         #${PICKER_ID} .subsync-delay-badge {
             flex: 0 0 auto !important;
-            font-size: 12px !important;
+            font-size: 11.5px !important;
             font-weight: 700 !important;
-            padding: 4px 9px !important;
+            padding: 4px 10px !important;
             border-radius: 999px !important;
             font-variant-numeric: tabular-nums !important;
             white-space: nowrap !important;
+            border: 1px solid transparent !important;
+        }
+        #${PICKER_ID} .subsync-delay-badge.is-synced {
+            background: rgba(34, 197, 94, 0.18) !important;
+            border-color: rgba(74, 222, 128, 0.28) !important;
+            color: #86efac !important;
+        }
+        #${PICKER_ID} .subsync-delay-badge.is-early {
+            background: rgba(56, 189, 248, 0.15) !important;
+            border-color: rgba(125, 211, 252, 0.24) !important;
+            color: #7dd3fc !important;
+        }
+        #${PICKER_ID} .subsync-delay-badge.is-late {
+            background: rgba(251, 191, 36, 0.15) !important;
+            border-color: rgba(252, 211, 77, 0.24) !important;
+            color: #fcd34d !important;
         }
         #${PICKER_ID} .subsync-footer {
             flex: 0 0 auto !important;
@@ -1066,39 +1256,48 @@ function ensurePickerStyles(): void {
             justify-content: space-between !important;
             gap: 10px !important;
             flex-wrap: wrap !important;
-            padding: 11px 18px !important;
-            border-top: 1px solid rgba(255, 255, 255, 0.09) !important;
-            background: rgba(255, 255, 255, 0.025) !important;
+            padding: 12px 18px !important;
+            border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+            background: rgba(10, 9, 22, 0.45) !important;
         }
         #${PICKER_ID} #stremio-subsync-current-delay {
-            font-size: 12.5px !important;
-            font-weight: 500 !important;
-            color: rgba(255, 255, 255, 0.76) !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+            color: rgba(226, 223, 245, 0.8) !important;
             font-variant-numeric: tabular-nums !important;
         }
         #${PICKER_ID} .subsync-nudge-group {
-            display: flex !important;
+            display: inline-flex !important;
             align-items: center !important;
-            gap: 6px !important;
+            gap: 4px !important;
+            padding: 3px !important;
+            border-radius: 999px !important;
+            background: rgba(255, 255, 255, 0.05) !important;
+            border: 1px solid rgba(255, 255, 255, 0.08) !important;
         }
         #${PICKER_ID} .subsync-nudge-btn {
-            padding: 5px 9px !important;
-            border-radius: 7px !important;
-            border: 1px solid rgba(255, 255, 255, 0.12) !important;
-            background: rgba(255, 255, 255, 0.07) !important;
-            color: #ffffff !important;
-            font-size: 12px !important;
+            padding: 5px 10px !important;
+            border-radius: 999px !important;
+            border: 1px solid transparent !important;
+            background: transparent !important;
+            color: rgba(244, 243, 255, 0.88) !important;
+            font-size: 11.5px !important;
             font-weight: 600 !important;
             cursor: pointer !important;
             font-variant-numeric: tabular-nums !important;
-            transition: background 0.12s ease !important;
+            transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease !important;
         }
         #${PICKER_ID} .subsync-nudge-btn:hover {
-            background: rgba(255, 255, 255, 0.16) !important;
+            background: rgba(255, 255, 255, 0.12) !important;
+            color: #ffffff !important;
         }
         #${PICKER_ID} .subsync-nudge-btn.is-reset {
-            background: rgba(255, 255, 255, 0.12) !important;
-            border-color: rgba(255, 255, 255, 0.18) !important;
+            background: rgba(123, 91, 245, 0.22) !important;
+            border-color: rgba(167, 139, 250, 0.34) !important;
+            color: #ede9fe !important;
+        }
+        #${PICKER_ID} .subsync-nudge-btn.is-reset:hover {
+            background: rgba(123, 91, 245, 0.36) !important;
         }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -1148,20 +1347,41 @@ function ensurePickerElement(): HTMLDivElement {
 
     pickerEl.innerHTML = `
         <div class="subsync-header">
-            <div style="min-width:0;flex:1;">
-                <div class="subsync-title-row">
-                    <span class="subsync-title">Sync Subtitle to Line</span>
-                    <span id="stremio-subsync-anchor-badge"></span>
+            <div class="subsync-head-left">
+                <span class="subsync-head-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                        <path d="M3 3v5h5"/>
+                        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                        <path d="M16 16h5v5"/>
+                    </svg>
+                </span>
+                <div style="min-width:0;flex:1;">
+                    <div class="subsync-title-row">
+                        <span class="subsync-title">Sync Subtitle</span>
+                        <span id="stremio-subsync-anchor-badge"></span>
+                    </div>
+                    <div id="stremio-subsync-subtitle-meta">Click the exact line you just heard</div>
                 </div>
-                <div id="stremio-subsync-subtitle-meta">Click the exact line you just heard</div>
             </div>
-            <button type="button" id="stremio-subsync-close" title="Close (Esc)">&times;</button>
+            <button type="button" id="stremio-subsync-close" aria-label="Close">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18"/>
+                    <line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+            </button>
         </div>
 
         <div id="stremio-subsync-slot-tabs"></div>
 
         <div id="stremio-subsync-toolbar">
-            <input id="stremio-subsync-search" type="text" placeholder="Filter lines (searches entire subtitle)..." autocomplete="off" spellcheck="false" />
+            <div class="subsync-search-wrap">
+                <svg class="subsync-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input id="stremio-subsync-search" type="text" placeholder="Filter lines (searches entire track)..." autocomplete="off" spellcheck="false" />
+            </div>
             <div id="stremio-subsync-window-group">
                 <button type="button" class="subsync-pill-btn" data-subsync-window="20s">&plusmn;20s</button>
                 <button type="button" class="subsync-pill-btn" data-subsync-window="60s">&plusmn;60s</button>
@@ -1171,8 +1391,8 @@ function ensurePickerElement(): HTMLDivElement {
         </div>
 
         <div id="stremio-subsync-anchor-bar">
-            <span class="subsync-anchor-label">Sync playback time to:</span>
-            <div class="subsync-segment-group" title="Use Line start if you paused when the line began; Line end if you just heard it finish">
+            <span class="subsync-anchor-label">Sync playback time to</span>
+            <div class="subsync-segment-group">
                 <button type="button" class="subsync-segment-btn" data-subsync-edge="start">Line start</button>
                 <button type="button" class="subsync-segment-btn" data-subsync-edge="end">Line end</button>
             </div>
@@ -1446,16 +1666,11 @@ function renderCueList(autoScrollToClosest: boolean): void {
         const isClosest = i === filtered.closestIndex && !searchQuery.trim();
         const isSyncedNow = Math.abs(item.deltaFromCurrent) < 0.15;
         const badgeText = isSyncedNow ? 'Synced' : formatDelaySeconds(item.resultingDelay);
-        const badgeBg = isSyncedNow
-            ? 'rgba(34, 197, 94, 0.22)'
+        const badgeVariant = isSyncedNow
+            ? 'is-synced'
             : item.resultingDelay < 0
-                ? 'rgba(56, 189, 248, 0.18)'
-                : 'rgba(251, 191, 36, 0.18)';
-        const badgeColor = isSyncedNow
-            ? '#86efac'
-            : item.resultingDelay < 0
-                ? '#7dd3fc'
-                : '#fcd34d';
+                ? 'is-early'
+                : 'is-late';
         const tsText = item.effectiveEnd > item.effectiveStart + 0.05
             ? `${formatSubtitleTimestamp(item.effectiveStart)} – ${formatSubtitleTimestamp(item.effectiveEnd)}`
             : formatSubtitleTimestamp(item.effectiveStart);
@@ -1470,7 +1685,7 @@ function renderCueList(autoScrollToClosest: boolean): void {
                         ${isClosest ? '<span class="subsync-nearest-tag">Nearest</span>' : ''}
                     </div>
                 </div>
-                <span class="subsync-delay-badge" style="background:${badgeBg};color:${badgeColor};">${escapeHtml(badgeText)}</span>
+                <span class="subsync-delay-badge ${badgeVariant}">${escapeHtml(badgeText)}</span>
             </button>
         `;
     }
@@ -1527,7 +1742,7 @@ function renderPicker(autoScrollToClosest: boolean): void {
             slotTabsEl.innerHTML = availableTargets
                 .map((opt) => {
                     const active = opt.kind === target.kind;
-                    return `<button type="button" data-subsync-target="${opt.kind}" style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid ${active ? 'rgba(139,116,255,0.7)' : 'rgba(255,255,255,0.1)'};background:${active ? 'rgba(123,91,245,0.28)' : 'rgba(255,255,255,0.04)'};color:#fff;font-size:0.78rem;font-weight:${active ? '700' : '500'};cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(opt.tabLabel)}</button>`;
+                    return `<button type="button" class="subsync-slot-tab${active ? ' is-active' : ''}" data-subsync-target="${opt.kind}">${escapeHtml(opt.tabLabel)}</button>`;
                 })
                 .join('');
             slotTabsEl.querySelectorAll<HTMLButtonElement>('[data-subsync-target]').forEach((btn) => {
@@ -1823,15 +2038,32 @@ function getSubtitlesMenuElement(): HTMLElement | null {
     );
 }
 
-function findSyncButtonHost(menu: HTMLElement): HTMLElement {
+function findSyncButtonPlacement(menu: HTMLElement): { host: HTMLElement; before: Element | null; compact: boolean } {
+    // 1. Desktop Subtitles Settings column: place cleanly inside padded scrollable settings-list
+    //    right at the top (after native sync-actions if present) so left/right edges align 1:1 with Delay/Size/Position pills.
+    const settingsList = menu.querySelector<HTMLElement>('[class*="subtitles-settings-container-"] [class*="settings-list-"]')
+        || menu.querySelector<HTMLElement>('[class*="settings-list-"]');
+    if (settingsList && menu.contains(settingsList)) {
+        const nativeSyncActions = settingsList.querySelector(':scope > [class*="sync-actions-"]');
+        const before = nativeSyncActions ? nativeSyncActions.nextElementSibling : settingsList.firstElementChild;
+        return { host: settingsList, before, compact: false };
+    }
+
+    // 2. Compact/sheet Subtitles menu layout: place inside sync-row
+    const syncRow = menu.querySelector<HTMLElement>('[class*="sync-row-"]');
+    if (syncRow && menu.contains(syncRow)) {
+        return { host: syncRow, before: null, compact: true };
+    }
+
+    // 3. Fallback
     const settingsCol =
         menu.querySelector<HTMLElement>('[class*="subtitles-settings-container-"]') ||
         menu.querySelector<HTMLElement>('[class*="settings-container-"]') ||
         menu.querySelector<HTMLElement>('[class*="discrete-input-"]')?.parentElement?.parentElement;
     if (settingsCol && menu.contains(settingsCol)) {
-        return settingsCol;
+        return { host: settingsCol, before: null, compact: false };
     }
-    return menu;
+    return { host: menu, before: null, compact: false };
 }
 
 function injectMenuSyncButton(): void {
@@ -1840,46 +2072,26 @@ function injectMenuSyncButton(): void {
     if (!menu) return;
     if (menu.querySelector(`#${MENU_BTN_ID}`)) return;
 
-    const host = findSyncButtonHost(menu);
+    ensurePickerStyles();
+    const { host, before, compact } = findSyncButtonPlacement(menu);
     const btn = document.createElement('button');
     btn.id = MENU_BTN_ID;
     btn.type = 'button';
-    btn.title = 'Sync subtitle delay to the line you just heard (Ctrl+Shift+S)';
-    Object.assign(btn.style, {
-        width: '100%',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: '8px',
-        marginTop: '10px',
-        padding: '9px 12px',
-        borderRadius: '10px',
-        border: '1px solid rgba(139, 116, 255, 0.48)',
-        background: 'rgba(123, 91, 245, 0.24)',
-        color: '#ffffff',
-        fontSize: '0.86rem',
-        fontWeight: '600',
-        cursor: 'pointer',
-        boxSizing: 'border-box',
-        transition: 'background 0.15s ease, border-color 0.15s ease',
-    });
+    btn.setAttribute('aria-label', 'Sync Subtitle (Ctrl+Shift+S)');
+    if (compact) btn.classList.add('is-compact-row');
 
     btn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true" style="flex-shrink:0;">
-            <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
-        </svg>
-        <span>Sync Subtitle</span>
-        <span style="font-size:0.71rem;opacity:0.72;margin-left:auto;">Ctrl+Shift+S</span>
+        <span class="subsync-menu-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                <path d="M3 3v5h5"/>
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                <path d="M16 16h5v5"/>
+            </svg>
+        </span>
+        <span class="subsync-menu-label">Sync Subtitle</span>
+        <span class="subsync-menu-kbd">Ctrl+Shift+S</span>
     `;
-
-    btn.addEventListener('mouseenter', () => {
-        btn.style.background = 'rgba(123, 91, 245, 0.38)';
-        btn.style.borderColor = 'rgba(167, 139, 250, 0.8)';
-    });
-    btn.addEventListener('mouseleave', () => {
-        btn.style.background = 'rgba(123, 91, 245, 0.24)';
-        btn.style.borderColor = 'rgba(139, 116, 255, 0.48)';
-    });
 
     const triggerSync = (e: Event) => {
         e.preventDefault();
@@ -1895,7 +2107,11 @@ function injectMenuSyncButton(): void {
         }
     }, true);
 
-    host.appendChild(btn);
+    if (before && before.parentElement === host) {
+        host.insertBefore(btn, before);
+    } else {
+        host.appendChild(btn);
+    }
 }
 
 function scheduleMenuEnhance(): void {

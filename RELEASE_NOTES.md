@@ -1,2 +1,2 @@
-- [fixed] Player bar Cast button no longer inherits a disabled state from neighboring buttons and is always crisp and clickable.
-- [improved] Replaced the Cast button icon with a distinct outlined Cast ID Card SVG so it no longer matches the Watch Party icon.
+- [fixed] Repositioned the player Sync Subtitle button cleanly inside the Subtitles Settings pill list so it aligns with Delay, Size, and Vertical Position without overlapping edges or scrollbars.
+- [improved] Redesigned the Sync Subtitle picker modal with Violet Rim Acrylic glass, pill-shaped inputs and toggles, clean delay badges, and a thin modern scrollbar matching the rest of iMBerio.
