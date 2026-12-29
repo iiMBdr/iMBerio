@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.6
+ * @version 3.2.7
  * @author iiMBdr
  * @default true
- * @changelog Added 88px circular Spotlight profile avatar on the top-left of My Calendar and Friend Calendar headers with click-to-zoom lightbox preview.
+ * @changelog Made the top-right Watch Streak badge persistent across every stacked route navbar with instant microtask mounting so it never flickers or disappears when switching tabs.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -13270,21 +13270,24 @@
     let wasOnPlayerRoute = /^#\/player(\/|$)/i.test(location.hash || "");
     let playerLeaveSyncTimer = null;
 
-    function findVisibleFullscreenNavTarget() {
+    function findAllFullscreenNavTargets() {
         const navbars = Array.from(document.querySelectorAll('[class*="horizontal-nav-bar-container-"]'));
+        const targets = [];
         for (let i = navbars.length - 1; i >= 0; i--) {
             const nav = navbars[i];
-            if (!isElementVisible(nav)) continue;
             const btns = nav.querySelector('[class*="buttons-container-"]');
-            if (!btns || !isElementVisible(btns)) continue;
-            const fsBtn = btns.querySelector(
-                '[title="Enter fullscreen mode"], [title="Exit fullscreen mode"], [data-orig-title="Enter fullscreen mode"], [data-orig-title="Exit fullscreen mode"], [aria-label="Enter fullscreen mode"], [aria-label="Exit fullscreen mode"]'
-            );
+            if (!btns) continue;
+            const fsBtn =
+                btns.querySelector(
+                    '[title="Enter fullscreen mode"], [title="Exit fullscreen mode"], [data-orig-title="Enter fullscreen mode"], [data-orig-title="Exit fullscreen mode"], [aria-label="Enter fullscreen mode"], [aria-label="Exit fullscreen mode"]'
+                ) ||
+                btns.querySelector(':scope > [class*="button-container-"]:has(svg path[d^="M406.5 311.9v95.8h-95"])') ||
+                btns.querySelector(':scope > [class*="button-container-"]:has(svg path[d^="M310.7 407.7v-95.8h95"])');
             if (fsBtn && fsBtn.parentElement === btns) {
-                return { container: btns, fsBtn };
+                targets.push({ container: btns, fsBtn });
             }
         }
-        return null;
+        return targets;
     }
 
     const TOOLTIP_SUPPRESS_SELECTOR =
@@ -13330,44 +13333,54 @@
             return;
         }
 
-        const target = findVisibleFullscreenNavTarget();
-        if (!target) return;
+        const targets = findAllFullscreenNavTargets();
+        if (targets.length === 0) return;
 
-        // Remove stale badges mounted inside hidden inactive route navbars
-        document.querySelectorAll(`.${STREAK_BADGE_CLASS}`).forEach((el) => {
-            if (el.parentElement !== target.container) el.remove();
-        });
-
-        let badge = target.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`);
         const tip = `${activeCount}-day watch streak${liveStreakData.longest > activeCount ? ` · Best: ${liveStreakData.longest}d` : ""} · Click for watch stats`;
-        if (!badge) {
-            badge = document.createElement("button");
-            badge.type = "button";
-            badge.className = STREAK_BADGE_CLASS;
-            badge.addEventListener("click", (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                prefs.tab = "stats";
-                state.heroInsightsExpanded = false;
-                savePrefs();
-                if (isCalendarRoute()) {
-                    render();
-                } else {
-                    location.hash = "#/calendar";
-                }
-            });
-            target.container.insertBefore(badge, target.fsBtn);
-        } else if (badge.nextElementSibling !== target.fsBtn) {
-            target.container.insertBefore(badge, target.fsBtn);
-        }
-
         const labelText = String(activeCount);
-        if (badge.dataset.count !== labelText) {
-            badge.dataset.count = labelText;
-            badge.innerHTML = `${STREAK_FLAME_SVG}<span>${labelText}</span>`;
+
+        // Keep a persistent streak badge mounted in EVERY stacked route navbar so switching tabs never flickers
+        for (let i = 0; i < targets.length; i++) {
+            const target = targets[i];
+            let badge = target.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`);
+            if (!badge) {
+                badge = document.createElement("button");
+                badge.type = "button";
+                badge.className = STREAK_BADGE_CLASS;
+                badge.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    prefs.tab = "stats";
+                    state.heroInsightsExpanded = false;
+                    savePrefs();
+                    if (isCalendarRoute()) {
+                        render();
+                    } else {
+                        location.hash = "#/calendar";
+                    }
+                });
+                target.container.insertBefore(badge, target.fsBtn);
+            } else if (badge.nextElementSibling !== target.fsBtn) {
+                target.container.insertBefore(badge, target.fsBtn);
+            }
+
+            if (badge.dataset.count !== labelText) {
+                badge.dataset.count = labelText;
+                badge.innerHTML = `${STREAK_FLAME_SVG}<span>${labelText}</span>`;
+            }
+            badge.removeAttribute("title");
+            badge.setAttribute("aria-label", tip);
         }
-        badge.removeAttribute("title");
-        badge.setAttribute("aria-label", tip);
+    }
+
+    let streakMicroQueued = false;
+    function queueImmediateStreakSync() {
+        if (streakMicroQueued) return;
+        streakMicroQueued = true;
+        Promise.resolve().then(() => {
+            streakMicroQueued = false;
+            syncNavbarStreakBadge();
+        });
     }
 
     async function refreshBackgroundStreakFromTrakt() {
@@ -13404,14 +13417,15 @@
             playerLeaveSyncTimer = setTimeout(() => void refreshBackgroundStreakFromTrakt(), 6000);
         }
         wasOnPlayerRoute = nowPlayer;
+        syncNavbarStreakBadge();
+        queueImmediateStreakSync();
         scheduleMountCheck();
     });
     const observer = new MutationObserver(() => {
         if (liveStreakData.count >= 1 && !/^#\/player(\/|$)/i.test(location.hash || "")) {
-            const target = findVisibleFullscreenNavTarget();
-            if (target && !target.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`)) {
-                scheduleMountCheck();
-                return;
+            const targets = findAllFullscreenNavTargets();
+            if (targets.some((t) => !t.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`))) {
+                queueImmediateStreakSync();
             }
         }
         if (isCalendarRoute()) {
