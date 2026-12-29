@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.5.0
+ * @version 2.5.1
  * @author iiMBdr
  * @default false
- * @changelog Fixed Plugins occasionally showing the Settings Interface page when switching tabs, and made switching between Settings, Addons, and Plugins instant without reloading the frame, Plugins list, or scroll position.
+ * @changelog Fixed the persistent 16:9 sheet frame covering Settings, Addons, and Plugins content due to Stremio's #app and .routes-container stacking context.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -523,6 +523,16 @@
             [class*="vertical-nav-bar"] a[href="#/settings"],
             [class*="vertical-nav-bar"] a[href^="#/settings/"] {
                 display: none !important;
+            }
+
+            /* Lift Stremio's #app and .routes-container out of z-index:0 stacking contexts while the popup
+               is open so .route-container (z-index:40) paints cleanly ABOVE #imberio-rm-shell-host (z-index:38)
+               and BELOW #imberio-rm-header-host (z-index:45) without inserting foreign nodes into React! */
+            html.imberio-route-modal-active body #app,
+            html.imberio-route-modal-active .routes-container,
+            html.imberio-rm-finishing body #app,
+            html.imberio-rm-finishing .routes-container {
+                z-index: auto !important;
             }
 
             /* Keep snapshotted underlying route continuously display:block so Chromium NEVER
