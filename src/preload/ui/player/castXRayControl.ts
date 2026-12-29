@@ -34,6 +34,7 @@ import { mpvPlayerAPI } from "../../api/mpvPlayer";
 import { getMpvPlaybackState, subscribeMpvPlayback } from "../mpvPlaybackState";
 import { isEmbeddedMpvEnabled } from "../mpvShellBridge";
 import { pushEscLayer, removeEscLayer } from "../escKeyManager";
+import { hideNativeTooltip } from "../nativeTooltip";
 
 const STYLE_ID = "imberio-xray-styles";
 const BAR_BTN_ID = "imberio-xray-bar-btn";
@@ -299,39 +300,56 @@ function ensureStyles(): void {
 
         /* Detail page circular action button (between Track & Share) */
         #${DETAIL_BTN_ID} {
-            width: 48px;
-            height: 48px;
-            min-width: 48px;
-            min-height: 48px;
-            border-radius: 50%;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            background: rgba(255, 255, 255, 0.08);
-            color: rgba(255, 255, 255, 0.88);
+            width: 3.5rem;
+            height: 3.5rem;
+            min-width: 3.5rem;
+            min-height: 3.5rem;
+            border-radius: 999px;
+            border: 0;
+            background-color: var(--surface-background-color, rgba(255, 255, 255, 0.05));
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
+            color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
             display: inline-flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
             flex-shrink: 0;
-            transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+            transition: background-color 150ms cubic-bezier(0.2, 0.7, 0.2, 1), color 150ms ease, box-shadow 150ms ease;
             outline: none;
             padding: 0;
         }
-        #${DETAIL_BTN_ID}:hover {
-            background: rgba(255, 255, 255, 0.16);
-            border-color: rgba(255, 255, 255, 0.18);
+        #${DETAIL_BTN_ID}:hover,
+        #${DETAIL_BTN_ID}:focus-visible {
+            background-color: color-mix(in srgb, var(--foreground-color-primary, #ffffff) 10%, transparent);
             color: #ffffff;
         }
         #${DETAIL_BTN_ID}.is-active {
-            background: rgba(123, 91, 245, 0.3);
-            border-color: rgba(167, 139, 250, 0.65);
+            background-color: rgba(123, 91, 245, 0.3);
             color: #ede9fe;
             box-shadow: 0 0 18px rgba(123, 91, 245, 0.32);
         }
         #${DETAIL_BTN_ID} svg {
-            width: 21px;
-            height: 21px;
+            width: 1.375rem;
+            height: 1.375rem;
+            opacity: 0.9;
             display: block;
             pointer-events: none;
+            transition: opacity 150ms ease, transform 150ms cubic-bezier(0.2, 0.7, 0.2, 1);
+        }
+        #${DETAIL_BTN_ID}:hover svg {
+            opacity: 1;
+        }
+        #${DETAIL_BTN_ID}:active svg {
+            transform: scale(0.86);
+        }
+        @media only screen and (max-width: 800px), only screen and (min-width: 801px) and (max-height: 500px) {
+            #${DETAIL_BTN_ID} {
+                width: 3rem;
+                height: 3rem;
+                min-width: 3rem;
+                min-height: 3rem;
+            }
         }
 
         /* Acrylic Pause Strip (positioned cleanly BELOW player top-left back button & title) */
@@ -1379,7 +1397,7 @@ function findActiveDetailActionBar(): { container: HTMLElement; shareBtn: HTMLEl
     for (let i = candidates.length - 1; i >= 0; i--) {
         const sec = candidates[i];
         if (!isElementVisible(sec)) continue;
-        const groups = sec.querySelectorAll(':scope > div[role="group"]');
+        const groups = sec.querySelectorAll(':scope > div[role="group"]:not(.tvtc-detail-pill-group)');
         if (groups.length === 0) continue;
 
         const shareBtn =
@@ -1410,12 +1428,16 @@ function ensureDetailActionButton(): void {
         btn.id = DETAIL_BTN_ID;
         btn.type = "button";
         btn.setAttribute("aria-label", "Cast & Info");
+        btn.setAttribute("data-imberio-tooltip", "Cast & Info");
         btn.innerHTML = CAST_ICON_SVG;
         btn.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
+            hideNativeTooltip();
             toggleDrawer();
         });
+    } else if (!btn.getAttribute("data-imberio-tooltip")) {
+        btn.setAttribute("data-imberio-tooltip", "Cast & Info");
     }
 
     // Match exact height/width of the adjacent Share button so it sits flush in the action bar

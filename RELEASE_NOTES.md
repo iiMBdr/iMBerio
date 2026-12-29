@@ -1,2 +1,2 @@
-- [fixed] Removed Stremio's horizontal scroll fade mask shadow from the Library "Last Watched" pill and added clean spacing + matched height (`2.75rem`) for the circular sort dropdown button.
-- [changed] Simplified app versioning to `2.8.0` with base-10 rollover (`x.y.9 -> x.(y+1).0`, `x.9.9 -> (x+1).0.0`) enforced by `scripts/bump-version.js` and GitHub Actions.
+- [added] Native Stremio-styled purple hover tooltip portal (`[data-imberio-tooltip]`) for injected Detail page buttons including Cast & Info, Trakt Comments, and Trakt Status.
+- [changed] Matched Detail page Cast & Info circular button styling (`3.5rem`, translucent surface, active press scale) seamlessly to Stremio's native action buttons.

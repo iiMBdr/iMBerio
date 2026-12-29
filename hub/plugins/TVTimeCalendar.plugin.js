@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.7
+ * @version 3.2.8
  * @author iiMBdr
  * @default true
- * @changelog Made the top-right Watch Streak badge persistent across every stacked route navbar with instant microtask mounting so it never flickers or disappears when switching tabs.
+ * @changelog Merged Detail page Trakt Comments and Trakt Status into one native pill group matching Library/Watched, eliminated hover-lift compositor ghost shadows on Trailer, and wired Stremio's native purple hover tooltips.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4059,51 +4059,80 @@
                 overflow: hidden;
                 display: block;
             }
-            /* Native-matched Detail Page Trakt Comments & Status Action Buttons */
+            /* Native-matched Detail Page Trakt Comments & Status Merged Pill Group */
+            .tvtc-detail-pill-group {
+                position: relative;
+                flex: none;
+                display: inline-flex;
+                align-items: center;
+                border-radius: 999px;
+                overflow: visible;
+                transform: none !important;
+            }
+            .tvtc-detail-pill-group.tvtc-fallback-group {
+                height: 3.5rem;
+                background-color: var(--surface-background-color, rgba(255, 255, 255, 0.05));
+                backdrop-filter: blur(5px);
+                -webkit-backdrop-filter: blur(5px);
+            }
+            .tvtc-detail-pill-item,
             .tvtc-detail-comments-btn,
             .tvtc-detail-status-btn {
                 position: relative;
                 flex: none;
+                width: 3.5rem;
+                height: 3.5rem;
+                padding: 0;
+                margin: 0;
+                border: 0 !important;
+                border-radius: 999px !important;
+                background: transparent !important;
+                backdrop-filter: none !important;
+                -webkit-backdrop-filter: none !important;
+                box-shadow: none !important;
+                transform: none !important;
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
                 cursor: pointer;
                 user-select: none;
                 outline: none;
-                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.92));
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
+                transition: background-color 0.15s cubic-bezier(0.2, 0.7, 0.2, 1), color 0.15s ease;
             }
-            .tvtc-detail-comments-btn.tvtc-fallback-round,
-            .tvtc-detail-status-btn.tvtc-fallback-round {
-                width: 3.5rem;
-                height: 3.5rem;
-                padding: 0;
-                border-radius: 999px;
-                background-color: var(--surface-background-color, rgba(255, 255, 255, 0.08));
-                backdrop-filter: blur(5px);
-                transition: background-color 0.15s ease;
-            }
-            .tvtc-detail-comments-btn.tvtc-fallback-round:hover,
-            .tvtc-detail-comments-btn.tvtc-fallback-round:focus-visible,
-            .tvtc-detail-status-btn.tvtc-fallback-round:hover,
-            .tvtc-detail-status-btn.tvtc-fallback-round:focus-visible {
-                background-color: rgba(255, 255, 255, 0.16);
+            .tvtc-detail-pill-item:hover,
+            .tvtc-detail-pill-item:focus-visible,
+            .tvtc-detail-comments-btn:hover,
+            .tvtc-detail-comments-btn:focus-visible,
+            .tvtc-detail-status-btn:hover,
+            .tvtc-detail-status-btn:focus-visible {
+                background-color: color-mix(in srgb, var(--foreground-color-primary, #ffffff) 10%, transparent) !important;
+                transform: none !important;
+                box-shadow: none !important;
             }
             .tvtc-detail-comments-btn svg,
             .tvtc-detail-status-btn svg {
                 flex: none;
                 width: 1.375rem;
                 height: 1.375rem;
-                opacity: 0.9;
-                transition: opacity 0.15s ease, transform 0.15s ease;
+                opacity: 0.82;
+                pointer-events: none;
+                transition: opacity 0.15s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.15s cubic-bezier(0.2, 0.7, 0.2, 1);
             }
             .tvtc-detail-comments-btn:hover svg,
-            .tvtc-detail-status-btn:hover svg {
+            .tvtc-detail-comments-btn:focus-visible svg,
+            .tvtc-detail-status-btn:hover svg,
+            .tvtc-detail-status-btn:focus-visible svg {
                 opacity: 1;
+            }
+            .tvtc-detail-comments-btn:active svg,
+            .tvtc-detail-status-btn:active svg {
+                transform: scale(0.86);
             }
             .tvtc-status-indicator {
                 position: absolute;
-                top: 7px;
-                right: 7px;
+                top: 10px;
+                right: 10px;
                 width: 9px;
                 height: 9px;
                 border-radius: 50%;
@@ -4115,32 +4144,52 @@
             .tvtc-status-indicator.is-watching { background: #a78bfa; box-shadow: 0 0 8px rgba(167, 139, 250, 0.75); }
             .tvtc-status-indicator.is-watchlist { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); }
             .tvtc-status-indicator.is-dropped { background: #fb7185; box-shadow: 0 0 8px rgba(251, 113, 133, 0.75); }
-            .tvtc-detail-comments-btn .tvtc-native-tip,
-            .tvtc-detail-status-btn .tvtc-native-tip {
-                position: absolute;
-                bottom: calc(100% + 10px);
-                left: 50%;
-                transform: translateX(-50%) translateY(4px);
-                padding: 5px 10px;
-                border-radius: 7px;
-                background: rgba(14, 14, 24, 0.94);
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                color: #f3f4f6;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-                font-size: 12px;
-                font-weight: 600;
+            @media only screen and (max-width: 800px), only screen and (min-width: 801px) and (max-height: 500px) {
+                .tvtc-detail-pill-group.tvtc-fallback-group {
+                    height: 3rem;
+                }
+                .tvtc-detail-pill-item,
+                .tvtc-detail-comments-btn,
+                .tvtc-detail-status-btn {
+                    width: 3rem;
+                    height: 3rem;
+                }
+                .tvtc-status-indicator {
+                    top: 8px;
+                    right: 8px;
+                }
+            }
+            #imberio-native-tooltip {
+                position: fixed;
+                top: -9999px;
+                left: -9999px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                height: 2.5rem;
+                padding: 0 1.5rem;
+                background-color: var(--modal-background-color, #0f0d20);
+                border-radius: var(--border-radius, 0.75rem);
+                box-shadow: var(--outer-glow, 0px 0px 15px color-mix(in srgb, var(--accent-background-color, #7b5bf5) 37%, transparent));
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
+                font-family: inherit;
+                font-size: 1rem;
+                font-weight: 400;
+                line-height: 1;
                 white-space: nowrap;
                 pointer-events: none;
+                user-select: none;
+                z-index: 99990;
                 opacity: 0;
-                box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
-                transition: opacity 0.15s ease, transform 0.15s ease;
-                z-index: 50;
+                transition: opacity 0.1s ease-out;
             }
-            .tvtc-detail-comments-btn:hover .tvtc-native-tip,
-            .tvtc-detail-comments-btn:focus-visible .tvtc-native-tip,
-            .tvtc-detail-status-btn:hover .tvtc-native-tip,
-            .tvtc-detail-status-btn:focus-visible .tvtc-native-tip {
-                display: none !important;
+            #imberio-native-tooltip.is-active {
+                opacity: 1;
+            }
+            @media only screen and (max-width: 1000px) {
+                #imberio-native-tooltip {
+                    display: none !important;
+                }
             }
             #tvtc-status-popover-host {
                 position: fixed;
@@ -11760,7 +11809,7 @@
         for (let i = candidates.length - 1; i >= 0; i--) {
             const sec = candidates[i];
             if (!isElementVisible(sec)) continue;
-            const groups = Array.from(sec.querySelectorAll(':scope > div[role="group"]'));
+            const groups = Array.from(sec.querySelectorAll(':scope > div[role="group"]:not(.tvtc-detail-pill-group)'));
             if (groups.length > 0) {
                 // Find the rating group (the one containing heart/thumbs-up, or the last group)
                 let heartGroup = groups.find((g) => {
@@ -12699,51 +12748,118 @@
         const bar = findActiveDetailActionsBar();
         if (!bar) return;
 
-        const existing = bar.container.querySelector(".tvtc-detail-comments-btn");
-        if (existing) {
-            existing.dataset.routeKey = route.key;
-            if (existing.classList.contains("tvtc-fallback-round") && bar.shareBtn && bar.shareBtn.className) {
-                existing.className = `${bar.shareBtn.className} tvtc-detail-comments-btn`;
+        ensureFallbackNativeTooltip();
+        const pillGroup = ensureDetailTraktPillGroup(bar);
+
+        let btn = pillGroup.querySelector(".tvtc-detail-comments-btn");
+        if (btn) {
+            btn.dataset.routeKey = route.key;
+            if (!btn.getAttribute("data-imberio-tooltip")) {
+                btn.setAttribute("data-imberio-tooltip", "Trakt Comments");
             }
+            syncDetailStatusButton();
             return;
         }
 
-        const btn = document.createElement("div");
-        // Clone Stremio's exact native circular action button classes so it matches 100% natively
-        if (bar.shareBtn && bar.shareBtn.className) {
-            btn.className = `${bar.shareBtn.className} tvtc-detail-comments-btn`;
-        } else {
-            btn.className = "tvtc-detail-comments-btn tvtc-fallback-round";
-        }
-        btn.setAttribute("role", "button");
-        btn.setAttribute("tabindex", "0");
-        btn.setAttribute("aria-label", "Comments");
+        // Remove any legacy standalone button outside the merged pill group
+        bar.container.querySelectorAll(":scope > .tvtc-detail-comments-btn").forEach((el) => el.remove());
+
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tvtc-detail-pill-item tvtc-detail-comments-btn";
+        btn.setAttribute("aria-label", "Trakt Comments");
+        btn.setAttribute("data-imberio-tooltip", "Trakt Comments");
         btn.dataset.routeKey = route.key;
-        btn.innerHTML = `
-            <span class="tvtc-native-tip">Comments</span>
-            ${ICONS.commentsLip}
-        `;
+        btn.innerHTML = ICONS.commentsLip;
 
         const triggerOpen = (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (typeof window.__imberioHideTooltip === "function") window.__imberioHideTooltip();
             const cur = parseDetailRoute();
             if (cur) openDetailCommentsModal(cur);
         };
         btn.addEventListener("click", triggerOpen);
-        btn.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") triggerOpen(e);
-        });
 
-        // Place directly next to the Heart icon ([👍 ♡] -> [💬] -> [✓ Trakt Status] -> [🔗])
-        if (bar.anchorGroup && bar.anchorGroup.parentElement === bar.container) {
-            bar.anchorGroup.insertAdjacentElement("afterend", btn);
-        } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
-            bar.shareBtn.insertAdjacentElement("beforebegin", btn);
-        } else {
-            bar.container.appendChild(btn);
-        }
+        const statusBtn = pillGroup.querySelector(".tvtc-detail-status-btn");
+        if (statusBtn) pillGroup.insertBefore(btn, statusBtn);
+        else pillGroup.appendChild(btn);
         syncDetailStatusButton();
+    }
+
+    function ensureDetailTraktPillGroup(bar) {
+        let group = bar.container.querySelector(":scope > .tvtc-detail-pill-group");
+        const baseGroupClass = (bar.anchorGroup && bar.anchorGroup.className ? bar.anchorGroup.className : "").trim();
+        const expectedClass = baseGroupClass ? `${baseGroupClass} tvtc-detail-pill-group` : "tvtc-detail-pill-group tvtc-fallback-group";
+        if (!group) {
+            group = document.createElement("div");
+            group.setAttribute("role", "group");
+            group.className = expectedClass;
+            if (bar.anchorGroup && bar.anchorGroup.parentElement === bar.container) {
+                bar.anchorGroup.insertAdjacentElement("afterend", group);
+            } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
+                bar.shareBtn.insertAdjacentElement("beforebegin", group);
+            } else {
+                bar.container.appendChild(group);
+            }
+        } else if (group.className !== expectedClass) {
+            group.className = expectedClass;
+        }
+        return group;
+    }
+
+    let fallbackTooltipBound = false;
+    function ensureFallbackNativeTooltip() {
+        if (window.__imberioNativeTooltipReady || fallbackTooltipBound) return;
+        fallbackTooltipBound = true;
+        let activeEl = null;
+        const getTip = () => {
+            let el = document.getElementById("imberio-native-tooltip");
+            if (!el && document.body) {
+                el = document.createElement("div");
+                el.id = "imberio-native-tooltip";
+                el.setAttribute("role", "tooltip");
+                el.setAttribute("aria-hidden", "true");
+                document.body.appendChild(el);
+            }
+            return el;
+        };
+        const hide = () => {
+            activeEl = null;
+            const tip = document.getElementById("imberio-native-tooltip");
+            if (tip) tip.classList.remove("is-active");
+        };
+        const show = (target) => {
+            const label = (target.getAttribute("data-imberio-tooltip") || "").trim();
+            if (!label) { hide(); return; }
+            const tip = getTip();
+            if (!tip) return;
+            activeEl = target;
+            tip.textContent = label;
+            const r = target.getBoundingClientRect();
+            const tr = tip.getBoundingClientRect();
+            const top = Math.max(8, r.top - tr.height - 15);
+            const left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2));
+            tip.style.top = `${Math.round(top)}px`;
+            tip.style.left = `${Math.round(left)}px`;
+            tip.classList.add("is-active");
+        };
+        window.__imberioHideTooltip = hide;
+        window.__imberioRefreshTooltip = (el) => { if (activeEl && el === activeEl && activeEl.isConnected) show(activeEl); };
+        document.addEventListener("mouseover", (e) => {
+            const t = e.target instanceof Element ? e.target.closest("[data-imberio-tooltip]") : null;
+            if (t) show(t);
+        }, true);
+        document.addEventListener("mouseout", (e) => {
+            if (!activeEl) return;
+            const t = e.target instanceof Element ? e.target.closest("[data-imberio-tooltip]") : null;
+            if (t !== activeEl) return;
+            if (e.relatedTarget instanceof Node && activeEl.contains(e.relatedTarget)) return;
+            hide();
+        }, true);
+        document.addEventListener("mousedown", hide, true);
+        document.addEventListener("scroll", hide, true);
+        window.addEventListener("hashchange", hide);
     }
 
     // -------------------- Detail Page Native Trakt Status Button & Popover --------------------
@@ -13017,28 +13133,32 @@
         const bar = findActiveDetailActionsBar();
         if (!bar) return;
 
+        ensureFallbackNativeTooltip();
+        const pillGroup = ensureDetailTraktPillGroup(bar);
+
         const st = getCachedTraktTitleStatus(route.imdb, route.type);
         const dotCls = st.kind === "done" ? "is-done" : st.kind === "watching" ? "is-watching" : st.kind === "watchlist" ? "is-watchlist" : st.kind === "dropped" ? "is-dropped" : "";
-        let btn = bar.container.querySelector(".tvtc-detail-status-btn");
+        const tipLabel = `Trakt · ${st.label}`;
+        let btn = pillGroup.querySelector(".tvtc-detail-status-btn");
         if (btn) {
             const dot = btn.querySelector(".tvtc-status-indicator");
             if (dot) dot.className = `tvtc-status-indicator ${dotCls}`;
-            const tip = btn.querySelector(".tvtc-native-tip");
-            if (tip) tip.textContent = `Trakt · ${st.label}`;
+            if (btn.getAttribute("data-imberio-tooltip") !== tipLabel) {
+                btn.setAttribute("data-imberio-tooltip", tipLabel);
+                if (typeof window.__imberioRefreshTooltip === "function") window.__imberioRefreshTooltip(btn);
+            }
             return;
         }
 
-        btn = document.createElement("div");
-        if (bar.shareBtn && bar.shareBtn.className) {
-            btn.className = `${bar.shareBtn.className} tvtc-detail-status-btn`;
-        } else {
-            btn.className = "tvtc-detail-status-btn tvtc-fallback-round";
-        }
-        btn.setAttribute("role", "button");
-        btn.setAttribute("tabindex", "0");
+        // Remove any legacy standalone button outside the merged pill group
+        bar.container.querySelectorAll(":scope > .tvtc-detail-status-btn").forEach((el) => el.remove());
+
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tvtc-detail-pill-item tvtc-detail-status-btn";
         btn.setAttribute("aria-label", "Trakt Status");
+        btn.setAttribute("data-imberio-tooltip", tipLabel);
         btn.innerHTML = `
-            <span class="tvtc-native-tip">Trakt · ${escapeHtml(st.label)}</span>
             ${STATUS_BTN_ICON}
             <span class="tvtc-status-indicator ${dotCls}"></span>
         `;
@@ -13046,24 +13166,15 @@
         const triggerStatus = (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (typeof window.__imberioHideTooltip === "function") window.__imberioHideTooltip();
             const cur = parseDetailRoute();
             if (!cur) return;
             if (statusPopState.open) closeDetailStatusPopover();
             else void openDetailStatusPopover(cur, btn);
         };
         btn.addEventListener("click", triggerStatus);
-        btn.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") triggerStatus(e);
-        });
 
-        const commentsBtn = bar.container.querySelector(".tvtc-detail-comments-btn");
-        if (commentsBtn && commentsBtn.parentElement === bar.container) {
-            commentsBtn.insertAdjacentElement("afterend", btn);
-        } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
-            bar.shareBtn.insertAdjacentElement("beforebegin", btn);
-        } else {
-            bar.container.appendChild(btn);
-        }
+        pillGroup.appendChild(btn);
 
         if (route.imdb && isTraktConnected() && !detailLiveStatusCache.has(route.imdb)) {
             void fetchLiveTraktTitleStatus(route.imdb, route.type, false).then(() => syncDetailStatusButton());
@@ -13435,7 +13546,8 @@
             }
         } else if (parseDetailRoute()) {
             const bar = findActiveDetailActionsBar();
-            const needsActionBtn = bar && (!bar.container.querySelector(".tvtc-detail-comments-btn") || !bar.container.querySelector(".tvtc-detail-status-btn"));
+            const pillGroup = bar && bar.container.querySelector(":scope > .tvtc-detail-pill-group");
+            const needsActionBtn = bar && (!pillGroup || !pillGroup.querySelector(".tvtc-detail-comments-btn") || !pillGroup.querySelector(".tvtc-detail-status-btn"));
             const needsEpBtns = Boolean(
                 document.querySelector('div[class*="row-"] [class*="video-"]:not(:has(> .tvtc-ep-comments-btn))')
             );
