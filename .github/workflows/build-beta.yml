@@ -35,13 +35,19 @@ jobs:
         with:
           fetch-depth: 20
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
       - name: Compute beta version & tag
         id: meta
         shell: pwsh
         run: |
           $rawVer = (Get-Content version -Raw).Trim()
           $baseVer = ($rawVer -replace '-.*$', '')
-          if (-not $baseVer) { $baseVer = '2.7.0' }
+          if (-not $baseVer) { $baseVer = '2.8.0' }
+          $baseVer = (node ./scripts/bump-version.js --normalize "$baseVer").Trim()
           $runNum = $env:GITHUB_RUN_NUMBER
           $betaVer = "$baseVer-beta.$runNum"
           $tagName = "v$betaVer"
@@ -49,11 +55,6 @@ jobs:
           "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "build_number=$runNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Beta release: $tagName"
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22.x'
 
       - name: Cache dependencies, Electron & libmpv
         id: cache-deps

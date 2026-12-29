@@ -1,1 +1,2 @@
-- [fixed] Library sort dropdown now reliably matches Stremio's live Library chip deep-link values across All, Movies, and Series, keeping "Last Watched" standalone and collapsing all remaining options into the circular Sliders -> Active Pill dropdown.
+- [fixed] Removed Stremio's horizontal scroll fade mask shadow from the Library "Last Watched" pill and added clean spacing + matched height (`2.75rem`) for the circular sort dropdown button.
+- [changed] Simplified app versioning to `2.8.0` with base-10 rollover (`x.y.9 -> x.(y+1).0`, `x.9.9 -> (x+1).0.0`) enforced by `scripts/bump-version.js` and GitHub Actions.

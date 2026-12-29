@@ -14,6 +14,7 @@ on:
       - 'copyComponents.js'
       - 'scripts/bundle-app.js'
       - 'scripts/build-update-manifest.js'
+      - 'scripts/bump-version.js'
       - 'scripts/bundle-libmpv.js'
       - 'images/icon.*'
       - '.github/workflows/build.yml'
@@ -36,26 +37,34 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
       - name: Determine Release Tag
         id: tag
         shell: pwsh
         run: |
-          $appVer = (Get-Content version -Raw).Trim() -replace '-.*$', ''
-          if (-not $appVer) { $appVer = '2.7.0' }
+          $rawVer = (Get-Content version -Raw).Trim() -replace '-.*$', ''
+          if (-not $rawVer) { $rawVer = '2.8.0' }
+          $appVer = (node ./scripts/bump-version.js --normalize "$rawVer").Trim()
           $tagName = "v$appVer"
-          $existing = (git tag -l $tagName | Out-String).Trim()
-          if ($existing) {
-              $tagName = "v$appVer-r$env:GITHUB_RUN_NUMBER"
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+              while ((git tag -l $tagName | Out-String).Trim()) {
+                  $appVer = (node ./scripts/bump-version.js --next "$appVer").Trim()
+                  $tagName = "v$appVer"
+              }
+          } else {
+              $existing = (git tag -l $tagName | Out-String).Trim()
+              if ($existing) {
+                  $tagName = "v$appVer-r$env:GITHUB_RUN_NUMBER"
+              }
           }
           "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "build_number=$env:GITHUB_RUN_NUMBER" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Selected release tag: $tagName (v$appVer, build #$env:GITHUB_RUN_NUMBER)"
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22.x'
 
       - name: Cache dependencies, Electron & libmpv
         id: cache-deps

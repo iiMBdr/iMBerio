@@ -44,18 +44,23 @@ function ensureStyles(): void {
             display: none !important;
         }
         [class*="library-content-"] [class*="selectable-inputs-container-"] > [data-imberio-lib-chips-host="1"],
-        [class*="library-content-"] [class*="selectable-inputs-container-"] [class*="chips-"] {
+        [class*="library-content-"] [class*="selectable-inputs-container-"] [class*="chips-"],
+        [class*="library-content-"] [class*="selectable-inputs-container-"] [class*="horizontal-scroll-"] {
             flex: 0 0 auto !important;
             width: auto !important;
             max-width: fit-content !important;
             min-width: 0 !important;
             overflow: visible !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
         }
 
         .${TRIGGER_CLASS} {
             flex: 0 0 auto !important;
-            width: 2.45rem !important;
-            height: 2.45rem !important;
+            align-self: center !important;
+            margin-left: 0.85rem !important;
+            width: 2.75rem !important;
+            height: 2.75rem !important;
             padding: 0 !important;
             border-radius: 9999px !important;
             border: 1px solid rgba(255, 255, 255, 0.09) !important;
@@ -66,7 +71,7 @@ function ensureStyles(): void {
             justify-content: center !important;
             gap: 0.45rem !important;
             font-family: inherit !important;
-            font-size: 0.85rem !important;
+            font-size: 0.9rem !important;
             font-weight: 600 !important;
             line-height: 1 !important;
             cursor: pointer !important;
