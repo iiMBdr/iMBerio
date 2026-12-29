@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.0.2
+ * @version 2.0.3
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Performance optimization: idle-gated background timers when outside Player/Watch Party rooms (>90% fewer idle CPU wakeups) + Option 3 rounded Watch Party UI.
+ * @changelog Made the Watch Party navbar button persistent across tab switches and Ctrl+R reloads via per-navbar mounting and instant MutationObserver sync with zero flicker.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -10749,29 +10749,50 @@ ${SERVERS_CSS}
       for (const c of String(id)) h = h * 31 + c.charCodeAt(0) | 0;
       return COLORS[Math.abs(h) % COLORS.length];
     };
-    let hostEl = null, dock = null;
+    let hostEl = null, dock = null, lastDockDotState = { color: "", text: "Watch together" };
+    let noDockSince = 0;
     const hasClass = (el, prefix) => !!el && !!el.classList && [...el.classList].some((c) => c.startsWith(prefix));
+    const isDockEl = (el) => !!(el && el.dataset && el.dataset.stremiosyncDock === "1");
+    const allDocks = () => Array.from(document.querySelectorAll('[data-stremiosync-dock="1"]'));
     const shown = (el) => {
+      if (!el || !el.isConnected) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+      if (r.width <= 0 || r.height <= 0) return false;
+      let cur = el;
+      while (cur && cur !== document.documentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) <= 0.01) return false;
+        cur = cur.parentElement;
+      }
+      return true;
     };
-    function dockTarget() {
-      if (isPlayer()) {
-        const box = [...document.querySelectorAll('[class*="control-bar-buttons-menu-container-"]')].find((b) => hasClass(b, "control-bar-buttons-menu-container-"));
-        if (box) return { box, kind: "player", sample: [...box.children].find((c) => hasClass(c, "control-bar-button-") && c !== dock) };
+    function findNavButtonsContainer(nav) {
+      return [...nav.children].find((c) => hasClass(c, "buttons-container-")) || null;
+    }
+    function findNavBeforeAnchor(box) {
+      return [...box.children].find((c) => !isDockEl(c) && (hasClass(c, "menu-button-container-") || hasClass(c, "label-container-"))) || null;
+    }
+    function findNavSample(box, beforeEl) {
+      return [...box.children].find((c) => hasClass(c, "button-container-") && !isDockEl(c) && c !== beforeEl) || null;
+    }
+    function paintDockEl(el) {
+      if (!el) return;
+      el.classList.toggle("active", !!S.open && el.dataset.kind === "nav");
+      const d = el.lastElementChild;
+      if (d) {
+        const color = lastDockDotState.color;
+        d.style.display = color ? "block" : "none";
+        d.style.background = color || "";
+        d.style.boxShadow = color ? "0 0 6px " + color : "";
       }
-      for (const nav of document.querySelectorAll('[class*="horizontal-nav-bar-container-"]')) {
-        if (!hasClass(nav, "horizontal-nav-bar-container-") || !shown(nav)) continue;
-        const box = [...nav.children].find((c) => hasClass(c, "buttons-container-"));
-        const before = () => [...box.children].find((c) => c !== dock && (hasClass(c, "menu-button-container-") || hasClass(c, "label-container-"))) || null;
-        if (box) return { box, kind: "nav", before, sample: [...box.children].find((c) => hasClass(c, "button-container-") && c !== dock && c !== before()) };
-      }
-      return null;
+      el.removeAttribute("title");
+      el.setAttribute("aria-label", lastDockDotState.text === "Watch together" ? lastDockDotState.text : "Watch together: " + lastDockDotState.text);
     }
     const GROUP_ICON = "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z";
     function makeDock(t) {
       const el = document.createElement("div");
       el.id = "stremiosync-dock";
+      el.dataset.stremiosyncDock = "1";
       el.dataset.kind = t.kind;
       el.setAttribute("role", "button");
       el.tabIndex = -1;
@@ -10783,8 +10804,10 @@ ${SERVERS_CSS}
       el.innerHTML = `<svg viewBox="0 0 24 24" class="${esc(iconCls)}"${iconCls ? "" : ' style="width:1.5rem;height:1.5rem"'}><path fill="currentColor" d="${GROUP_ICON}"/></svg><span style="position:absolute;top:22%;right:20%;width:7px;height:7px;border-radius:50%;pointer-events:none;display:none"></span>`;
       el.addEventListener("click", (e) => {
         e.stopPropagation();
+        dock = el;
         toggle();
       });
+      paintDockEl(el);
       return el;
     }
     let paceEl = null;
@@ -10803,12 +10826,13 @@ ${SERVERS_CSS}
       }
       return false;
     }
+    function removeAllDocks() {
+      for (const el of allDocks()) el.remove();
+      dock = null;
+    }
     function syncDock() {
       if (isOnAuthScreen()) {
-        if (dock) {
-          dock.remove();
-          dock = null;
-        }
+        removeAllDocks();
         if (paceEl && paceEl.isConnected) paceEl.remove();
         if (pill) pill.hidden = true;
         if (panel && !panel.hidden) {
@@ -10819,36 +10843,89 @@ ${SERVERS_CSS}
         return;
       }
       if (hostEl && hostEl.style.display === "none") hostEl.style.display = "";
-      const t = settings.dock !== "floating" ? dockTarget() : null;
-      if (t && t.kind === "player" && dock && dock.parentNode === t.box) {
-        if (!paceEl) paceEl = makePaceEl();
-        if (paceEl.parentNode !== t.box || paceEl.nextSibling !== dock) {
-          t.box.insertBefore(paceEl, dock);
-          paintPace();
-        }
-      } else if (paceEl && paceEl.isConnected) paceEl.remove();
-      if (!t) {
-        if (dock) {
-          dock.remove();
-          dock = null;
-        }
-        if (pill.hidden) {
+      if (settings.dock === "floating") {
+        removeAllDocks();
+        if (paceEl && paceEl.isConnected) paceEl.remove();
+        if (pill && pill.hidden) {
           pill.hidden = false;
           render();
         }
         return;
       }
-      if (dock && dock.parentNode === t.box && t.before) {
-        const b = t.before();
-        if (dock.nextSibling !== b) t.box.insertBefore(dock, b);
+
+      // 1. Keep a persistent Watch Party button mounted inside EVERY horizontal navbar
+      //    so switching tabs never destroys, reloads, or hides the button.
+      let activeNavDock = null;
+      const navs = Array.from(document.querySelectorAll('[class*="horizontal-nav-bar-container-"]'));
+      for (let i = navs.length - 1; i >= 0; i--) {
+        const nav = navs[i];
+        if (!hasClass(nav, "horizontal-nav-bar-container-")) continue;
+        const box = findNavButtonsContainer(nav);
+        if (!box) continue;
+        const before = findNavBeforeAnchor(box);
+        let existing = box.querySelector(':scope > [data-stremiosync-dock="1"]');
+        if (!existing) {
+          existing = makeDock({ box, kind: "nav", sample: findNavSample(box, before) });
+          box.insertBefore(existing, before);
+        } else if (before && existing.nextSibling !== before && !before.previousElementSibling?.isSameNode?.(existing)) {
+          // Keep positioned right before profile menu only when misaligned (never detach unnecessarily)
+          const children = Array.from(box.children);
+          if (children.indexOf(existing) > children.indexOf(before)) {
+            box.insertBefore(existing, before);
+          }
+        }
+        if (!activeNavDock && shown(nav)) {
+          activeNavDock = existing;
+        }
       }
-      if (!dock || dock.parentNode !== t.box || dock.dataset.kind !== t.kind) {
-        if (dock) dock.remove();
-        dock = makeDock(t);
-        t.box.insertBefore(dock, t.before ? t.before() : t.box.firstChild);
-        pill.hidden = true;
-        render();
-        syncDock();
+
+      // 2. Player control bar dock when inside Player
+      let activePlayerDock = null;
+      if (isPlayer()) {
+        const pBoxes = Array.from(document.querySelectorAll('[class*="control-bar-buttons-menu-container-"]'));
+        for (let i = pBoxes.length - 1; i >= 0; i--) {
+          const box = pBoxes[i];
+          if (!hasClass(box, "control-bar-buttons-menu-container-")) continue;
+          let existing = box.querySelector(':scope > [data-stremiosync-dock="1"]');
+          if (!existing) {
+            const sample = [...box.children].find((c) => hasClass(c, "control-bar-button-") && !isDockEl(c));
+            existing = makeDock({ box, kind: "player", sample });
+            box.insertBefore(existing, box.firstChild);
+          }
+          if (!activePlayerDock) activePlayerDock = existing;
+        }
+      }
+
+      const nextActive = activePlayerDock || activeNavDock;
+      if (nextActive) {
+        dock = nextActive;
+        noDockSince = 0;
+        if (pill && !pill.hidden) pill.hidden = true;
+      } else {
+        // Keep existing mounted docks intact during transient Ctrl+R / route renders;
+        // only reveal floating fallback pill if truly no navbar/player exists for >600ms.
+        const anyMounted = allDocks();
+        if (anyMounted.length > 0) {
+          dock = anyMounted[anyMounted.length - 1];
+          if (pill && !pill.hidden) pill.hidden = true;
+        } else {
+          dock = null;
+          if (!noDockSince) noDockSince = Date.now();
+          if (Date.now() - noDockSince > 600 && pill && pill.hidden) {
+            pill.hidden = false;
+            render();
+          }
+        }
+      }
+
+      if (activePlayerDock && activePlayerDock.parentNode) {
+        if (!paceEl) paceEl = makePaceEl();
+        if (paceEl.parentNode !== activePlayerDock.parentNode || paceEl.nextSibling !== activePlayerDock) {
+          activePlayerDock.parentNode.insertBefore(paceEl, activePlayerDock);
+          paintPace();
+        }
+      } else if (paceEl && paceEl.isConnected) {
+        paceEl.remove();
       }
     }
     const anchor = () => dock && dock.isConnected ? dock : pill;
@@ -10904,9 +10981,42 @@ ${SERVERS_CSS}
           scheduleSyncIdle();
         }, fast ? 150 : 2500);
       };
+      let dockMicroQueued = false;
+      const queueImmediateDockSync = () => {
+        if (dockMicroQueued) return;
+        dockMicroQueued = true;
+        Promise.resolve().then(() => {
+          dockMicroQueued = false;
+          syncDock();
+        });
+      };
+      const dockObserver = new MutationObserver((mutations) => {
+        for (let i = 0; i < mutations.length; i++) {
+          const added = mutations[i].addedNodes;
+          for (let j = 0; j < added.length; j++) {
+            const node = added[j];
+            if (!(node instanceof Element) || isDockEl(node)) continue;
+            const cls = typeof node.className === "string" ? node.className : "";
+            if (
+              cls.includes("route-container") ||
+              cls.includes("horizontal-nav-bar-container-") ||
+              cls.includes("buttons-container-") ||
+              cls.includes("control-bar-buttons-menu-container-") ||
+              cls.includes("intro-container-") ||
+              node.querySelector?.('[class*="horizontal-nav-bar-container-"], [class*="control-bar-buttons-menu-container-"]')
+            ) {
+              queueImmediateDockSync();
+              return;
+            }
+          }
+        }
+      });
+      dockObserver.observe(document.getElementById("app") || document.body || document.documentElement, { childList: true, subtree: true });
+      syncDock();
       scheduleSyncIdle();
       window.addEventListener("hashchange", () => {
         syncIdle();
+        queueImmediateDockSync();
         scheduleSyncIdle();
       });
       const leftWindow = (e) => {
@@ -10920,7 +11030,7 @@ ${SERVERS_CSS}
       document.addEventListener("mousedown", (e) => {
         if (!S.open) return;
         const path = e.composedPath();
-        if (path.includes(hostEl) || dock && path.includes(dock)) return;
+        if (path.includes(hostEl) || path.some((n) => isDockEl(n))) return;
         const onControls = path.some((el) => el.classList && [...el.classList].some((c) => /^(control-bar-|nav-bar-layer|horizontal-nav-bar-|menu-layer|side-drawer|buttons-container)/.test(c)));
         if (inPlayerDock() && !onControls) swallowNextClick();
         toggle();
@@ -11118,7 +11228,9 @@ ${SERVERS_CSS}
         syncDock();
         return;
       }
-      if (dock) dock.classList.toggle("active", !!S.open && dock.dataset.kind === "nav");
+      for (const el of allDocks()) {
+        el.classList.toggle("active", !!S.open && el.dataset.kind === "nav");
+      }
       syncSpeedButton();
       const dot = root.getElementById("pdot"), label = root.getElementById("plabel");
       let cls = "dot", text = "Watch together";
@@ -11137,13 +11249,10 @@ ${SERVERS_CSS}
       }
       dot.className = cls;
       label.textContent = text;
-      if (dock) {
-        const color = { ok: "var(--action-color, rgba(34,179,101,1))", wait: "var(--warning-color, rgba(255,165,0,1))", bad: "var(--danger-color, rgba(220,38,38,1))" }[cls.split(" ")[1]];
-        const d = dock.lastElementChild;
-        d.style.display = color ? "block" : "none";
-        d.style.background = color || "";
-        d.style.boxShadow = color ? "0 0 6px " + color : "";
-        dock.title = text === "Watch together" ? text : "Watch together: " + text;
+      const color = { ok: "var(--action-color, rgba(34,179,101,1))", wait: "var(--warning-color, rgba(255,165,0,1))", bad: "var(--danger-color, rgba(220,38,38,1))" }[cls.split(" ")[1]] || "";
+      lastDockDotState = { color, text };
+      for (const el of allDocks()) {
+        paintDockEl(el);
       }
       paintPace();
       placePill();
