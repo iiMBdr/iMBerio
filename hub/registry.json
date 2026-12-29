@@ -87,6 +87,16 @@
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
       "sha256": "6dfca18a01727d279d96486c8ff8244757d9cbbf31579dabd19ac73115fc2c7c",
       "default": true
+    },
+    {
+      "name": "UI Customizer",
+      "author": "iiMBdr",
+      "description": "Adds a \"UI\" panel under Settings -> iMBerio where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/UICustomizer.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/UICustomizer.plugin.js",
+      "sha256": "b91246c2110c91e78965948a098b940d825fe84545f2ce0837e46ab07a092119",
+      "default": false
     }
   ],
   "themes": [
