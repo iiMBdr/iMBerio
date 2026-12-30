@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.1
+ * @version 3.3.2
  * @author iiMBdr
  * @default true
- * @changelog Included full movies library in friend snapshots, public Trakt friend profiles, Friend Shows tab (with Series | Movies toggle and combined title count), and Friend Taste Match %.
+ * @changelog Renamed "Compatibility" label to "Match" on the Friend Taste Match card.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -10099,7 +10099,7 @@
                     </div>
                     <div class="tm-summary">
                         <div class="tm-kicker">${ICONS.sparkles}<span>Taste Match with ${escapeHtml(view.name)}</span></div>
-                        <div class="tm-headline"><span>${tm.pct}% Compatibility</span><span class="tm-verdict">${escapeHtml(tm.verdict)}</span></div>
+                        <div class="tm-headline"><span>${tm.pct}% Match</span><span class="tm-verdict">${escapeHtml(tm.verdict)}</span></div>
                         <div class="tm-sub">${tm.sharedCount} shared ${tm.sharedCount === 1 ? "title" : "titles"}${tm.topSharedGenres.length ? ` · Top shared genres: ${escapeHtml(tm.topSharedGenres.join(", "))}` : ""}</div>
                     </div>
                 </div>
