@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.2
+ * @version 3.3.3
  * @author iiMBdr
  * @default true
- * @changelog Renamed "Compatibility" label to "Match" on the Friend Taste Match card.
+ * @changelog Fixed Friend Taste Match to weight S/A/B/C/D/F tier ranks in collective points, award zero points for F-tier titles, exclude D/F titles from Shared Favorites and recommendations, and penalize direct tier clashes (e.g. S vs F).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -9919,50 +9919,75 @@
         return `<div class="profile-spotlight-av"><span class="profile-spotlight-fallback">${initial}</span></div>`;
     }
 
+    const TIER_POINTS = {
+        S: 5,
+        A: 4,
+        B: 3,
+        C: 2,
+        D: 1,
+        F: 0,
+    };
+
     function computeFriendTasteMatch(friendData) {
         if (!friendData) return null;
         const myMap = new Map();
-        const myTopTierSet = new Set();
-        const addTitle = (map, imdb, name, poster, type, weight = 1, tier = "", tierColor = "") => {
+        const addTitle = (map, imdb, name, poster, type, weight = 1, tier = "", tierColor = "", dropped = false) => {
             const id = String(imdb || "").trim();
             if (!id || !id.startsWith("tt")) return;
             const prev = map.get(id);
             const resolvedPoster = poster || `https://images.metahub.space/poster/small/${id}/img`;
+            const normTier = tier && Object.prototype.hasOwnProperty.call(TIER_POINTS, tier) ? tier : "";
             if (!prev) {
-                map.set(id, { imdb: id, name: name || id, poster: resolvedPoster, type: type === "movie" ? "movie" : "series", weight, tier, tierColor });
+                map.set(id, {
+                    imdb: id,
+                    name: name || id,
+                    poster: resolvedPoster,
+                    type: type === "movie" ? "movie" : "series",
+                    weight,
+                    tier: normTier,
+                    tierColor: normTier ? (tierColor || TIER_COLORS[normTier] || "") : "",
+                    watched: weight > 0 && !normTier,
+                    dropped: Boolean(dropped),
+                });
             } else {
-                prev.weight = Math.max(prev.weight, weight);
-                if (tier && !prev.tier) {
-                    prev.tier = tier;
-                    prev.tierColor = tierColor;
+                if (!normTier) {
+                    prev.weight = Math.max(prev.weight, weight);
+                    if (weight > 0) prev.watched = true;
+                } else {
+                    if (!prev.tier || TIER_POINTS[normTier] < TIER_POINTS[prev.tier]) {
+                        prev.tier = normTier;
+                        prev.tierColor = tierColor || TIER_COLORS[normTier] || "";
+                    }
                 }
+                if (dropped) prev.dropped = true;
                 if (name && prev.name === prev.imdb) prev.name = name;
             }
         };
 
         for (const s of Array.isArray(state.shows) ? state.shows : []) {
             if (hiddenShows.has(s.imdb)) continue;
-            addTitle(myMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)));
+            const isDropped = Boolean(s.dropped || droppedShows.has(s.imdb));
+            addTitle(myMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)), "", "", isDropped);
         }
         for (const m of Array.isArray(state.movies) ? state.movies : []) {
             if (hiddenShows.has(m.imdb)) continue;
-            addTitle(myMap, m.imdb, m.name || m.title, m.poster, "movie", 2);
+            addTitle(myMap, m.imdb, m.name || m.title, m.poster, "movie", Math.max(2, Number(m.plays || 1) * 2));
         }
         for (const m of Array.isArray(state.stats?.topMovies) ? state.stats.topMovies : []) {
             addTitle(myMap, m.imdb, m.name, m.poster, "movie", 3);
         }
         for (const list of Array.isArray(customLists) ? customLists : []) {
-            const isTop = list.kind === "tier" && (list.tier === "S" || list.tier === "A");
+            const tierCode = list.kind === "tier" ? String(list.tier || "").toUpperCase() : "";
+            const pts = tierCode && Object.prototype.hasOwnProperty.call(TIER_POINTS, tierCode) ? TIER_POINTS[tierCode] : 3;
             for (const it of Array.isArray(list.items) ? list.items : []) {
-                if (isTop && it.imdb) myTopTierSet.add(it.imdb);
-                addTitle(myMap, it.imdb, it.title, it.poster, it.type, isTop ? 50 : 10, list.kind === "tier" ? list.tier : "", list.color || "");
+                addTitle(myMap, it.imdb, it.title, it.poster, it.type, pts * 10, tierCode, list.color || "");
             }
         }
 
         const friendMap = new Map();
-        const friendTopTierList = [];
+        const friendPickCandidates = [];
         for (const s of Array.isArray(friendData.shows) ? friendData.shows : []) {
-            addTitle(friendMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)));
+            addTitle(friendMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)), "", "", Boolean(s.dropped));
         }
         for (const m of Array.isArray(friendData.movies) ? friendData.movies : []) {
             addTitle(friendMap, m.imdb, m.name, m.poster, "movie", Math.max(2, Number(m.plays || 1) * 2));
@@ -9971,29 +9996,96 @@
             addTitle(friendMap, m.imdb, m.name, m.poster, "movie", 3);
         }
         for (const list of Array.isArray(friendData.customLists) ? friendData.customLists : []) {
-            const isTop = list.kind === "tier" && (list.tier === "S" || list.tier === "A");
+            const tierCode = list.kind === "tier" ? String(list.tier || "").toUpperCase() : "";
+            const pts = tierCode && Object.prototype.hasOwnProperty.call(TIER_POINTS, tierCode) ? TIER_POINTS[tierCode] : 3;
             for (const it of Array.isArray(list.items) ? list.items : []) {
-                addTitle(friendMap, it.imdb, it.title, it.poster, it.type, isTop ? 50 : 10, list.kind === "tier" ? list.tier : "", list.color || "");
-                if (isTop && it.imdb) friendTopTierList.push(it.imdb);
+                addTitle(friendMap, it.imdb, it.title, it.poster, it.type, pts * 10, tierCode, list.color || "");
+                if ((tierCode === "S" || tierCode === "A" || tierCode === "B") && it.imdb) {
+                    friendPickCandidates.push({ id: it.imdb, pts });
+                }
             }
         }
 
         if (myMap.size === 0 || friendMap.size === 0) return null;
 
-        const shared = [];
-        let sharedTopTiers = 0;
+        // Effective positive preference score (0..5) for any item
+        const prefPoints = (item) => {
+            if (item.tier) return TIER_POINTS[item.tier];
+            if (item.dropped) return 1;
+            return 3; // watched / saved without explicit tier rank
+        };
+        const isBadItem = (item) => item.tier === "F" || item.tier === "D" || item.dropped;
+
+        const sharedFavorites = [];
+        let positiveSharedCount = 0;
+        let myPositiveTotal = 0;
+        let frPositiveTotal = 0;
+        for (const item of myMap.values()) {
+            if (item.tier !== "F") myPositiveTotal++;
+        }
+        for (const item of friendMap.values()) {
+            if (item.tier !== "F") frPositiveTotal++;
+        }
+
+        let tierEarnedPts = 0;
+        let tierPossiblePts = 0;
+        let tierClashPts = 0;
+        let tierClashCount = 0;
+        let tierRankedPairs = 0;
+
         for (const [id, fItem] of friendMap.entries()) {
             const mItem = myMap.get(id);
-            if (mItem) {
-                const bothTop = myTopTierSet.has(id) && (fItem.tier === "S" || fItem.tier === "A");
-                if (bothTop) sharedTopTiers++;
-                shared.push({
-                    ...fItem,
-                    score: (bothTop ? 500 : 0) + (fItem.tier === "S" || mItem.tier === "S" ? 120 : 0) + Math.min(mItem.weight, fItem.weight),
-                });
+            if (!mItem) continue;
+
+            const hasAnyTier = Boolean(mItem.tier || fItem.tier);
+            const mPts = prefPoints(mItem);
+            const fPts = prefPoints(fItem);
+            const eitherF = mItem.tier === "F" || fItem.tier === "F";
+
+            if (hasAnyTier) {
+                tierRankedPairs++;
+                if (eitherF) {
+                    // F-tier adds ZERO points to match; if the other person liked/ranked it positively, it counts as a clash
+                    const otherPts = Math.max(mPts, fPts);
+                    if (otherPts > 0) {
+                        tierPossiblePts += otherPts;
+                        if (otherPts >= 3) {
+                            tierClashPts += otherPts;
+                            tierClashCount++;
+                        }
+                    }
+                } else {
+                    const maxPts = Math.max(mPts, fPts);
+                    const diff = Math.abs(mPts - fPts);
+                    const closeness = Math.max(0, 1 - diff / 4);
+                    tierPossiblePts += maxPts;
+                    tierEarnedPts += maxPts * closeness;
+                    if (diff >= 3) {
+                        tierClashPts += maxPts * 0.75;
+                        tierClashCount++;
+                    }
+                }
             }
+
+            // Never count F-tier titles as positive shared overlap
+            if (eitherF) continue;
+            positiveSharedCount++;
+
+            // Only surface genuinely liked titles (no D/F/dropped and no severe rank mismatch) in Shared Favorites
+            if (isBadItem(mItem) || isBadItem(fItem)) continue;
+            if (hasAnyTier && Math.abs(mPts - fPts) >= 3) continue;
+
+            const displayTier = fItem.tier || mItem.tier || "";
+            const displayTierColor = fItem.tier ? fItem.tierColor : (mItem.tier ? mItem.tierColor : "");
+            const favScore = (mPts + fPts) * 40 + (mItem.tier && fItem.tier ? 60 : 0) + Math.min(mItem.weight, fItem.weight);
+            sharedFavorites.push({
+                ...fItem,
+                tier: displayTier,
+                tierColor: displayTierColor,
+                score: favScore,
+            });
         }
-        shared.sort((a, b) => b.score - a.score);
+        sharedFavorites.sort((a, b) => b.score - a.score);
 
         // Genre cosine similarity
         const myGenres = new Map((state.stats?.topGenres || []).map((g) => [String(g.genre || "").toLowerCase(), Number(g.count || 0)]));
@@ -10012,25 +10104,41 @@
         const genreSim = normA > 0 && normB > 0 ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
         sharedGenreNames.sort((a, b) => b.weight - a.weight);
 
-        const minSize = Math.max(1, Math.min(myMap.size, friendMap.size));
-        const unionSize = Math.max(1, myMap.size + friendMap.size - shared.length);
-        const overlapRatio = shared.length / minSize;
-        const jaccardRatio = shared.length / unionSize;
+        const minSize = Math.max(1, Math.min(Math.max(1, myPositiveTotal), Math.max(1, frPositiveTotal)));
+        const unionSize = Math.max(1, myPositiveTotal + frPositiveTotal - positiveSharedCount);
+        const overlapRatio = positiveSharedCount / minSize;
+        const jaccardRatio = positiveSharedCount / unionSize;
         const titleSim = Math.min(1, overlapRatio * 0.72 + jaccardRatio * 0.28);
-        const tierBoost = Math.min(1, sharedTopTiers / 3);
 
-        const rawPct = normA > 0 && normB > 0
-            ? titleSim * 58 + genreSim * 34 + tierBoost * 8
-            : titleSim * 86 + tierBoost * 14;
-        const pct = Math.max(8, Math.min(99, Math.round(rawPct)));
+        const baseSim = normA > 0 && normB > 0
+            ? titleSim * 0.64 + genreSim * 0.36
+            : titleSim;
 
-        // Unseen recommendations from friend's S/A tiers first, then their topShows
+        let combinedSim = baseSim;
+        if (tierPossiblePts > 0) {
+            const tierSim = tierEarnedPts / tierPossiblePts;
+            // Scale tier authority from 0.32 (1 ranked shared title) up to 0.65 (4+ ranked shared titles)
+            const tierWeight = Math.min(0.65, 0.24 + Math.min(4, tierRankedPairs) * 0.1025);
+            const clashRatio = Math.min(1, tierClashPts / tierPossiblePts);
+            const clashDampener = 1 - clashRatio * 0.55;
+            combinedSim = (tierSim * tierWeight + baseSim * (1 - tierWeight)) * clashDampener;
+        } else if (tierRankedPairs > 0 && positiveSharedCount === 0) {
+            // Only overlap was mutual F-tier trash -> zero positive points from F
+            combinedSim = baseSim * 0.5;
+        }
+
+        const pct = Math.max(0, Math.min(99, Math.round(combinedSim * 100)));
+
+        // Unseen recommendations from friend's S -> A -> B tiers first, then non-D/F topShows
+        friendPickCandidates.sort((a, b) => b.pts - a.pts);
         const unseen = [];
         const seenRecIds = new Set();
-        for (const id of friendTopTierList) {
+        for (const cand of friendPickCandidates) {
+            if (unseen.length >= 6) break;
+            const id = cand.id;
             if (!myMap.has(id) && !seenRecIds.has(id)) {
                 const it = friendMap.get(id);
-                if (it) {
+                if (it && !isBadItem(it)) {
                     seenRecIds.add(id);
                     unseen.push(it);
                 }
@@ -10039,14 +10147,16 @@
         for (const s of Array.isArray(friendData.stats?.topShows) ? friendData.stats.topShows : []) {
             if (unseen.length >= 6) break;
             if (s.imdb && !myMap.has(s.imdb) && !seenRecIds.has(s.imdb)) {
+                const fExisting = friendMap.get(s.imdb);
+                if (fExisting && isBadItem(fExisting)) continue;
                 seenRecIds.add(s.imdb);
                 unseen.push({
                     imdb: s.imdb,
                     name: s.name,
                     poster: s.poster || `https://images.metahub.space/poster/small/${s.imdb}/img`,
                     type: "series",
-                    tier: "",
-                    tierColor: "",
+                    tier: fExisting?.tier || "",
+                    tierColor: fExisting?.tierColor || "",
                 });
             }
         }
@@ -10055,13 +10165,14 @@
             pct >= 85 ? "Cinema Soulmates" :
             pct >= 70 ? "Strong Match" :
             pct >= 50 ? "Shared Vibe" :
-            pct >= 30 ? "Curious Overlap" : "Fresh Perspectives";
+            pct >= 25 ? "Curious Overlap" : "Opposite Tastes";
 
         return {
             pct,
             verdict,
-            sharedCount: shared.length,
-            sharedTop: shared.slice(0, 6),
+            sharedCount: positiveSharedCount,
+            clashCount: tierClashCount,
+            sharedTop: sharedFavorites.slice(0, 6),
             unseenTop: unseen.slice(0, 6),
             topSharedGenres: sharedGenreNames.slice(0, 3).map((g) => g.name.replace(/\b\w/g, (c) => c.toUpperCase())),
         };
@@ -10100,7 +10211,7 @@
                     <div class="tm-summary">
                         <div class="tm-kicker">${ICONS.sparkles}<span>Taste Match with ${escapeHtml(view.name)}</span></div>
                         <div class="tm-headline"><span>${tm.pct}% Match</span><span class="tm-verdict">${escapeHtml(tm.verdict)}</span></div>
-                        <div class="tm-sub">${tm.sharedCount} shared ${tm.sharedCount === 1 ? "title" : "titles"}${tm.topSharedGenres.length ? ` · Top shared genres: ${escapeHtml(tm.topSharedGenres.join(", "))}` : ""}</div>
+                        <div class="tm-sub">${tm.sharedCount} shared ${tm.sharedCount === 1 ? "title" : "titles"}${tm.clashCount ? ` · ${tm.clashCount} tier ${tm.clashCount === 1 ? "clash" : "clashes"}` : ""}${tm.topSharedGenres.length ? ` · Top shared genres: ${escapeHtml(tm.topSharedGenres.join(", "))}` : ""}</div>
                     </div>
                 </div>
                 ${
@@ -10108,7 +10219,7 @@
                         ? `<div class="tm-cols">
                             ${
                                 tm.sharedTop.length
-                                    ? `<div><div class="tm-col-title">Shared Favorites (${tm.sharedCount})</div><div class="tm-strip">${renderMiniStrip(tm.sharedTop)}</div></div>`
+                                    ? `<div><div class="tm-col-title">Shared Favorites (${tm.sharedTop.length})</div><div class="tm-strip">${renderMiniStrip(tm.sharedTop)}</div></div>`
                                     : ""
                             }
                             ${
