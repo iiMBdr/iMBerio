@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.1.1
+ * @version 2.1.2
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Removed in-player Watch Party overlay chat and floating reactions to keep playback distraction-free.
+ * @changelog Preserved movies and compact poster deduplication in offline friend calendar snapshots so friends see full Series + Movies counts without hitting relay limits.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9534,6 +9534,17 @@ ${SERVERS_CSS}
         } catch (e) {}
       }
 
+      function stripDefaultPoster(item) {
+        if (!item || typeof item !== "object") return item;
+        const defUrl = item.imdb ? "https://images.metahub.space/poster/small/" + item.imdb + "/img" : "";
+        if (defUrl && item.poster === defUrl) {
+          const copy = Object.assign({}, item);
+          delete copy.poster;
+          return copy;
+        }
+        return item;
+      }
+
       function makeCompactSnapshot(snapshot) {
         const nowMs = Date.now();
         const upcomingEps = Array.isArray(snapshot.episodes)
@@ -9551,7 +9562,8 @@ ${SERVERS_CSS}
           fetchedAt: snapshot.fetchedAt || nowMs,
           traktUsername: snapshot.traktUsername || "",
           episodes: upcomingEps,
-          shows: Array.isArray(snapshot.shows) ? snapshot.shows.slice(0, 220) : [],
+          shows: Array.isArray(snapshot.shows) ? snapshot.shows.slice(0, 500).map(stripDefaultPoster) : [],
+          movies: Array.isArray(snapshot.movies) ? snapshot.movies.slice(0, 600).map(stripDefaultPoster) : [],
           stats: compactStats,
           customLists: Array.isArray(snapshot.customLists) ? snapshot.customLists : [],
           statsOrder: Array.isArray(snapshot.statsOrder) ? snapshot.statsOrder : []
@@ -9603,15 +9615,16 @@ ${SERVERS_CSS}
             snapshot = makeCompactSnapshot(snapshot);
             packed = await packCalendar(snapshot);
           }
-          if (packed.data.length > 52000 && snapshot.shows) {
+          if (packed.data.length > 52000 && (snapshot.shows || snapshot.movies)) {
             snapshot = Object.assign({}, snapshot, {
-              shows: snapshot.shows.slice(0, 100),
+              shows: (snapshot.shows || []).slice(0, 220),
+              movies: (snapshot.movies || []).slice(0, 250),
               episodes: (snapshot.episodes || []).slice(0, 60)
             });
             packed = await packCalendar(snapshot);
           }
           if (packed.data.length > 56000) {
-            snapshot = Object.assign({}, snapshot, { shows: [], episodes: [] });
+            snapshot = Object.assign({}, snapshot, { shows: [], movies: [], episodes: [] });
             packed = await packCalendar(snapshot);
           }
           if (packed.data.length > 58000) return;

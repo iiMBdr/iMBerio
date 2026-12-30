@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.0
+ * @version 3.3.1
  * @author iiMBdr
  * @default true
- * @changelog Added Friend Taste Match % card with shared favorites and unseen picks, Shareable Tier List PNG Export (downloads + copies to clipboard), persistent Offline Trakt Write Queue with auto-flush, and after-9PM Streak Saver pulse.
+ * @changelog Included full movies library in friend snapshots, public Trakt friend profiles, Friend Shows tab (with Series | Movies toggle and combined title count), and Friend Taste Match %.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -1063,23 +1063,40 @@
             network: ep.network, background: ep.background, poster: ep.poster,
             deepLink: ep.deepLink, showLink: ep.showLink,
         }));
-        const shows = state.shows.map((show) => ({
-            imdb: show.imdb, name: show.name, poster: show.poster,
-            network: show.network, status: show.status, watchedEpisodes: show.watchedEpisodes,
-            airedEpisodes: show.airedEpisodes, firstWatchedAt: show.firstWatchedAt,
-            lastWatchedAt: show.lastWatchedAt, lastAirDate: show.lastAirDate,
-            dropped: Boolean(show.dropped || droppedShows.has(show.imdb)),
-            nextEpisode: show.nextEpisode ? {
-                season: show.nextEpisode.season, episode: show.nextEpisode.episode,
-                airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
-            } : null,
-        }));
+        const shows = state.shows
+            .filter((show) => show && show.imdb && !hiddenShows.has(show.imdb))
+            .map((show) => ({
+                imdb: show.imdb, name: show.name, poster: show.poster,
+                network: show.network, status: show.status, watchedEpisodes: show.watchedEpisodes,
+                airedEpisodes: show.airedEpisodes, firstWatchedAt: show.firstWatchedAt,
+                lastWatchedAt: show.lastWatchedAt, lastAirDate: show.lastAirDate,
+                dropped: Boolean(show.dropped || droppedShows.has(show.imdb)),
+                nextEpisode: show.nextEpisode ? {
+                    season: show.nextEpisode.season, episode: show.nextEpisode.episode,
+                    airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
+                } : null,
+            }));
+        const movies = (Array.isArray(state.movies) ? state.movies : [])
+            .filter((m) => m && m.imdb && !hiddenShows.has(m.imdb))
+            .map((m) => ({
+                imdb: m.imdb,
+                type: "movie",
+                name: m.name || m.imdb,
+                year: m.year ? String(m.year) : "",
+                poster: m.poster || `https://images.metahub.space/poster/small/${m.imdb}/img`,
+                watched: Boolean(m.watched),
+                inWatchlist: Boolean(m.inWatchlist),
+                plays: Number(m.plays || 0),
+                lastWatchedAt: m.lastWatchedAt || "",
+                firstWatchedAt: m.firstWatchedAt || "",
+            }));
         return {
             version: 1,
             fetchedAt: Date.now(),
             traktUsername: traktConfig.username || "",
             episodes,
             shows,
+            movies,
             stats: state.stats,
             customLists: normalizeCustomLists(customLists),
             statsOrder: normalizeStatsOrder(prefs.statsOrder),
@@ -1118,8 +1135,40 @@
         });
         data.shows = data.shows.filter((show) => {
             if (show.nextEpisode) show.nextEpisode.airDate = reviveFriendDate(show.nextEpisode.airDate);
+            if (typeof show.imdb === "string" && !show.poster) {
+                show.poster = `https://images.metahub.space/poster/small/${show.imdb}/img`;
+            }
             return typeof show.name === "string" && typeof show.imdb === "string";
         });
+        if (Array.isArray(data.movies)) {
+            data.movies = data.movies
+                .filter((m) => m && typeof m.imdb === "string" && typeof m.name === "string")
+                .map((m) => ({
+                    ...m,
+                    type: "movie",
+                    poster: m.poster || `https://images.metahub.space/poster/small/${m.imdb}/img`,
+                    watched: Boolean(m.watched),
+                    inWatchlist: Boolean(m.inWatchlist),
+                    plays: Number(m.plays || 0),
+                }));
+        } else if (Array.isArray(data.stats?.topMovies)) {
+            data.movies = data.stats.topMovies
+                .filter((m) => m && typeof m.imdb === "string" && typeof m.name === "string")
+                .map((m) => ({
+                    imdb: m.imdb,
+                    type: "movie",
+                    name: m.name,
+                    year: m.year ? String(m.year) : "",
+                    poster: m.poster || `https://images.metahub.space/poster/small/${m.imdb}/img`,
+                    watched: true,
+                    inWatchlist: false,
+                    plays: Number(m.plays || 1),
+                    lastWatchedAt: "",
+                    firstWatchedAt: "",
+                }));
+        } else {
+            data.movies = [];
+        }
         const statArrays = [
             "topGenres", "topNetworks", "weekdayBars", "monthBuckets",
             "decadeBars", "ratingBars", "recentFeed", "milestones", "topShows",
@@ -1165,6 +1214,7 @@
                 pub,
                 name: String(name || "Friend").slice(0, 48),
                 tab: old?.pub === pub ? old.tab : "stats",
+                showsTypeFilter: old?.pub === pub ? (old.showsTypeFilter || "series") : "series",
                 searchQuery: "",
                 loading: !cachedData,
                 refreshing: Boolean(cachedData),
@@ -1729,10 +1779,12 @@
         const slug = cleanTraktSlug(rawUsername);
         if (!slug) throw new Error("Enter a Trakt username");
         const u = encodeURIComponent(slug);
-        const [stats, watchedShows, watchedMovies, history, ratings, lists] = await Promise.all([
+        const [stats, watchedShows, watchedMovies, watchlistShows, watchlistMovies, history, ratings, lists] = await Promise.all([
             traktPublicFetch(`/users/${u}/stats`),
-            traktPublicFetchAllPages(`/users/${u}/watched/shows?extended=full`, 250, 6).catch(() => []),
-            traktPublicFetchAllPages(`/users/${u}/watched/movies?extended=full`, 250, 6).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watched/shows?extended=full`, 250, 8).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watched/movies?extended=full`, 250, 8).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watchlist/shows?extended=full`, 250, 4).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watchlist/movies?extended=full`, 250, 4).catch(() => []),
             traktPublicFetchAllPages(`/users/${u}/history`, 250, 3).catch(() => []),
             traktPublicFetchAllPages(`/users/${u}/ratings`, 250, 4).catch(() => []),
             traktPublicFetch(`/users/${u}/lists`).catch(() => []),
@@ -1741,17 +1793,19 @@
             userStats: stats,
             watchedShows: Array.isArray(watchedShows) ? watchedShows : [],
             watchedMovies: Array.isArray(watchedMovies) ? watchedMovies : [],
+            watchlistShows: Array.isArray(watchlistShows) ? watchlistShows : [],
+            watchlistMovies: Array.isArray(watchlistMovies) ? watchlistMovies : [],
             recentHistory: Array.isArray(history) ? history : [],
             ratingsList: Array.isArray(ratings) ? ratings : [],
             userLists: Array.isArray(lists) ? lists : [],
         });
-        const shows = [];
+        const showsMap = new Map();
         for (const entry of Array.isArray(watchedShows) ? watchedShows : []) {
             const imdb = entry?.show?.ids?.imdb;
             if (!imdb) continue;
             let eps = 0;
             for (const s of entry.seasons || []) if (s.number > 0) eps += (s.episodes || []).length;
-            shows.push({
+            showsMap.set(imdb, {
                 imdb,
                 name: entry.show.title || imdb,
                 poster: `https://images.metahub.space/poster/small/${imdb}/img`,
@@ -1765,6 +1819,65 @@
                 nextEpisode: null,
             });
         }
+        for (const entry of Array.isArray(watchlistShows) ? watchlistShows : []) {
+            const imdb = entry?.show?.ids?.imdb;
+            if (!imdb || showsMap.has(imdb)) continue;
+            showsMap.set(imdb, {
+                imdb,
+                name: entry.show.title || imdb,
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                network: entry.show.network || "",
+                status: entry.show.status || "",
+                watchedEpisodes: 0,
+                airedEpisodes: Number(entry.show.aired_episodes || 0),
+                firstWatchedAt: "",
+                lastWatchedAt: "",
+                lastAirDate: null,
+                nextEpisode: null,
+            });
+        }
+        const moviesMap = new Map();
+        for (const entry of Array.isArray(watchedMovies) ? watchedMovies : []) {
+            const mv = entry?.movie;
+            const imdb = mv?.ids?.imdb;
+            if (!imdb) continue;
+            moviesMap.set(imdb, {
+                imdb,
+                type: "movie",
+                name: mv.title || imdb,
+                year: mv.year ? String(mv.year) : "",
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                watched: true,
+                inWatchlist: false,
+                plays: Number(entry.plays || 1),
+                lastWatchedAt: entry.last_watched_at || "",
+                firstWatchedAt: entry.last_watched_at || "",
+            });
+        }
+        for (const entry of Array.isArray(watchlistMovies) ? watchlistMovies : []) {
+            const mv = entry?.movie;
+            const imdb = mv?.ids?.imdb;
+            if (!imdb) continue;
+            const prev = moviesMap.get(imdb);
+            if (prev) {
+                prev.inWatchlist = true;
+            } else {
+                moviesMap.set(imdb, {
+                    imdb,
+                    type: "movie",
+                    name: mv.title || imdb,
+                    year: mv.year ? String(mv.year) : "",
+                    poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    watched: false,
+                    inWatchlist: true,
+                    plays: 0,
+                    lastWatchedAt: "",
+                    firstWatchedAt: "",
+                });
+            }
+        }
+        const shows = Array.from(showsMap.values());
+        const movies = Array.from(moviesMap.values());
         if (!statsData) throw new Error("This Trakt profile has no public stats");
         rememberFriendTrakt(pub, slug);
         return {
@@ -1773,6 +1886,7 @@
             traktUsername: slug,
             episodes: [],
             shows,
+            movies,
             stats: statsData,
             customLists: [],
             statsOrder: DEFAULT_STATS_ORDER.slice(),
@@ -8226,10 +8340,13 @@
         return sorted;
     }
 
-    function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery) {
+    function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery, moviesOverride = null) {
         const q = query.trim().toLowerCase();
-        const typeFilter = readOnly ? "series" : (state.showsTypeFilter === "movie" ? "movie" : "series");
-        const movies = readOnly ? [] : (Array.isArray(state.movies) ? state.movies : []);
+        const movies = readOnly
+            ? (Array.isArray(moviesOverride) ? moviesOverride : [])
+            : (Array.isArray(state.movies) ? state.movies : []);
+        const rawFilter = readOnly ? (state.friendView?.showsTypeFilter || "series") : state.showsTypeFilter;
+        const typeFilter = rawFilter === "movie" && movies.length > 0 ? "movie" : "series";
 
         const filteredSeries = shows.filter((s) => !q || String(s.name || "").toLowerCase().includes(q));
         const filteredMovies = movies.filter((m) => !q || String(m.name || "").toLowerCase().includes(q));
@@ -8240,7 +8357,7 @@
         const visibleItems = sortShows(readOnly ? activeSource : activeSource.filter((s) => !hiddenShows.has(s.imdb)));
         const hiddenList = readOnly ? [] : sortShows(activeSource.filter((s) => hiddenShows.has(s.imdb)));
 
-        const filterBarHtml = !readOnly && movies.length > 0
+        const filterBarHtml = movies.length > 0
             ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
                 <div class="view-seg">
                     <button type="button" class="view-seg-btn ${typeFilter === "series" ? "active" : ""}" data-shows-type="series">Series (${visSeriesCount})</button>
@@ -8261,8 +8378,8 @@
 
         const renderCard = (s, isHidden) => {
             if (s.type === "movie") {
-                const isWatched = Boolean(s.watched || state.watchedMoviesSet.has(s.imdb));
-                const isWl = Boolean(s.inWatchlist || state.watchlistSet.has(`movie:${s.imdb}`));
+                const isWatched = Boolean(readOnly ? s.watched : (s.watched || state.watchedMoviesSet.has(s.imdb)));
+                const isWl = Boolean(readOnly ? s.inWatchlist : (s.inWatchlist || state.watchlistSet.has(`movie:${s.imdb}`)));
                 const statusCls = isWatched ? "is-done" : "is-watching";
                 const cardStatusCls = isWatched ? "status-done" : "status-watching";
                 const pct = isWatched ? 100 : isWl ? 35 : 0;
@@ -9847,6 +9964,9 @@
         for (const s of Array.isArray(friendData.shows) ? friendData.shows : []) {
             addTitle(friendMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)));
         }
+        for (const m of Array.isArray(friendData.movies) ? friendData.movies : []) {
+            addTitle(friendMap, m.imdb, m.name, m.poster, "movie", Math.max(2, Number(m.plays || 1) * 2));
+        }
         for (const m of Array.isArray(friendData.stats?.topMovies) ? friendData.stats.topMovies : []) {
             addTitle(friendMap, m.imdb, m.name, m.poster, "movie", 3);
         }
@@ -10264,7 +10384,7 @@
             upcoming = getFilteredEpisodes("upcoming", data.episodes, view.searchQuery, true);
             recent = getFilteredEpisodes("recent", data.episodes, view.searchQuery, true);
             if (view.tab === "stats") body = `${renderFriendTasteMatchCard(view)}${renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder, data.shows)}`;
-            else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery);
+            else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery, data.movies);
             else {
                 const list = view.tab === "recent" ? recent : upcoming;
                 if (!list.length) {
@@ -10284,6 +10404,11 @@
                 ? `<span class="friend-status-badge">Updated ${escapeHtml(formatAgoShort(view.updatedAt))}</span>`
                 : "";
         const friendAvatarUrl = getFriendHeaderAvatarUrl(view);
+        const friendMoviesCount = Array.isArray(data?.movies) ? data.movies.length : 0;
+        const friendTotalTitles = (Array.isArray(data?.shows) ? data.shows.length : 0) + friendMoviesCount;
+        const friendCountLabel = friendMoviesCount > 0
+            ? `${friendTotalTitles} titles (${data.shows.length} series · ${friendMoviesCount} movies)`
+            : `${data?.shows?.length || 0} shows`;
         return `
             <div class="wrap">
                 <div class="container">
@@ -10293,7 +10418,7 @@
                             <div class="title-block">
                                 <button class="btn" data-friend-back="1" style="margin-bottom:8px">← My Calendar</button>
                                 <h1>${escapeHtml(view.name)}'s Calendar</h1>
-                                <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${data.shows.length} shows · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${data.shows.length} shows · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
+                                <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${friendCountLabel} · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${friendCountLabel} · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
                             </div>
                         </div>
                         <div class="header-right"><button class="btn ${view.refreshing ? "spinning" : ""}" data-friend-refresh="1">${ICONS.refresh} Refresh</button></div>
@@ -10301,7 +10426,7 @@
                     <div class="nav-bar">
                         <nav class="tabs">
                             <button class="tab ${view.tab === "stats" ? "active" : ""}" data-friend-tab="stats">Stats</button>
-                            <button class="tab ${view.tab === "shows" ? "active" : ""}" data-friend-tab="shows">Shows${data ? ` <span class="tab-num">${data.shows.length}</span>` : ""}</button>
+                            <button class="tab ${view.tab === "shows" ? "active" : ""}" data-friend-tab="shows">Shows${data ? ` <span class="tab-num">${friendTotalTitles}</span>` : ""}</button>
                             <button class="tab ${view.tab === "upcoming" ? "active" : ""}" data-friend-tab="upcoming">Upcoming${data ? ` <span class="tab-num">${prefs.upcomingView === "show" ? new Set(upcoming.map((e) => e.imdb)).size : upcoming.length}</span>` : ""}</button>
                             <button class="tab ${view.tab === "recent" ? "active" : ""}" data-friend-tab="recent">Recently Aired</button>
                         </nav>
@@ -11694,7 +11819,11 @@
                 e.stopPropagation();
                 const tf = showsTypeBtn.getAttribute("data-shows-type");
                 if (tf === "series" || tf === "movie") {
-                    state.showsTypeFilter = tf;
+                    if (state.friendView) {
+                        state.friendView.showsTypeFilter = tf;
+                    } else {
+                        state.showsTypeFilter = tf;
+                    }
                     render();
                 }
                 return;
