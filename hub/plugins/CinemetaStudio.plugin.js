@@ -1,10 +1,10 @@
 /**
  * @name Cinemeta Studio
- * @description Full freedom editor for Cinemeta and your Stremio addon collection: hide/show/rename/reorder catalogs, promote New to Home, disable Cinemeta Search or Metadata, unlock Protected status, reorder all addons, edit raw Manifest JSON, and manage instant backups & factory reset — synced live to your Stremio account.
- * @version 1.0.0
+ * @description Simple, modern, adaptive studio for Cinemeta and every installed Stremio addon: controls automatically adapt to each addon's capabilities (Cinemeta presets, Catalogs & Genres, Stream/Subtitle types, Addon Priority, Raw JSON, and Auto-Backups) — synced live to your Stremio account.
+ * @version 1.1.0
  * @author iiMBdr
  * @default false
- * @changelog Initial release of Cinemeta Studio with 1-click presets, full catalog & genre studio, addon priority manager, raw manifest JSON editor, auto-backups, and live Stremio account sync.
+ * @changelog Complete simple & modern UI redesign with 3 clean tabs (Controls, Order, Safety), collapsible Raw JSON drawer, and smart addon-aware controls that adapt dynamically to Cinemeta, Catalog, Metadata, Stream, and Subtitle addons.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/CinemetaStudio.plugin.js
  */
 
@@ -34,20 +34,22 @@
     let shadowRoot = null;
     let dialogEl = null;
 
-    // Editor runtime state
     const state = {
         open: false,
         loading: false,
         saving: false,
-        activeTab: "quick", // "quick" | "catalogs" | "order" | "json" | "backup"
+        activeTab: "controls", // "controls" | "order" | "safety"
+        showRawJson: false,
+        showAdvanced: false,
         dirty: false,
         statusMsg: "",
-        statusKind: "info", // "info" | "success" | "error" | "warn"
-        addons: [], // working copy of full addon collection
-        originalAddons: [], // snapshot when opened
-        selectedAddonIndex: 0, // index in state.addons (defaults to Cinemeta)
-        officialManifest: null, // cached live v3-cinemeta manifest
-        expandedGenresKey: null, // "type:id" of catalog whose genre editor is open
+        statusKind: "info",
+        addons: [],
+        originalAddons: [],
+        selectedAddonIndex: 0,
+        officialManifest: null,
+        fetchedManifests: {}, // transportUrl -> live manifest cache for restoring removed catalogs
+        expandedGenresKey: null,
         rawJsonText: "",
         rawJsonError: "",
         backups: [],
@@ -77,32 +79,86 @@
         return id === CINEMETA_ID || url.includes("cinemeta.strem.io");
     }
 
+    function getResourceNames(manifest) {
+        const list = Array.isArray(manifest?.resources) ? manifest.resources : [];
+        return list.map((r) => (typeof r === "string" ? r : r && r.name)).filter(Boolean);
+    }
+
+    function hasResource(manifest, resName) {
+        return getResourceNames(manifest).includes(resName);
+    }
+
+    function toggleResource(manifest, resName, enabled) {
+        if (!Array.isArray(manifest.resources)) manifest.resources = [];
+        const exists = hasResource(manifest, resName);
+        if (enabled && !exists) {
+            manifest.resources.push(resName);
+        } else if (!enabled && exists) {
+            manifest.resources = manifest.resources.filter((r) =>
+                typeof r === "string" ? r !== resName : !r || r.name !== resName
+            );
+        }
+    }
+
+    function classifyAddon(addon) {
+        if (!addon) return { kind: "other", label: "Addon", badges: [] };
+        const m = addon.manifest || {};
+        const res = new Set(getResourceNames(m));
+        const cats = Array.isArray(m.catalogs) ? m.catalogs : [];
+        const isCine = isCinemetaAddon(addon);
+        const badges = [];
+
+        if (isCine) badges.push({ text: "Official Core", tone: "accent" });
+        if (res.has("catalog") || cats.length > 0) badges.push({ text: "Catalogs", tone: "neutral" });
+        if (res.has("meta")) badges.push({ text: "Metadata", tone: "neutral" });
+        if (res.has("stream")) badges.push({ text: "Streams", tone: "ok" });
+        if (res.has("subtitles")) badges.push({ text: "Subtitles", tone: "neutral" });
+        if (addon.flags?.protected) badges.push({ text: "Protected", tone: "warn" });
+
+        let kind = "other";
+        let label = "Addon";
+        if (isCine) {
+            kind = "cinemeta";
+            label = "Cinemeta";
+        } else if (res.has("stream") && cats.length === 0 && !res.has("meta")) {
+            kind = "stream";
+            label = "Stream Addon";
+        } else if (res.has("subtitles") && cats.length === 0 && !res.has("stream")) {
+            kind = "subtitles";
+            label = "Subtitles Addon";
+        } else if (res.has("catalog") || cats.length > 0 || res.has("meta")) {
+            kind = "catalog";
+            label = res.has("meta") ? "Metadata & Catalogs" : "Catalog Addon";
+        }
+
+        return {
+            kind,
+            label,
+            isCine,
+            hasCatalogs: cats.length > 0 || res.has("catalog"),
+            hasMeta: res.has("meta"),
+            hasStream: res.has("stream"),
+            hasSubtitles: res.has("subtitles"),
+            hasAddonCatalog: res.has("addon_catalog"),
+            configurable: Boolean(m.behaviorHints?.configurable),
+            badges,
+        };
+    }
+
     function hasAlternativeMetaAddon(addons) {
-        return addons.some((a) => {
-            if (!a || isCinemetaAddon(a)) return false;
-            const resources = Array.isArray(a.manifest?.resources) ? a.manifest.resources : [];
-            return resources.some((r) => (typeof r === "string" ? r === "meta" : r && r.name === "meta"));
-        });
+        return addons.some((a) => a && !isCinemetaAddon(a) && hasResource(a.manifest, "meta"));
     }
 
     async function getAuthAndAddons() {
         let authKey = "";
         let addons = [];
-        let userEmail = "";
         const core = getCore();
         if (core && core.getState) {
             try {
                 const ctx = await core.getState("ctx");
                 if (ctx && ctx.profile) {
-                    if (ctx.profile.auth && ctx.profile.auth.key) {
-                        authKey = String(ctx.profile.auth.key);
-                    }
-                    if (ctx.profile.auth && ctx.profile.auth.user && ctx.profile.auth.user.email) {
-                        userEmail = String(ctx.profile.auth.user.email);
-                    }
-                    if (Array.isArray(ctx.profile.addons)) {
-                        addons = deepClone(ctx.profile.addons);
-                    }
+                    if (ctx.profile.auth?.key) authKey = String(ctx.profile.auth.key);
+                    if (Array.isArray(ctx.profile.addons)) addons = deepClone(ctx.profile.addons);
                 }
             } catch {}
         }
@@ -111,34 +167,23 @@
                 const raw = localStorage.getItem("profile");
                 const parsed = raw ? JSON.parse(raw) : null;
                 if (parsed) {
-                    if (!authKey && parsed.auth && parsed.auth.key) authKey = String(parsed.auth.key);
-                    if (!userEmail && parsed.auth && parsed.auth.user && parsed.auth.user.email) {
-                        userEmail = String(parsed.auth.user.email);
-                    }
-                    if (!addons.length && Array.isArray(parsed.addons)) {
-                        addons = deepClone(parsed.addons);
-                    }
+                    if (!authKey && parsed.auth?.key) authKey = String(parsed.auth.key);
+                    if (!addons.length && Array.isArray(parsed.addons)) addons = deepClone(parsed.addons);
                 }
             } catch {}
         }
-        return { authKey, addons, userEmail };
+        return { authKey, addons };
     }
 
     async function fetchCloudAddons(authKey) {
         const res = await fetch(`${STREMIO_API}addonCollectionGet`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                type: "AddonCollectionGet",
-                authKey,
-                update: false,
-            }),
+            body: JSON.stringify({ type: "AddonCollectionGet", authKey, update: false }),
         });
         if (!res.ok) throw new Error(`Stremio API HTTP ${res.status}`);
         const data = await res.json();
-        if (data && data.error) {
-            throw new Error(data.error.message || JSON.stringify(data.error));
-        }
+        if (data?.error) throw new Error(data.error.message || JSON.stringify(data.error));
         const list = Array.isArray(data?.result?.addons)
             ? data.result.addons
             : Array.isArray(data?.result)
@@ -152,28 +197,18 @@
         const res = await fetch(`${STREMIO_API}addonCollectionSet`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                type: "AddonCollectionSet",
-                authKey,
-                addons,
-            }),
+            body: JSON.stringify({ type: "AddonCollectionSet", authKey, addons }),
         });
         if (!res.ok) throw new Error(`Stremio API HTTP ${res.status}`);
         const data = await res.json();
-        if (data && data.error) {
-            throw new Error(data.error.message || JSON.stringify(data.error));
-        }
+        if (data?.error) throw new Error(data.error.message || JSON.stringify(data.error));
         if (data?.result?.success === false) {
             throw new Error(data?.result?.error || "Stremio rejected addon collection update");
         }
-        // Trigger live pull in Stremio Core so UI updates immediately without restart
         const core = getCore();
         if (core && core.dispatch) {
             try {
-                core.dispatch({
-                    action: "Ctx",
-                    args: { action: "PullAddonsFromAPI" },
-                });
+                core.dispatch({ action: "Ctx", args: { action: "PullAddonsFromAPI" } });
             } catch {}
         }
         return data;
@@ -186,7 +221,7 @@
                 const cachedRaw = localStorage.getItem(OFFICIAL_CACHE_KEY);
                 if (cachedRaw) {
                     const cached = JSON.parse(cachedRaw);
-                    if (cached && cached.ts && Date.now() - cached.ts < 12 * 3600 * 1000 && cached.manifest?.id === CINEMETA_ID) {
+                    if (cached?.ts && Date.now() - cached.ts < 12 * 3600 * 1000 && cached.manifest?.id === CINEMETA_ID) {
                         state.officialManifest = cached.manifest;
                         return deepClone(cached.manifest);
                     }
@@ -194,15 +229,24 @@
             } catch {}
         }
         const res = await fetch(CINEMETA_URL, { cache: "no-store" });
-        if (!res.ok) throw new Error(`Could not fetch official Cinemeta manifest (HTTP ${res.status})`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const manifest = await res.json();
-        if (!manifest || manifest.id !== CINEMETA_ID) {
-            throw new Error("Invalid official Cinemeta manifest");
-        }
+        if (!manifest || manifest.id !== CINEMETA_ID) throw new Error("Invalid official Cinemeta manifest");
         state.officialManifest = manifest;
         try {
             localStorage.setItem(OFFICIAL_CACHE_KEY, JSON.stringify({ ts: Date.now(), manifest }));
         } catch {}
+        return deepClone(manifest);
+    }
+
+    async function fetchAddonLiveManifest(transportUrl) {
+        if (!transportUrl) throw new Error("Missing addon URL");
+        if (transportUrl === CINEMETA_URL) return fetchOfficialCinemetaManifest(true);
+        const res = await fetch(transportUrl, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const manifest = await res.json();
+        if (!manifest || typeof manifest.id !== "string") throw new Error("Invalid manifest JSON");
+        state.fetchedManifests[transportUrl] = manifest;
         return deepClone(manifest);
     }
 
@@ -213,15 +257,14 @@
                     type: type === "error" ? "error" : type === "success" ? "success" : "info",
                     title: "Cinemeta Studio",
                     message: String(message),
-                    timeout: 3600,
+                    timeout: 3400,
                 });
-                return;
             }
         } catch {}
     }
 
     // =========================================================================
-    // BACKUP MANAGEMENT
+    // BACKUPS
     // =========================================================================
     function loadBackups() {
         try {
@@ -244,9 +287,9 @@
     function createBackup(label, addons) {
         const list = loadBackups();
         const entry = {
-            id: `bk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            id: `bk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             ts: Date.now(),
-            label: label || "Manual Backup",
+            label: label || "Snapshot",
             count: Array.isArray(addons) ? addons.length : 0,
             addons: deepClone(addons),
         };
@@ -256,23 +299,18 @@
     }
 
     // =========================================================================
-    // STREMIO CORE SCHEMA VALIDATION & CATALOG HELPERS
+    // VALIDATION & CATALOG ENGINE
     // =========================================================================
     function validateAddonDescriptor(desc) {
         const errors = [];
-        if (!desc || typeof desc !== "object" || Array.isArray(desc)) {
-            return ["Addon descriptor must be a JSON object."];
-        }
+        if (!desc || typeof desc !== "object" || Array.isArray(desc)) return ["Descriptor must be a JSON object."];
         if (typeof desc.transportUrl !== "string" || !/^https?:\/\//i.test(desc.transportUrl.trim())) {
             errors.push("transportUrl must be a valid http(s) URL.");
         }
         const m = desc.manifest;
-        if (!m || typeof m !== "object" || Array.isArray(m)) {
-            errors.push("manifest must be a JSON object.");
-            return errors;
-        }
-        if (typeof m.id !== "string" || !m.id.trim()) errors.push("manifest.id must be a non-empty string.");
-        if (typeof m.name !== "string" || !m.name.trim()) errors.push("manifest.name must be a non-empty string.");
+        if (!m || typeof m !== "object" || Array.isArray(m)) return [...errors, "manifest must be a JSON object."];
+        if (typeof m.id !== "string" || !m.id.trim()) errors.push("manifest.id is required.");
+        if (typeof m.name !== "string" || !m.name.trim()) errors.push("manifest.name is required.");
         if (typeof m.version !== "string" || !/^\d+\.\d+\.\d+/.test(m.version.trim())) {
             errors.push("manifest.version must be valid semver (e.g. 3.0.14).");
         }
@@ -284,18 +322,13 @@
             const seen = new Set();
             for (let i = 0; i < m.catalogs.length; i++) {
                 const c = m.catalogs[i];
-                if (!c || typeof c !== "object") {
-                    errors.push(`catalogs[${i}] must be an object.`);
+                if (!c || typeof c !== "object" || !c.id || !c.type) {
+                    errors.push(`catalogs[${i}] needs valid id and type.`);
                     continue;
                 }
-                if (typeof c.id !== "string" || !c.id.trim()) errors.push(`catalogs[${i}].id is required.`);
-                if (typeof c.type !== "string" || !c.type.trim()) errors.push(`catalogs[${i}].type is required.`);
                 const key = `${c.type}:${c.id}`;
-                if (seen.has(key)) errors.push(`Duplicate catalog (${c.type} / ${c.id}). Stremio requires unique type+id.`);
+                if (seen.has(key)) errors.push(`Duplicate catalog (${c.type} / ${c.id}).`);
                 seen.add(key);
-                if (c.extra !== undefined && !Array.isArray(c.extra)) {
-                    errors.push(`catalogs[${i}].extra must be an array if present.`);
-                }
             }
         }
         return errors;
@@ -326,11 +359,9 @@
         const extras = Array.isArray(cat.extra) ? cat.extra : [];
         cat.extraSupported = extras.map((e) => e.name).filter(Boolean);
         const reqs = extras.filter((e) => e && e.isRequired).map((e) => e.name);
-        if (reqs.length) {
-            cat.extraRequired = reqs;
-        } else {
-            delete cat.extraRequired;
-        }
+        if (reqs.length) cat.extraRequired = reqs;
+        else delete cat.extraRequired;
+
         const genreExtra = extras.find((e) => e && e.name === "genre");
         if (genreExtra && Array.isArray(genreExtra.options) && genreExtra.options.length) {
             cat.genres = [...genreExtra.options];
@@ -345,12 +376,8 @@
         const searchProp = extras.find((e) => e && e.name === "search");
         const genreProp = extras.find((e) => e && e.name === "genre");
         const hasReq = extras.some((e) => e && e.isRequired);
-        if (searchProp && searchProp.isRequired && (!genreProp || !genreProp.options?.length)) {
-            return "search_only";
-        }
-        if (hasReq) {
-            return "discover_only";
-        }
+        if (searchProp && searchProp.isRequired && (!genreProp || !genreProp.options?.length)) return "search_only";
+        if (hasReq) return "discover_only";
         return "home_discover";
     }
 
@@ -358,16 +385,24 @@
         return getCatalogExtras(cat).some((e) => e && e.name === "search");
     }
 
-    function findOfficialCatalogTemplate(type, id) {
-        const cats = state.officialManifest?.catalogs;
+    function catalogHasGenreOptions(cat) {
+        const gp = getCatalogExtras(cat).find((e) => e && e.name === "genre");
+        return Boolean(gp && Array.isArray(gp.options) && gp.options.length > 0);
+    }
+
+    function findTemplateCatalog(addon, type, id) {
+        const refManifest = isCinemetaAddon(addon)
+            ? state.officialManifest
+            : state.fetchedManifests[addon?.transportUrl];
+        const cats = refManifest?.catalogs;
         if (!Array.isArray(cats)) return null;
         const found = cats.find((c) => c.type === type && c.id === id);
         return found ? deepClone(found) : null;
     }
 
-    function setCatalogVisibilityMode(cat, mode) {
+    function setCatalogVisibilityMode(addon, cat, mode) {
         if (isSystemCatalog(cat)) return;
-        const official = findOfficialCatalogTemplate(cat.type, cat.id);
+        const tpl = findTemplateCatalog(addon, cat.type, cat.id);
         let extras = deepClone(getCatalogExtras(cat));
 
         if (mode === "search_only") {
@@ -376,16 +411,14 @@
             return;
         }
 
-        // Ensure genre/skip restored if coming back from search_only
-        if (!extras.some((e) => e.name === "genre") && official && Array.isArray(official.extra)) {
-            const offGenre = official.extra.find((e) => e.name === "genre");
+        if (!extras.some((e) => e.name === "genre") && tpl && Array.isArray(tpl.extra)) {
+            const offGenre = tpl.extra.find((e) => e.name === "genre");
             if (offGenre) extras.unshift(deepClone(offGenre));
         }
         if (!extras.some((e) => e.name === "skip")) {
             extras.push({ name: "skip" });
         }
 
-        // Clear search isRequired if it was set
         extras.forEach((e) => {
             if (e.name === "search") delete e.isRequired;
         });
@@ -395,7 +428,6 @@
             if (genreProp && Array.isArray(genreProp.options) && genreProp.options.length > 0) {
                 genreProp.isRequired = true;
             }
-            // Stremio Core requires all isRequired extras on Search requests too; remove search to avoid broken search
             extras = extras.filter((e) => e.name !== "search");
         } else if (mode === "home_discover") {
             extras.forEach((e) => {
@@ -407,48 +439,27 @@
         syncShortExtraFields(cat);
     }
 
-    function setCatalogSearchEnabled(cat, enabled) {
+    function setCatalogSearchEnabled(addon, cat, enabled) {
         if (isSystemCatalog(cat)) return;
         let extras = deepClone(getCatalogExtras(cat));
         const has = extras.some((e) => e.name === "search");
         if (enabled && !has) {
-            // If genre was required (Discover Only), un-require it so Stremio Core accepts search requests
             const genreProp = extras.find((e) => e.name === "genre");
-            if (genreProp && genreProp.isRequired) {
-                delete genreProp.isRequired;
-            }
+            if (genreProp && genreProp.isRequired) delete genreProp.isRequired;
             const skipIdx = extras.findIndex((e) => e.name === "skip");
             if (skipIdx >= 0) extras.splice(skipIdx, 0, { name: "search" });
             else extras.push({ name: "search" });
         } else if (!enabled && has) {
             extras = extras.filter((e) => e.name !== "search");
-            // If removing search leaves no extras at all, restore official genre/skip
             if (!extras.length) {
-                const official = findOfficialCatalogTemplate(cat.type, cat.id);
-                if (official && Array.isArray(official.extra)) {
-                    extras = deepClone(official.extra).filter((e) => e.name !== "search");
+                const tpl = findTemplateCatalog(addon, cat.type, cat.id);
+                if (tpl && Array.isArray(tpl.extra)) {
+                    extras = deepClone(tpl.extra).filter((e) => e.name !== "search");
                 }
             }
         }
         cat.extra = extras;
         syncShortExtraFields(cat);
-    }
-
-    function hasResource(manifest, resName) {
-        const list = Array.isArray(manifest?.resources) ? manifest.resources : [];
-        return list.some((r) => (typeof r === "string" ? r === resName : r && r.name === resName));
-    }
-
-    function toggleResource(manifest, resName, enabled) {
-        if (!Array.isArray(manifest.resources)) manifest.resources = [];
-        const exists = hasResource(manifest, resName);
-        if (enabled && !exists) {
-            manifest.resources.push(resName);
-        } else if (!enabled && exists) {
-            manifest.resources = manifest.resources.filter((r) =>
-                typeof r === "string" ? r !== resName : !r || r.name !== resName
-            );
-        }
     }
 
     function getSelectedAddon() {
@@ -467,83 +478,75 @@
         syncRawJsonFromSelected();
     }
 
+    function setStatus(msg, kind = "info") {
+        state.statusMsg = msg;
+        state.statusKind = kind;
+    }
+
     // =========================================================================
-    // 1-CLICK PRESETS FOR CINEMETA
+    // CINEMETA 1-CLICK PRESETS
     // =========================================================================
     async function applyCinemetaPreset(presetId) {
         const addon = getSelectedAddon();
-        if (!addon) return;
+        if (!addon || !isCinemetaAddon(addon)) return;
 
         let official = state.officialManifest;
         if (!official) {
             try {
                 official = await fetchOfficialCinemetaManifest();
             } catch (err) {
-                setStatus(`Could not load official Cinemeta template: ${err.message}`, "error");
+                setStatus(`Could not load official Cinemeta: ${err.message}`, "error");
                 render();
                 return;
             }
         }
 
         const fresh = deepClone(official);
-        addon.manifest = addon.manifest || {};
-
         if (presetId === "factory") {
             addon.manifest = fresh;
             addon.flags = { official: true, protected: true };
-            setStatus("Loaded Official Cinemeta Factory Default. Click Save & Sync to apply.", "info");
+            setStatus("Restored Official Cinemeta defaults. Click Save & Sync.", "info");
         } else if (presetId === "clean_home") {
-            // Keep Search on top (Search-Only), keep New in Discover, remove Popular/Featured from Home, keep Meta & System catalogs
             addon.manifest = fresh;
             addon.manifest.catalogs = fresh.catalogs
                 .filter((c) => c.id !== "imdbRating")
                 .map((c) => {
-                    if (c.id === "top") {
-                        setCatalogVisibilityMode(c, "search_only");
-                    }
+                    if (c.id === "top") setCatalogVisibilityMode(addon, c, "search_only");
                     return c;
                 });
             addon.flags = { ...(addon.flags || {}), official: true, protected: false };
-            setStatus("Preset applied: Clean Home (Popular/Featured hidden from Home, Search & Meta preserved).", "success");
+            setStatus("Clean Home applied — Popular & Featured hidden from Home, Search & Meta kept.", "success");
         } else if (presetId === "new_on_home") {
-            // Promote New Movies & New Series to Home Board! Keep Popular & Featured in Home too or let user toggle
             addon.manifest = fresh;
             addon.manifest.catalogs = fresh.catalogs.map((c) => {
-                if (c.id === "year") {
-                    setCatalogVisibilityMode(c, "home_discover");
-                }
+                if (c.id === "year") setCatalogVisibilityMode(addon, c, "home_discover");
                 return c;
             });
-            // Put New catalogs first so they appear at the top of Home!
             const yearCats = addon.manifest.catalogs.filter((c) => c.id === "year");
             const otherCats = addon.manifest.catalogs.filter((c) => c.id !== "year");
             addon.manifest.catalogs = [...yearCats, ...otherCats];
             addon.flags = { ...(addon.flags || {}), official: true, protected: false };
-            setStatus("Preset applied: New Movies & Series promoted to Home Board!", "success");
+            setStatus("New Movies & Series promoted to Home Board!", "success");
         } else if (presetId === "search_only") {
-            // Keep ONLY Search + Meta + Last/Calendar system catalogs
             addon.manifest = fresh;
             addon.manifest.catalogs = fresh.catalogs
                 .filter((c) => c.id === "top" || isSystemCatalog(c))
                 .map((c) => {
-                    if (c.id === "top") setCatalogVisibilityMode(c, "search_only");
+                    if (c.id === "top") setCatalogVisibilityMode(addon, c, "search_only");
                     return c;
                 });
             addon.flags = { ...(addon.flags || {}), official: true, protected: false };
-            setStatus("Preset applied: Search-Only Cinemeta (no Home or Discover clutter).", "success");
+            setStatus("Search-Only applied — Home & Discover cleaned up.", "success");
         } else if (presetId === "minimal_aio") {
-            // Strip all browsable catalogs & search, keep system last-videos/calendar-videos, keep meta only if no alt meta addon
             const hasAlt = hasAlternativeMetaAddon(state.addons);
             addon.manifest = fresh;
             addon.manifest.catalogs = fresh.catalogs.filter((c) => isSystemCatalog(c));
-            if (hasAlt) {
-                toggleResource(addon.manifest, "meta", false);
-            }
+            if (hasAlt) toggleResource(addon.manifest, "meta", false);
             addon.flags = { ...(addon.flags || {}), official: true, protected: false };
             setStatus(
                 hasAlt
-                    ? "Preset applied: Minimal Cinemeta (Catalogs, Search & Meta disabled for your alternative metadata addon)."
-                    : "Preset applied: Minimal Cinemeta (Catalogs & Search removed; Meta kept ON because no TMDB/AIOMetadata addon was detected).",
+                    ? "Minimal Cinemeta applied for your alternative metadata addon."
+                    : "Catalogs & Search removed (Meta kept ON because no TMDB/AIOMetadata addon was found).",
                 hasAlt ? "success" : "warn"
             );
         }
@@ -552,13 +555,8 @@
         render();
     }
 
-    function setStatus(msg, kind = "info") {
-        state.statusMsg = msg;
-        state.statusKind = kind;
-    }
-
     // =========================================================================
-    // LIGHT DOM: INJECT "STUDIO" BUTTON ON ADDONS PAGE
+    // LIGHT DOM: INJECT BUTTON ON ADDONS PAGE
     // =========================================================================
     function isAddonsRoute() {
         const clean = (location.hash || "").split("?")[0].toLowerCase();
@@ -587,7 +585,6 @@
                 font-size: 13px;
                 font-weight: 650;
                 font-family: inherit;
-                letter-spacing: 0.01em;
                 cursor: pointer;
                 flex: 0 0 auto;
                 align-self: center;
@@ -599,9 +596,7 @@
                 border-color: color-mix(in oklab, var(--accent-background-color, #7b5bf5) 70%, rgba(255, 255, 255, 0.25));
                 transform: translateY(-1px);
             }
-            .imberio-cs-card-btn:active {
-                transform: translateY(0) scale(0.98);
-            }
+            .imberio-cs-card-btn:active { transform: translateY(0) scale(0.98); }
             .imberio-cs-card-btn.subtle {
                 width: 38px;
                 height: 38px;
@@ -615,11 +610,7 @@
                 color: #ffffff;
                 border-color: rgba(255, 255, 255, 0.25);
             }
-            .imberio-cs-card-btn svg {
-                width: 15px;
-                height: 15px;
-                flex: none;
-            }
+            .imberio-cs-card-btn svg { width: 15px; height: 15px; flex: none; }
         `;
     }
 
@@ -632,8 +623,7 @@
         const allButtons = Array.from(root.querySelectorAll("button, [role='button'], [class*='uninstall-button']"));
         const uninstallBtns = allButtons.filter((btn) => {
             if (btn.closest("[data-imberio-at-disabled-card]")) return false;
-            const txt = (btn.textContent || "").trim().toLowerCase();
-            return txt === "uninstall";
+            return (btn.textContent || "").trim().toLowerCase() === "uninstall";
         });
         const cards = [];
         const seen = new Set();
@@ -700,14 +690,13 @@
                 btn.type = "button";
                 btn.className = isCine ? "imberio-cs-card-btn" : "imberio-cs-card-btn subtle";
                 btn.setAttribute(BTN_ATTR, addon.transportUrl || String(matchIdx));
-                btn.title = isCine ? "Open Cinemeta Studio (Full Control)" : `Edit ${addon.manifest?.name || "Addon"} in Studio`;
+                btn.title = isCine ? "Open Cinemeta Studio" : `Customize ${addon.manifest?.name || "Addon"}`;
                 btn.setAttribute("aria-label", btn.title);
                 btn.innerHTML = isCine ? `${SLIDERS_SVG}<span>Studio</span>` : SLIDERS_SVG;
                 btn.addEventListener("click", (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    const url = btn.getAttribute(BTN_ATTR);
-                    void openStudioModal(url);
+                    void openStudioModal(btn.getAttribute(BTN_ATTR));
                 });
                 actionRow.insertBefore(btn, uninstallBtn);
             } else {
@@ -726,7 +715,7 @@
     }
 
     // =========================================================================
-    // SHADOW DOM MODAL SHELL
+    // SHADOW DOM MODAL
     // =========================================================================
     function escapeHtml(str) {
         return String(str ?? "")
@@ -751,15 +740,15 @@
         const style = document.createElement("style");
         style.textContent = `
             :host {
-                --_bg: var(--modal-background-color, #11121a);
-                --_surface: var(--surface-background-color, rgba(255, 255, 255, 0.05));
+                --_bg: var(--modal-background-color, #101118);
                 --_fg: var(--foreground-color-primary, #f5f6fa);
-                --_muted: var(--foreground-color-secondary, rgba(245, 246, 250, 0.62));
+                --_muted: var(--foreground-color-secondary, rgba(245, 246, 250, 0.58));
                 --_accent: var(--accent-background-color, #7b5bf5);
-                --_action: var(--action-background-color, #22c55e);
+                --_ok: var(--action-background-color, #22c55e);
                 --_danger: var(--danger-color, #ef4444);
                 --_warn: var(--warning-color, #f59e0b);
-                --_border: rgba(255, 255, 255, 0.1);
+                --_line: rgba(255, 255, 255, 0.08);
+                --_card: rgba(255, 255, 255, 0.032);
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
                 color: var(--_fg);
             }
@@ -770,12 +759,12 @@
                 pointer-events: auto;
                 margin: auto;
                 padding: 0;
-                width: min(980px, calc(100vw - 44px));
-                height: min(760px, calc(100vh - 56px));
+                width: min(860px, calc(100vw - 44px));
+                height: min(720px, calc(100vh - 56px));
                 max-width: none;
                 max-height: none;
-                border-radius: 20px;
-                border: 1px solid color-mix(in oklab, var(--_fg) 14%, transparent);
+                border-radius: 22px;
+                border: 1px solid color-mix(in oklab, var(--_fg) 12%, transparent);
                 background: color-mix(in oklab, var(--_bg) 96%, #000000);
                 color: var(--_fg);
                 box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 28px 72px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.1);
@@ -793,7 +782,7 @@
             }
             dialog.cs-dialog::backdrop {
                 background: rgba(5, 6, 12, 0.68);
-                backdrop-filter: blur(10px);
+                backdrop-filter: blur(12px);
                 overflow: hidden;
                 overscroll-behavior: contain;
             }
@@ -801,156 +790,145 @@
                 dialog.cs-dialog { transition: none; transform: none; }
             }
 
-            /* Header */
+            /* Minimal Modern Header */
             .cs-head {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 16px;
+                gap: 14px;
                 padding: 18px 22px 14px;
-                border-bottom: 1px solid var(--_border);
-                background: color-mix(in oklab, var(--_bg) 82%, rgba(255, 255, 255, 0.03));
+                border-bottom: 1px solid var(--_line);
                 flex: 0 0 auto;
             }
             .cs-head-left {
                 display: flex;
                 align-items: center;
-                gap: 14px;
+                gap: 12px;
                 min-width: 0;
             }
-            .cs-brand-ico {
+            .cs-addon-avatar {
                 width: 40px;
                 height: 40px;
                 border-radius: 12px;
-                background: color-mix(in oklab, var(--_accent) 22%, rgba(255, 255, 255, 0.06));
-                border: 1px solid color-mix(in oklab, var(--_accent) 45%, transparent);
+                background: color-mix(in oklab, var(--_accent) 18%, rgba(255, 255, 255, 0.05));
+                border: 1px solid color-mix(in oklab, var(--_accent) 40%, transparent);
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                color: var(--_fg);
+                overflow: hidden;
                 flex: 0 0 auto;
             }
-            .cs-brand-ico svg { width: 20px; height: 20px; }
-            .cs-title-wrap { min-width: 0; }
-            .cs-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-            .cs-title {
-                margin: 0;
-                font-size: 18px;
-                font-weight: 750;
-                letter-spacing: -0.02em;
-                line-height: 1.2;
-            }
-            .cs-sub {
-                margin: 3px 0 0;
-                font-size: 12.5px;
-                color: var(--_muted);
-                line-height: 1.35;
-            }
-            .cs-pill {
-                display: inline-flex;
-                align-items: center;
-                gap: 5px;
-                padding: 2px 9px;
-                border-radius: 999px;
-                font-size: 11px;
+            .cs-addon-avatar img { width: 100%; height: 100%; object-fit: contain; }
+            .cs-addon-avatar svg { width: 19px; height: 19px; }
+            .cs-addon-picker {
+                appearance: none;
+                -webkit-appearance: none;
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid var(--_line);
+                border-radius: 11px;
+                padding: 6px 32px 6px 12px;
+                font-size: 15px;
                 font-weight: 700;
-                letter-spacing: 0.02em;
-                background: rgba(255, 255, 255, 0.08);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                color: var(--_fg);
+                letter-spacing: -0.015em;
+                cursor: pointer;
+                outline: none;
+                max-width: 280px;
+                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='rgba(255,255,255,0.6)' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+                background-repeat: no-repeat;
+                background-position: right 10px center;
+                transition: border-color 140ms ease, background-color 140ms ease;
             }
-            .cs-pill.warn {
-                background: color-mix(in oklab, var(--_warn) 18%, transparent);
-                border-color: color-mix(in oklab, var(--_warn) 45%, transparent);
-                color: #fcd34d;
+            .cs-addon-picker:hover { background-color: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.18); }
+            .cs-addon-picker option { background: #14151f; color: #f5f6fa; font-weight: 500; }
+            .cs-meta-line {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                margin-top: 5px;
+                flex-wrap: wrap;
             }
-            .cs-pill.accent {
-                background: color-mix(in oklab, var(--_accent) 22%, transparent);
-                border-color: color-mix(in oklab, var(--_accent) 50%, transparent);
-            }
-            .cs-pill.ok {
-                background: color-mix(in oklab, var(--_action) 18%, transparent);
-                border-color: color-mix(in oklab, var(--_action) 45%, transparent);
-                color: #86efac;
-            }
-            .cs-pill.danger {
-                background: color-mix(in oklab, var(--_danger) 18%, transparent);
-                border-color: color-mix(in oklab, var(--_danger) 45%, transparent);
-                color: #fca5a5;
-            }
-            .cs-head-right {
+
+            /* Segmented top nav */
+            .cs-nav-wrap {
                 display: flex;
                 align-items: center;
                 gap: 10px;
                 flex: 0 0 auto;
             }
-            .cs-addon-select {
-                height: 36px;
-                max-width: 220px;
-                padding: 0 12px;
-                border-radius: 10px;
-                border: 1px solid var(--_border);
-                background: rgba(255, 255, 255, 0.06);
-                font-size: 12.5px;
-                font-weight: 600;
-                cursor: pointer;
-                outline: none;
-            }
-            .cs-addon-select option {
-                background: #14151f;
-                color: #f5f6fa;
-            }
-            .cs-close-btn {
-                width: 36px;
-                height: 36px;
-                border-radius: 10px;
-                border: 1px solid var(--_border);
+            .cs-seg {
+                display: inline-flex;
+                align-items: center;
+                padding: 3px;
+                border-radius: 12px;
                 background: rgba(255, 255, 255, 0.05);
+                border: 1px solid var(--_line);
+                gap: 2px;
+            }
+            .cs-seg-btn {
+                height: 30px;
+                padding: 0 13px;
+                border-radius: 9px;
+                border: 0;
+                background: transparent;
+                color: var(--_muted);
+                font-size: 12.5px;
+                font-weight: 650;
+                cursor: pointer;
+                white-space: nowrap;
+                transition: background-color 150ms ease, color 150ms ease;
+            }
+            .cs-seg-btn:hover { color: var(--_fg); }
+            .cs-seg-btn.active {
+                background: color-mix(in oklab, var(--_accent) 28%, rgba(255, 255, 255, 0.1));
+                color: #ffffff;
+            }
+            .cs-seg.compact .cs-seg-btn {
+                height: 26px;
+                padding: 0 9px;
+                font-size: 11.5px;
+                border-radius: 7px;
+            }
+
+            .cs-close-btn {
+                width: 34px;
+                height: 34px;
+                border-radius: 10px;
+                border: 1px solid var(--_line);
+                background: rgba(255, 255, 255, 0.04);
                 color: var(--_muted);
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
                 cursor: pointer;
-                transition: background-color 140ms ease, color 140ms ease;
+                font-size: 18px;
+                line-height: 1;
             }
             .cs-close-btn:hover { background: rgba(255, 255, 255, 0.12); color: var(--_fg); }
 
-            /* Tabs */
-            .cs-tabs {
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                padding: 10px 22px;
-                border-bottom: 1px solid var(--_border);
-                background: rgba(0, 0, 0, 0.18);
-                overflow-x: auto;
-                scrollbar-width: none;
-                flex: 0 0 auto;
-            }
-            .cs-tabs::-webkit-scrollbar { display: none; }
-            .cs-tab {
+            /* Pills */
+            .cs-pill {
                 display: inline-flex;
                 align-items: center;
-                gap: 7px;
-                height: 36px;
-                padding: 0 14px;
-                border-radius: 10px;
-                border: 1px solid transparent;
-                background: transparent;
+                padding: 2px 8px;
+                border-radius: 999px;
+                font-size: 10.5px;
+                font-weight: 700;
+                letter-spacing: 0.02em;
+                background: rgba(255, 255, 255, 0.07);
                 color: var(--_muted);
-                font-size: 13px;
-                font-weight: 650;
-                cursor: pointer;
-                white-space: nowrap;
-                transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
             }
-            .cs-tab:hover { color: var(--_fg); background: rgba(255, 255, 255, 0.06); }
-            .cs-tab.active {
+            .cs-pill.accent {
+                background: color-mix(in oklab, var(--_accent) 22%, transparent);
                 color: var(--_fg);
-                background: color-mix(in oklab, var(--_accent) 24%, rgba(255, 255, 255, 0.06));
-                border-color: color-mix(in oklab, var(--_accent) 52%, transparent);
             }
-            .cs-tab svg { width: 15px; height: 15px; opacity: 0.85; }
+            .cs-pill.ok {
+                background: color-mix(in oklab, var(--_ok) 18%, transparent);
+                color: #86efac;
+            }
+            .cs-pill.warn {
+                background: color-mix(in oklab, var(--_warn) 18%, transparent);
+                color: #fcd34d;
+            }
 
             /* Body */
             .cs-body {
@@ -959,99 +937,98 @@
                 padding: 20px 22px 24px;
                 overscroll-behavior: contain;
             }
-            .cs-body::-webkit-scrollbar { width: 8px; }
+            .cs-body::-webkit-scrollbar { width: 7px; }
             .cs-body::-webkit-scrollbar-track { background: transparent; }
-            .cs-body::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.16);
-                border-radius: 999px;
-            }
-            .cs-body::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+            .cs-body::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 999px; }
 
-            /* Section & Cards */
-            .cs-section { margin-bottom: 22px; }
-            .cs-section:last-child { margin-bottom: 0; }
+            /* Sections */
+            .cs-sec { margin-bottom: 22px; }
+            .cs-sec:last-child { margin-bottom: 0; }
             .cs-sec-head {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 12px;
+                gap: 10px;
                 margin-bottom: 10px;
             }
             .cs-sec-title {
                 margin: 0;
-                font-size: 13px;
-                font-weight: 750;
+                font-size: 12px;
+                font-weight: 700;
                 text-transform: uppercase;
-                letter-spacing: 0.06em;
+                letter-spacing: 0.07em;
                 color: var(--_muted);
             }
-            .cs-sec-hint { font-size: 12px; color: var(--_muted); margin: 0; }
+            .cs-hint { font-size: 12px; color: var(--_muted); }
 
-            .cs-presets-grid {
+            /* Preset pills */
+            .cs-presets {
                 display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-                gap: 10px;
+                grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+                gap: 8px;
             }
-            .cs-preset-card {
+            .cs-preset {
                 display: flex;
                 flex-direction: column;
                 align-items: flex-start;
-                gap: 5px;
-                padding: 13px 14px;
+                gap: 3px;
+                padding: 11px 13px;
                 border-radius: 14px;
-                border: 1px solid var(--_border);
-                background: rgba(255, 255, 255, 0.035);
+                border: 1px solid var(--_line);
+                background: var(--_card);
                 text-align: left;
                 cursor: pointer;
-                transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease, background-color 150ms ease;
+                transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease, background-color 140ms ease;
             }
-            .cs-preset-card:hover {
+            .cs-preset:hover {
                 transform: translateY(-1px);
-                background: color-mix(in oklab, var(--_accent) 14%, rgba(255, 255, 255, 0.05));
-                border-color: color-mix(in oklab, var(--_accent) 55%, transparent);
+                background: color-mix(in oklab, var(--_accent) 14%, rgba(255, 255, 255, 0.04));
+                border-color: color-mix(in oklab, var(--_accent) 52%, transparent);
             }
-            .cs-preset-name { font-size: 13.5px; font-weight: 700; color: var(--_fg); }
-            .cs-preset-desc { font-size: 11.5px; color: var(--_muted); line-height: 1.4; }
+            .cs-preset strong { font-size: 13px; font-weight: 700; }
+            .cs-preset span { font-size: 11.5px; color: var(--_muted); line-height: 1.35; }
 
-            .cs-list {
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
+            /* Clean card group */
+            .cs-card-group {
+                border-radius: 15px;
+                border: 1px solid var(--_line);
+                background: var(--_card);
+                overflow: hidden;
             }
-            .cs-row {
+            .cs-item {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 16px;
-                padding: 13px 15px;
-                border-radius: 13px;
-                border: 1px solid var(--_border);
-                background: rgba(255, 255, 255, 0.03);
+                gap: 14px;
+                padding: 12px 15px;
+                border-bottom: 1px solid var(--_line);
             }
-            .cs-row-info { min-width: 0; flex: 1; }
-            .cs-row-title {
+            .cs-item:last-child { border-bottom: 0; }
+            .cs-item-info { min-width: 0; flex: 1; }
+            .cs-item-title {
                 display: flex;
                 align-items: center;
                 gap: 8px;
-                font-size: 14px;
+                font-size: 13.5px;
                 font-weight: 650;
-                color: var(--_fg);
             }
-            .cs-row-desc {
-                margin-top: 3px;
+            .cs-item-sub {
+                margin-top: 2px;
                 font-size: 12px;
                 color: var(--_muted);
-                line-height: 1.4;
+                line-height: 1.35;
+                overflow: hidden;
+                text-overflow: ellipsis;
             }
 
             /* Toggle switch */
             .cs-sw {
                 position: relative;
-                width: 44px;
+                width: 42px;
                 height: 24px;
                 border-radius: 999px;
                 border: 1px solid rgba(255, 255, 255, 0.14);
-                background: rgba(255, 255, 255, 0.14);
+                background: rgba(255, 255, 255, 0.12);
                 cursor: pointer;
                 flex: 0 0 auto;
                 padding: 0;
@@ -1066,58 +1043,149 @@
                 height: 18px;
                 border-radius: 50%;
                 background: #ffffff;
-                box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+                box-shadow: 0 2px 5px rgba(0, 0, 0, 0.32);
                 transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
             }
             .cs-sw.on {
                 background: var(--_accent);
                 border-color: color-mix(in oklab, var(--_accent) 70%, #ffffff);
             }
-            .cs-sw.on::after { transform: translateX(20px); }
+            .cs-sw.on::after { transform: translateX(18px); }
+
+            /* Clickable filter/type chips */
+            .cs-chips {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 7px;
+            }
+            .cs-toggle-chip {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                height: 32px;
+                padding: 0 13px;
+                border-radius: 999px;
+                border: 1px solid var(--_line);
+                background: rgba(255, 255, 255, 0.04);
+                color: var(--_muted);
+                font-size: 12.5px;
+                font-weight: 650;
+                cursor: pointer;
+                transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+            }
+            .cs-toggle-chip:hover { color: var(--_fg); border-color: rgba(255, 255, 255, 0.2); }
+            .cs-toggle-chip.on {
+                background: color-mix(in oklab, var(--_accent) 24%, transparent);
+                border-color: color-mix(in oklab, var(--_accent) 60%, transparent);
+                color: #ffffff;
+            }
+
+            /* Catalog rows */
+            .cs-cat-list { display: flex; flex-direction: column; gap: 8px; }
+            .cs-cat {
+                border-radius: 14px;
+                border: 1px solid var(--_line);
+                background: var(--_card);
+                overflow: hidden;
+            }
+            .cs-cat-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 10px 13px;
+                flex-wrap: wrap;
+            }
+            .cs-cat-left {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                min-width: 190px;
+                flex: 1;
+            }
+            .cs-cat-input {
+                height: 30px;
+                min-width: 110px;
+                max-width: 185px;
+                padding: 0 9px;
+                border-radius: 8px;
+                border: 1px solid transparent;
+                background: rgba(255, 255, 255, 0.04);
+                font-size: 13px;
+                font-weight: 650;
+                outline: none;
+                transition: border-color 140ms ease, background-color 140ms ease;
+            }
+            .cs-cat-input:hover, .cs-cat-input:focus {
+                background: rgba(0, 0, 0, 0.3);
+                border-color: color-mix(in oklab, var(--_accent) 60%, transparent);
+            }
+            .cs-cat-right {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                flex-wrap: wrap;
+            }
+            .cs-cat-genres {
+                padding: 11px 13px;
+                border-top: 1px solid var(--_line);
+                background: rgba(0, 0, 0, 0.22);
+            }
+            .cs-chip-tag {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                padding: 3px 9px;
+                border-radius: 999px;
+                border: 1px solid var(--_line);
+                background: rgba(255, 255, 255, 0.05);
+                font-size: 11.5px;
+            }
+            .cs-chip-tag button {
+                border: 0;
+                background: transparent;
+                color: var(--_muted);
+                cursor: pointer;
+                padding: 0;
+                line-height: 1;
+            }
+            .cs-chip-tag button:hover { color: #fca5a5; }
 
             /* Inputs & Buttons */
-            .cs-grid-2 {
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 10px;
-            }
-            .cs-field { display: flex; flex-direction: column; gap: 5px; }
-            .cs-field label { font-size: 12px; font-weight: 650; color: var(--_muted); }
-            .cs-input, .cs-select {
-                height: 36px;
+            .cs-input {
+                height: 34px;
+                width: 100%;
                 padding: 0 11px;
                 border-radius: 10px;
-                border: 1px solid var(--_border);
+                border: 1px solid var(--_line);
                 background: rgba(0, 0, 0, 0.28);
-                color: var(--_fg);
                 font-size: 13px;
                 outline: none;
-                transition: border-color 140ms ease;
             }
-            .cs-input:focus, .cs-select:focus {
-                border-color: color-mix(in oklab, var(--_accent) 70%, #ffffff);
-            }
-            .cs-select option { background: #14151f; color: #f5f6fa; }
+            .cs-input:focus { border-color: color-mix(in oklab, var(--_accent) 70%, #ffffff); }
+            .cs-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+            .cs-field { display: flex; flex-direction: column; gap: 5px; }
+            .cs-field label { font-size: 11.5px; font-weight: 650; color: var(--_muted); }
 
             .cs-btn {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                gap: 7px;
-                height: 36px;
-                padding: 0 14px;
+                gap: 6px;
+                height: 34px;
+                padding: 0 13px;
                 border-radius: 10px;
-                border: 1px solid var(--_border);
+                border: 1px solid var(--_line);
                 background: rgba(255, 255, 255, 0.06);
                 color: var(--_fg);
-                font-size: 13px;
+                font-size: 12.5px;
                 font-weight: 650;
                 cursor: pointer;
                 white-space: nowrap;
-                transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+                transition: background-color 140ms ease, border-color 140ms ease;
             }
-            .cs-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.22); }
-            .cs-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+            .cs-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.2); }
+            .cs-btn:disabled { opacity: 0.4; cursor: not-allowed; }
             .cs-btn.primary {
                 background: var(--_accent);
                 border-color: color-mix(in oklab, var(--_accent) 75%, #ffffff);
@@ -1125,102 +1193,23 @@
             }
             .cs-btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
             .cs-btn.danger {
-                background: color-mix(in oklab, var(--_danger) 16%, transparent);
-                border-color: color-mix(in oklab, var(--_danger) 45%, transparent);
+                background: color-mix(in oklab, var(--_danger) 15%, transparent);
+                border-color: color-mix(in oklab, var(--_danger) 42%, transparent);
                 color: #fca5a5;
             }
-            .cs-btn.danger:hover:not(:disabled) { background: color-mix(in oklab, var(--_danger) 28%, transparent); }
-            .cs-btn.sm { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
-            .cs-btn.ico { width: 30px; height: 30px; padding: 0; border-radius: 8px; }
+            .cs-btn.sm { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 8px; }
+            .cs-btn.ico { width: 28px; height: 28px; padding: 0; border-radius: 8px; }
 
-            /* Catalog card */
-            .cs-cat-card {
-                border-radius: 14px;
-                border: 1px solid var(--_border);
-                background: rgba(255, 255, 255, 0.03);
-                overflow: hidden;
-            }
-            .cs-cat-main {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 12px;
-                padding: 12px 14px;
-                flex-wrap: wrap;
-            }
-            .cs-cat-left {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                min-width: 220px;
-                flex: 1;
-            }
-            .cs-cat-name-input {
-                height: 32px;
-                min-width: 120px;
-                max-width: 210px;
-                padding: 0 10px;
-                border-radius: 8px;
-                border: 1px solid var(--_border);
-                background: rgba(0, 0, 0, 0.25);
-                font-size: 13px;
-                font-weight: 650;
-            }
-            .cs-cat-controls {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                flex-wrap: wrap;
-            }
-            .cs-cat-genres {
-                padding: 12px 14px;
-                border-top: 1px solid var(--_border);
-                background: rgba(0, 0, 0, 0.22);
-            }
-            .cs-genre-chips {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 6px;
-                margin-bottom: 10px;
-            }
-            .cs-chip {
-                display: inline-flex;
-                align-items: center;
-                gap: 6px;
-                padding: 4px 10px;
-                border-radius: 999px;
-                border: 1px solid var(--_border);
-                background: rgba(255, 255, 255, 0.06);
-                font-size: 12px;
-            }
-            .cs-chip button {
-                border: 0;
-                background: transparent;
-                color: var(--_muted);
-                cursor: pointer;
-                padding: 0;
-                font-size: 13px;
-                line-height: 1;
-            }
-            .cs-chip button:hover { color: #fca5a5; }
-            .cs-genre-add-row {
-                display: flex;
-                gap: 8px;
-                align-items: center;
-            }
-
-            /* Alert banner */
+            /* Alert */
             .cs-alert {
-                display: flex;
-                align-items: flex-start;
-                gap: 10px;
-                padding: 11px 14px;
+                padding: 10px 13px;
                 border-radius: 12px;
-                font-size: 12.5px;
+                font-size: 12px;
                 line-height: 1.45;
                 margin-bottom: 14px;
-                border: 1px solid var(--_border);
-                background: rgba(255, 255, 255, 0.04);
+                border: 1px solid var(--_line);
+                background: rgba(255, 255, 255, 0.035);
+                color: var(--_muted);
             }
             .cs-alert.warn {
                 background: color-mix(in oklab, var(--_warn) 12%, transparent);
@@ -1232,44 +1221,64 @@
                 border-color: color-mix(in oklab, var(--_danger) 42%, transparent);
                 color: #fecaca;
             }
-            .cs-alert.success {
-                background: color-mix(in oklab, var(--_action) 14%, transparent);
-                border-color: color-mix(in oklab, var(--_action) 42%, transparent);
-                color: #bbf7d0;
-            }
 
-            /* Raw JSON editor */
+            /* Raw JSON drawer */
             .cs-json-area {
                 width: 100%;
-                min-height: 390px;
-                padding: 14px;
+                min-height: 280px;
+                padding: 12px;
                 border-radius: 12px;
-                border: 1px solid var(--_border);
-                background: rgba(0, 0, 0, 0.36);
+                border: 1px solid var(--_line);
+                background: rgba(0, 0, 0, 0.38);
                 color: #e2e8f0;
                 font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                font-size: 12.5px;
+                font-size: 12px;
                 line-height: 1.5;
                 resize: vertical;
                 outline: none;
-                tab-size: 2;
             }
-            .cs-json-area:focus { border-color: color-mix(in oklab, var(--_accent) 70%, #ffffff); }
+
+            /* Restore strip */
+            .cs-restore-strip {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 6px;
+                margin-top: 10px;
+                padding: 10px 12px;
+                border-radius: 12px;
+                border: 1px dashed rgba(255, 255, 255, 0.14);
+            }
+
+            /* Order number */
+            .cs-idx {
+                width: 24px;
+                height: 24px;
+                border-radius: 7px;
+                background: rgba(255, 255, 255, 0.07);
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 11.5px;
+                font-weight: 700;
+                color: var(--_muted);
+                flex: 0 0 auto;
+            }
 
             /* Footer */
             .cs-foot {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 14px;
-                padding: 14px 22px;
-                border-top: 1px solid var(--_border);
-                background: color-mix(in oklab, var(--_bg) 86%, rgba(0, 0, 0, 0.25));
+                gap: 12px;
+                padding: 13px 22px;
+                border-top: 1px solid var(--_line);
+                background: rgba(0, 0, 0, 0.18);
                 flex: 0 0 auto;
                 flex-wrap: wrap;
             }
             .cs-foot-status {
-                font-size: 12.5px;
+                font-size: 12px;
                 color: var(--_muted);
                 min-width: 0;
                 flex: 1;
@@ -1277,36 +1286,7 @@
             .cs-foot-status.success { color: #86efac; }
             .cs-foot-status.error { color: #fca5a5; }
             .cs-foot-status.warn { color: #fcd34d; }
-            .cs-foot-actions {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                flex: 0 0 auto;
-            }
-
-            .cs-restore-strip {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 8px;
-                padding: 12px 14px;
-                border-radius: 12px;
-                border: 1px dashed rgba(255, 255, 255, 0.16);
-                background: rgba(255, 255, 255, 0.02);
-                margin-top: 12px;
-            }
-            .cs-order-idx {
-                width: 26px;
-                height: 26px;
-                border-radius: 8px;
-                background: rgba(255, 255, 255, 0.08);
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                font-size: 12px;
-                font-weight: 700;
-                color: var(--_muted);
-                flex: 0 0 auto;
-            }
+            .cs-foot-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
         `;
 
         dialogEl = document.createElement("dialog");
@@ -1314,7 +1294,6 @@
         dialogEl.setAttribute("closedby", "any");
         dialogEl.setAttribute("aria-labelledby", "cs-dialog-title");
 
-        // Light-dismiss fallback when closedby is unsupported
         if (!("closedBy" in HTMLDialogElement.prototype)) {
             let pressedOutside = false;
             const isOutside = (e) => {
@@ -1337,7 +1316,6 @@
             }
         });
 
-        // Delegate all clicks & input changes inside the dialog
         dialogEl.addEventListener("click", onDialogClick);
         dialogEl.addEventListener("change", onDialogChange);
         dialogEl.addEventListener("input", onDialogInput);
@@ -1350,18 +1328,18 @@
         state.loading = true;
         state.saving = false;
         state.dirty = false;
+        state.activeTab = "controls";
+        state.showRawJson = false;
+        state.showAdvanced = false;
         state.confirmReset = false;
         state.expandedGenresKey = null;
         state.backups = loadBackups();
-        setStatus("Loading your Stremio addon collection...", "info");
+        setStatus("Loading your Stremio addons...", "info");
         state.open = true;
 
-        // Mark host so PopupPanels detects an active inner modal
         hostEl.setAttribute("role", "dialog");
         hostEl.setAttribute("aria-modal", "true");
-        if (!dialogEl.open) {
-            dialogEl.showModal();
-        }
+        if (!dialogEl.open) dialogEl.showModal();
         render();
 
         try {
@@ -1370,37 +1348,30 @@
             if (authKey) {
                 try {
                     addons = await fetchCloudAddons(authKey);
-                } catch {
-                    // Fallback to local profile.addons if cloud fetch briefly failed
-                }
+                } catch {}
             }
-            if (!addons.length) {
-                throw new Error("No installed addons found. Please sign in to your Stremio account first.");
-            }
+            if (!addons.length) throw new Error("No installed addons found. Sign in to Stremio first.");
+
             state.addons = deepClone(addons);
             state.originalAddons = deepClone(addons);
 
-            // Pick requested addon or default to Cinemeta
-            let idx = -1;
-            if (targetTransportUrl) {
-                idx = state.addons.findIndex((a) => a.transportUrl === targetTransportUrl);
-            }
-            if (idx === -1) {
-                idx = state.addons.findIndex((a) => isCinemetaAddon(a));
-            }
+            let idx = targetTransportUrl ? state.addons.findIndex((a) => a.transportUrl === targetTransportUrl) : -1;
+            if (idx === -1) idx = state.addons.findIndex((a) => isCinemetaAddon(a));
             state.selectedAddonIndex = idx >= 0 ? idx : 0;
             syncRawJsonFromSelected();
 
-            // Fetch official Cinemeta manifest in background for presets & catalog restore
-            fetchOfficialCinemetaManifest().then(() => {
-                if (state.open) render();
-            }).catch(() => {});
+            fetchOfficialCinemetaManifest()
+                .then(() => {
+                    if (state.open) render();
+                })
+                .catch(() => {});
 
-            if (!authKey) {
-                setStatus("Guest mode detected: sign in to your Stremio account to sync changes to the cloud.", "warn");
-            } else {
-                setStatus("Ready. Any change you save syncs immediately across all your Stremio devices.", "info");
-            }
+            setStatus(
+                authKey
+                    ? "Ready — changes sync live across all your Stremio devices."
+                    : "Guest mode — sign in to save changes to your account.",
+                authKey ? "info" : "warn"
+            );
         } catch (err) {
             setStatus(err.message || "Failed to load addons.", "error");
         } finally {
@@ -1413,38 +1384,34 @@
         if (state.saving) return;
         const { authKey } = await getAuthAndAddons();
         if (!authKey) {
-            setStatus("You must be signed in to a Stremio account to save and sync changes.", "error");
+            setStatus("Sign in to your Stremio account to save & sync.", "error");
             render();
             return;
         }
 
-        // Validate every addon descriptor before pushing so Stremio Core can NEVER break
         for (let i = 0; i < state.addons.length; i++) {
             const errs = validateAddonDescriptor(state.addons[i]);
             if (errs.length) {
                 const name = state.addons[i]?.manifest?.name || `Addon #${i + 1}`;
-                setStatus(`Validation error in ${name}: ${errs[0]}`, "error");
+                setStatus(`${name}: ${errs[0]}`, "error");
                 render();
                 return;
             }
         }
 
         state.saving = true;
-        setStatus("Backing up current setup & syncing to Stremio cloud...", "info");
+        setStatus("Saving backup & syncing to Stremio...", "info");
         render();
 
         try {
-            // Automatic safety backup before applying changes
-            const existingBackups = loadBackups();
-            if (!existingBackups.length || state.dirty) {
+            if (!loadBackups().length || state.dirty) {
                 createBackup("Auto-Backup before Save", state.originalAddons);
             }
-
             await pushCloudAddons(authKey, state.addons);
             state.originalAddons = deepClone(state.addons);
             state.dirty = false;
-            setStatus("Saved & synced live to your Stremio account!", "success");
-            showToast("Cinemeta & Addon changes saved and synced!", "success");
+            setStatus("Saved & synced live!", "success");
+            showToast("Addon changes saved and synced!", "success");
             scheduleSync(350);
         } catch (err) {
             setStatus(`Save failed: ${err.message || err}`, "error");
@@ -1456,250 +1423,112 @@
     }
 
     // =========================================================================
-    // RENDERING
+    // ADAPTIVE RENDERERS (CLEAN, SIMPLE, MODERN)
     // =========================================================================
-    function renderQuickTab(addon) {
-        const isCine = isCinemetaAddon(addon);
-        const m = addon.manifest || {};
-        const flags = addon.flags || {};
-        const isProtected = Boolean(flags.protected);
-        const hasMeta = hasResource(m, "meta");
-        const hasCatalog = hasResource(m, "catalog");
-        const hasAddonCat = hasResource(m, "addon_catalog");
-        const newEpNotif = Boolean(m.behaviorHints?.newEpisodeNotifications);
-        const types = Array.isArray(m.types) ? m.types : [];
-        const idPrefixes = Array.isArray(m.idPrefixes) ? m.idPrefixes : [];
-        const hasAltMeta = hasAlternativeMetaAddon(state.addons);
+    function renderCatalogsSection(addon, info) {
+        const catalogs = Array.isArray(addon.manifest?.catalogs) ? addon.manifest.catalogs : [];
+        const refManifest = info.isCine ? state.officialManifest : state.fetchedManifests[addon.transportUrl];
+        const refCatalogs = Array.isArray(refManifest?.catalogs) ? refManifest.catalogs : [];
+        const presentKeys = new Set(catalogs.map((c) => `${c.type}:${c.id}`));
+        const missingRef = refCatalogs.filter((c) => !presentKeys.has(`${c.type}:${c.id}`));
 
         return `
-            ${
-                isCine
-                    ? `
-                <div class="cs-section">
-                    <div class="cs-sec-head">
-                        <h2 class="cs-sec-title">1-Click Cinemeta Presets</h2>
-                        <span class="cs-sec-hint">Instant profiles — customize further in Catalogs</span>
-                    </div>
-                    <div class="cs-presets-grid">
-                        <button type="button" class="cs-preset-card" data-preset="clean_home">
-                            <span class="cs-preset-name">Clean Home</span>
-                            <span class="cs-preset-desc">Hides Popular & Featured from Home. Keeps Search, Discover & Meta working.</span>
-                        </button>
-                        <button type="button" class="cs-preset-card" data-preset="new_on_home">
-                            <span class="cs-preset-name">New on Home</span>
-                            <span class="cs-preset-desc">Promotes New Movies & New Series directly to your Home Board rows.</span>
-                        </button>
-                        <button type="button" class="cs-preset-card" data-preset="search_only">
-                            <span class="cs-preset-name">Search-Only</span>
-                            <span class="cs-preset-desc">Removes all Home & Discover catalogs while keeping Search & Metadata.</span>
-                        </button>
-                        <button type="button" class="cs-preset-card" data-preset="minimal_aio">
-                            <span class="cs-preset-name">For AIOMetadata / TMDB</span>
-                            <span class="cs-preset-desc">Strips Cinemeta catalogs & search${hasAltMeta ? " + disables Meta" : " (keeps Meta safe)"}.</span>
-                        </button>
-                        <button type="button" class="cs-preset-card" data-preset="factory">
-                            <span class="cs-preset-name">Official Default</span>
-                            <span class="cs-preset-desc">Restores Cinemeta to official v3-cinemeta stock settings.</span>
-                        </button>
-                    </div>
-                </div>
-            `
-                    : ""
-            }
-
-            ${
-                isCine && !hasMeta && !hasAltMeta
-                    ? `<div class="cs-alert warn">
-                        <strong>Heads up:</strong> You disabled Cinemeta's <code>meta</code> resource, and no other metadata addon (like TMDB or AIOMetadata) is installed. This can break posters, episode lists, and Continue Watching until you install a replacement metadata addon.
-                       </div>`
-                    : ""
-            }
-
-            <div class="cs-section">
+            <div class="cs-sec">
                 <div class="cs-sec-head">
-                    <h2 class="cs-sec-title">Core Permissions & Resources</h2>
-                </div>
-                <div class="cs-list">
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">
-                                Unlock Protection (Allow Uninstall & Toggle)
-                                <span class="cs-pill ${isProtected ? "warn" : "ok"}">${isProtected ? "Locked" : "Unlocked"}</span>
-                            </div>
-                            <div class="cs-row-desc">Removes Stremio's <code>flags.protected</code> lock so Uninstall, Addon Toggle, and full customization are unlocked.</div>
-                        </div>
-                        <button type="button" class="cs-sw ${!isProtected ? "on" : ""}" data-toggle="unlocked" aria-label="Toggle unlock protection"></button>
-                    </div>
-
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">Catalogs (<code>catalog</code>)</div>
-                            <div class="cs-row-desc">Controls whether this addon provides Home, Discover, and Search catalog rows.</div>
-                        </div>
-                        <button type="button" class="cs-sw ${hasCatalog ? "on" : ""}" data-toggle="res:catalog" aria-label="Toggle catalog resource"></button>
-                    </div>
-
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">
-                                Metadata Provider (<code>meta</code>)
-                                ${hasAltMeta ? `<span class="cs-pill ok">Alt Meta Installed</span>` : ""}
-                            </div>
-                            <div class="cs-row-desc">Provides movie/series details, posters, ratings, and episode lists for <code>tt</code> IMDb IDs.</div>
-                        </div>
-                        <button type="button" class="cs-sw ${hasMeta ? "on" : ""}" data-toggle="res:meta" aria-label="Toggle meta resource"></button>
-                    </div>
-
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">Addon Directory (<code>addon_catalog</code>)</div>
-                            <div class="cs-row-desc">Powers Stremio's built-in Official / Community Addons browser tab.</div>
-                        </div>
-                        <button type="button" class="cs-sw ${hasAddonCat ? "on" : ""}" data-toggle="res:addon_catalog" aria-label="Toggle addon_catalog resource"></button>
-                    </div>
-
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">New Episode Notifications</div>
-                            <div class="cs-row-desc">Enables Stremio's <code>behaviorHints.newEpisodeNotifications</code> badge for airing series.</div>
-                        </div>
-                        <button type="button" class="cs-sw ${newEpNotif ? "on" : ""}" data-toggle="newEpNotif" aria-label="Toggle new episode notifications"></button>
+                    <h2 class="cs-sec-title">Catalogs (${catalogs.length})</h2>
+                    <div class="cs-cat-right">
+                        ${
+                            !info.isCine
+                                ? `<button type="button" class="cs-btn sm" data-action="fetch-live-manifest">Refresh Official List</button>`
+                                : ""
+                        }
                     </div>
                 </div>
-            </div>
+                ${
+                    catalogs.length
+                        ? `
+                    <div class="cs-cat-list">
+                        ${catalogs
+                            .map((cat, idx) => {
+                                const sys = isSystemCatalog(cat);
+                                const mode = getCatalogVisibilityMode(cat);
+                                const searchOn = catalogHasSearch(cat);
+                                const hasGenres = catalogHasGenreOptions(cat);
+                                const key = `${cat.type}:${cat.id}`;
+                                const gp = getCatalogExtras(cat).find((e) => e && e.name === "genre");
+                                const genres = Array.isArray(gp?.options) ? gp.options : Array.isArray(cat.genres) ? cat.genres : [];
+                                const expanded = state.expandedGenresKey === key;
 
-            <div class="cs-section">
-                <div class="cs-sec-head">
-                    <h2 class="cs-sec-title">Identity & Types</h2>
-                </div>
-                <div class="cs-grid-2">
-                    <div class="cs-field">
-                        <label for="cs-addon-name">Display Name</label>
-                        <input id="cs-addon-name" class="cs-input" type="text" data-field="manifest.name" value="${escapeHtml(m.name || "")}">
-                    </div>
-                    <div class="cs-field">
-                        <label for="cs-addon-prefixes">ID Prefixes (comma-separated)</label>
-                        <input id="cs-addon-prefixes" class="cs-input" type="text" data-field="manifest.idPrefixes" value="${escapeHtml(idPrefixes.join(", "))}" placeholder="tt">
-                    </div>
-                    <div class="cs-field">
-                        <label for="cs-addon-desc">Description</label>
-                        <input id="cs-addon-desc" class="cs-input" type="text" data-field="manifest.description" value="${escapeHtml(m.description || "")}">
-                    </div>
-                    <div class="cs-field">
-                        <label for="cs-addon-types">Supported Types (comma-separated)</label>
-                        <input id="cs-addon-types" class="cs-input" type="text" data-field="manifest.types" value="${escapeHtml(types.join(", "))}" placeholder="movie, series">
-                    </div>
-                </div>
-            </div>
-        `;
-    }
-
-    function renderCatalogsTab(addon) {
-        const isCine = isCinemetaAddon(addon);
-        const catalogs = Array.isArray(addon.manifest?.catalogs) ? addon.manifest.catalogs : [];
-        const officialCatalogs = isCine && Array.isArray(state.officialManifest?.catalogs) ? state.officialManifest.catalogs : [];
-        const presentKeys = new Set(catalogs.map((c) => `${c.type}:${c.id}`));
-        const missingOfficial = officialCatalogs.filter((c) => !presentKeys.has(`${c.type}:${c.id}`));
-
-        const rowsHtml = catalogs.length
-            ? catalogs
-                  .map((cat, idx) => {
-                      const sys = isSystemCatalog(cat);
-                      const mode = getCatalogVisibilityMode(cat);
-                      const searchOn = catalogHasSearch(cat);
-                      const key = `${cat.type}:${cat.id}`;
-                      const extras = getCatalogExtras(cat);
-                      const genreProp = extras.find((e) => e && e.name === "genre");
-                      const genres = Array.isArray(genreProp?.options) ? genreProp.options : Array.isArray(cat.genres) ? cat.genres : [];
-                      const isExpanded = state.expandedGenresKey === key;
-
-                      return `
-                        <div class="cs-cat-card">
-                            <div class="cs-cat-main">
-                                <div class="cs-cat-left">
-                                    <span class="cs-pill ${cat.type === "movie" ? "accent" : "ok"}">${escapeHtml(cat.type)}</span>
-                                    <input
-                                        type="text"
-                                        class="cs-cat-name-input"
-                                        value="${escapeHtml(cat.name || cat.id)}"
-                                        data-cat-rename="${idx}"
-                                        aria-label="Catalog display name"
-                                        title="Rename catalog (shown on Home & Discover)"
-                                    >
-                                    <span class="cs-pill">${escapeHtml(cat.id)}</span>
-                                    ${sys ? `<span class="cs-pill warn">System</span>` : ""}
-                                </div>
-                                <div class="cs-cat-controls">
-                                    ${
-                                        !sys
-                                            ? `
-                                        <select class="cs-select" style="height:30px;font-size:12px;" data-cat-mode="${idx}" aria-label="Catalog visibility mode">
-                                            <option value="home_discover" ${mode === "home_discover" ? "selected" : ""}>Home + Discover</option>
-                                            <option value="discover_only" ${mode === "discover_only" ? "selected" : ""}>Discover Only</option>
-                                            <option value="search_only" ${mode === "search_only" ? "selected" : ""}>Search Only</option>
-                                        </select>
-                                        <button type="button" class="cs-btn sm ${searchOn ? "primary" : ""}" data-cat-search="${idx}" title="Include this catalog in Stremio Global Search">
-                                            Search: ${searchOn ? "ON" : "OFF"}
-                                        </button>
-                                        <button type="button" class="cs-btn sm" data-cat-genres-toggle="${escapeHtml(key)}" title="Edit genres/filter options">
-                                            Genres (${genres.length})
-                                        </button>
-                                    `
-                                            : `<span class="cs-sec-hint">${cat.id === "last-videos" ? "Episode notifications feed" : "Calendar feed"}</span>`
-                                    }
-                                    <button type="button" class="cs-btn ico" data-cat-move="${idx}:up" ${idx === 0 ? "disabled" : ""} title="Move catalog up">&#8593;</button>
-                                    <button type="button" class="cs-btn ico" data-cat-move="${idx}:down" ${idx === catalogs.length - 1 ? "disabled" : ""} title="Move catalog down">&#8595;</button>
-                                    <button type="button" class="cs-btn ico danger" data-cat-del="${idx}" title="Remove catalog">&times;</button>
-                                </div>
-                            </div>
-                            ${
-                                isExpanded && !sys
-                                    ? `
-                                <div class="cs-cat-genres">
-                                    <div class="cs-genre-chips">
+                                return `
+                                    <div class="cs-cat">
+                                        <div class="cs-cat-row">
+                                            <div class="cs-cat-left">
+                                                <span class="cs-pill ${cat.type === "movie" ? "accent" : "ok"}">${escapeHtml(cat.type)}</span>
+                                                <input type="text" class="cs-cat-input" value="${escapeHtml(cat.name || cat.id)}" data-cat-rename="${idx}" aria-label="Catalog name" title="Click to rename">
+                                                ${sys ? `<span class="cs-pill warn">System</span>` : ""}
+                                            </div>
+                                            <div class="cs-cat-right">
+                                                ${
+                                                    !sys
+                                                        ? `
+                                                    <div class="cs-seg compact" role="group" aria-label="Visibility">
+                                                        <button type="button" class="cs-seg-btn ${mode === "home_discover" ? "active" : ""}" data-cat-mode-btn="${idx}:home_discover" title="Show on Home & Discover">Home</button>
+                                                        ${
+                                                            hasGenres
+                                                                ? `<button type="button" class="cs-seg-btn ${mode === "discover_only" ? "active" : ""}" data-cat-mode-btn="${idx}:discover_only" title="Hide from Home, keep in Discover">Discover</button>`
+                                                                : ""
+                                                        }
+                                                        <button type="button" class="cs-seg-btn ${mode === "search_only" ? "active" : ""}" data-cat-mode-btn="${idx}:search_only" title="Hide from Home & Discover, use for Search only">Search Only</button>
+                                                    </div>
+                                                    <button type="button" class="cs-btn sm ${searchOn ? "primary" : ""}" data-cat-search="${idx}" title="Toggle Global Search for this catalog">Search</button>
+                                                    ${
+                                                        hasGenres || genres.length
+                                                            ? `<button type="button" class="cs-btn sm" data-cat-genres-toggle="${escapeHtml(key)}">Genres (${genres.length})</button>`
+                                                            : ""
+                                                    }
+                                                `
+                                                        : `<span class="cs-hint">${cat.id === "last-videos" ? "Notifications" : "Calendar"}</span>`
+                                                }
+                                                <button type="button" class="cs-btn ico" data-cat-move="${idx}:up" ${idx === 0 ? "disabled" : ""} title="Move up">&#8593;</button>
+                                                <button type="button" class="cs-btn ico" data-cat-move="${idx}:down" ${idx === catalogs.length - 1 ? "disabled" : ""} title="Move down">&#8595;</button>
+                                                <button type="button" class="cs-btn ico danger" data-cat-del="${idx}" title="Remove catalog">&times;</button>
+                                            </div>
+                                        </div>
                                         ${
-                                            genres.length
-                                                ? genres
-                                                      .map(
-                                                          (g, gi) =>
-                                                              `<span class="cs-chip">${escapeHtml(g)}<button type="button" data-genre-del="${idx}:${gi}" aria-label="Remove ${escapeHtml(g)}">&times;</button></span>`
-                                                      )
-                                                      .join("")
-                                                : `<span class="cs-sec-hint">No genre options configured.</span>`
-                                        }
-                                    </div>
-                                    <div class="cs-genre-add-row">
-                                        <input type="text" class="cs-input" style="height:30px;flex:1;" id="cs-new-genre-${idx}" placeholder="Add genre/year option (e.g. Action or 2026)">
-                                        <button type="button" class="cs-btn sm" data-genre-add="${idx}">Add</button>
-                                        ${
-                                            isCine
-                                                ? `<button type="button" class="cs-btn sm" data-genre-reset="${idx}">Reset Official Genres</button>`
+                                            expanded && !sys
+                                                ? `
+                                            <div class="cs-cat-genres">
+                                                <div class="cs-chips" style="margin-bottom:8px;">
+                                                    ${genres
+                                                        .map(
+                                                            (g, gi) =>
+                                                                `<span class="cs-chip-tag">${escapeHtml(g)}<button type="button" data-genre-del="${idx}:${gi}" aria-label="Remove">&times;</button></span>`
+                                                        )
+                                                        .join("")}
+                                                </div>
+                                                <div style="display:flex;gap:6px;">
+                                                    <input type="text" class="cs-input" style="height:28px;flex:1;" id="cs-new-genre-${idx}" placeholder="Add genre or year...">
+                                                    <button type="button" class="cs-btn sm" data-genre-add="${idx}">Add</button>
+                                                    ${info.isCine ? `<button type="button" class="cs-btn sm" data-genre-reset="${idx}">Reset</button>` : ""}
+                                                </div>
+                                            </div>
+                                        `
                                                 : ""
                                         }
                                     </div>
-                                </div>
-                            `
-                                    : ""
-                            }
-                        </div>
-                    `;
-                  })
-                  .join("")
-            : `<div class="cs-alert">No catalogs remaining in this addon. Restore any official catalog below or switch tabs.</div>`;
-
-        return `
-            <div class="cs-section">
-                <div class="cs-sec-head">
-                    <h2 class="cs-sec-title">Active Catalogs (${catalogs.length})</h2>
-                    <span class="cs-sec-hint">Rename, reorder, change visibility, toggle Search, or delete any catalog</span>
-                </div>
-                <div class="cs-list">${rowsHtml}</div>
+                                `;
+                            })
+                            .join("")}
+                    </div>
+                `
+                        : `<div class="cs-alert">All catalogs are hidden for this addon.</div>`
+                }
                 ${
-                    missingOfficial.length
+                    missingRef.length
                         ? `
                     <div class="cs-restore-strip">
-                        <span class="cs-sec-hint" style="width:100%;margin-bottom:2px;">Removed Official Cinemeta Catalogs (click to restore):</span>
-                        ${missingOfficial
+                        <span class="cs-hint">Restore:</span>
+                        ${missingRef
                             .map(
                                 (c) =>
                                     `<button type="button" class="cs-btn sm" data-cat-restore="${escapeHtml(c.type)}:${escapeHtml(c.id)}">+ ${escapeHtml(c.name || c.id)} (${escapeHtml(c.type)})</button>`
@@ -1713,45 +1542,243 @@
         `;
     }
 
+    function renderAdaptiveControls(addon) {
+        const info = classifyAddon(addon);
+        const m = addon.manifest || {};
+        const isProtected = Boolean(addon.flags?.protected);
+        const hasAltMeta = hasAlternativeMetaAddon(state.addons);
+        const types = Array.isArray(m.types) ? m.types : [];
+        const commonTypes = Array.from(new Set([...types, "movie", "series", "anime", "tv"]));
+        const pos = state.selectedAddonIndex + 1;
+        const configUrl = info.configurable
+            ? String(addon.transportUrl || "").replace(/\/manifest\.json(\?.*)?$/i, "/configure")
+            : "";
+
+        // 1. Cinemeta-only 1-Click Presets
+        const presetsHtml = info.isCine
+            ? `
+                <div class="cs-sec">
+                    <div class="cs-sec-head">
+                        <h2 class="cs-sec-title">Quick Presets</h2>
+                        <button type="button" class="cs-btn sm" data-preset="factory">Reset Default</button>
+                    </div>
+                    <div class="cs-presets">
+                        <button type="button" class="cs-preset" data-preset="clean_home">
+                            <strong>Clean Home</strong>
+                            <span>Hide Popular &amp; Featured from Home, keep Search</span>
+                        </button>
+                        <button type="button" class="cs-preset" data-preset="new_on_home">
+                            <strong>New on Home</strong>
+                            <span>Put New Movies &amp; Series on Home Board</span>
+                        </button>
+                        <button type="button" class="cs-preset" data-preset="search_only">
+                            <strong>Search Only</strong>
+                            <span>No Home or Discover rows, Search + Meta only</span>
+                        </button>
+                        <button type="button" class="cs-preset" data-preset="minimal_aio">
+                            <strong>For TMDB / AIO</strong>
+                            <span>Strip Cinemeta catalogs${hasAltMeta ? " & meta" : " safely"}</span>
+                        </button>
+                    </div>
+                </div>
+            `
+            : "";
+
+        // 2. Adaptive Essentials Card (ONLY controls relevant to THIS addon!)
+        const essentialItems = [];
+
+        if (info.isCine || isProtected) {
+            essentialItems.push(`
+                <div class="cs-item">
+                    <div class="cs-item-info">
+                        <div class="cs-item-title">Unlock Protection <span class="cs-pill ${isProtected ? "warn" : "ok"}">${isProtected ? "Locked" : "Unlocked"}</span></div>
+                        <div class="cs-item-sub">Allows Uninstall, Addon Toggle, and full control</div>
+                    </div>
+                    <button type="button" class="cs-sw ${!isProtected ? "on" : ""}" data-toggle="unlocked" aria-label="Unlock protection"></button>
+                </div>
+            `);
+        }
+
+        if (info.isCine || info.hasMeta) {
+            essentialItems.push(`
+                <div class="cs-item">
+                    <div class="cs-item-info">
+                        <div class="cs-item-title">Metadata Provider ${hasAltMeta && info.isCine ? `<span class="cs-pill ok">Alt Meta Found</span>` : ""}</div>
+                        <div class="cs-item-sub">Supplies posters, descriptions &amp; episode lists</div>
+                    </div>
+                    <button type="button" class="cs-sw ${hasResource(m, "meta") ? "on" : ""}" data-toggle="res:meta" aria-label="Toggle metadata"></button>
+                </div>
+            `);
+        }
+
+        if (info.isCine) {
+            essentialItems.push(`
+                <div class="cs-item">
+                    <div class="cs-item-info">
+                        <div class="cs-item-title">New Episode Notifications</div>
+                        <div class="cs-item-sub">Show badges when new episodes air</div>
+                    </div>
+                    <button type="button" class="cs-sw ${Boolean(m.behaviorHints?.newEpisodeNotifications) ? "on" : ""}" data-toggle="newEpNotif" aria-label="Toggle notifications"></button>
+                </div>
+            `);
+        }
+
+        // For non-Cinemeta addons: show quick priority + configure link right here!
+        if (!info.isCine) {
+            essentialItems.push(`
+                <div class="cs-item">
+                    <div class="cs-item-info">
+                        <div class="cs-item-title">Addon Name</div>
+                        <div class="cs-item-sub">Customize how it appears in your Stremio list</div>
+                    </div>
+                    <input type="text" class="cs-input" style="max-width:240px;" data-field="manifest.name" value="${escapeHtml(m.name || "")}">
+                </div>
+            `);
+
+            essentialItems.push(`
+                <div class="cs-item">
+                    <div class="cs-item-info">
+                        <div class="cs-item-title">Priority Position <span class="cs-pill accent">#${pos} of ${state.addons.length}</span></div>
+                        <div class="cs-item-sub">${info.kind === "stream" ? "Higher addons show streams first" : info.kind === "subtitles" ? "Higher addons load subtitles first" : "Higher addons appear first on Home & Discover"}</div>
+                    </div>
+                    <div class="cs-cat-right">
+                        <button type="button" class="cs-btn sm" data-order-move="${state.selectedAddonIndex}:top" ${state.selectedAddonIndex === 0 ? "disabled" : ""}>Top</button>
+                        <button type="button" class="cs-btn ico" data-order-move="${state.selectedAddonIndex}:up" ${state.selectedAddonIndex === 0 ? "disabled" : ""}>&#8593;</button>
+                        <button type="button" class="cs-btn ico" data-order-move="${state.selectedAddonIndex}:down" ${state.selectedAddonIndex === state.addons.length - 1 ? "disabled" : ""}>&#8595;</button>
+                        ${configUrl ? `<a class="cs-btn sm primary" href="${escapeHtml(configUrl)}" target="_blank" rel="noopener" style="text-decoration:none;">Configure ↗</a>` : ""}
+                    </div>
+                </div>
+            `);
+        }
+
+        // 3. Supported Types chips (especially useful for Stream / Subtitle / Catalog addons)
+        const typesSectionHtml =
+            !info.isCine || state.showAdvanced
+                ? `
+                <div class="cs-sec">
+                    <div class="cs-sec-head">
+                        <h2 class="cs-sec-title">Supported Media Types</h2>
+                        <span class="cs-hint">Click to enable or disable</span>
+                    </div>
+                    <div class="cs-chips">
+                        ${commonTypes
+                            .map((t) => {
+                                const on = types.includes(t);
+                                return `<button type="button" class="cs-toggle-chip ${on ? "on" : ""}" data-type-toggle="${escapeHtml(t)}">${escapeHtml(t.charAt(0).toUpperCase() + t.slice(1))}</button>`;
+                            })
+                            .join("")}
+                    </div>
+                </div>
+            `
+                : "";
+
+        // 4. Catalogs section — ONLY shown if this addon actually has catalogs (or is Cinemeta)
+        const catalogsHtml = info.hasCatalogs || info.isCine ? renderCatalogsSection(addon, info) : "";
+
+        // 5. Optional warning if Cinemeta meta disabled with no replacement
+        const metaWarnHtml =
+            info.isCine && !hasResource(m, "meta") && !hasAltMeta
+                ? `<div class="cs-alert warn">Cinemeta Metadata is OFF and no replacement (TMDB / AIOMetadata) is installed. Install one first so posters &amp; Continue Watching stay working.</div>`
+                : "";
+
+        // 6. Collapsible Advanced & Raw JSON (hidden by default for clean simplicity!)
+        const advancedHtml = `
+            <div class="cs-sec">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="cs-btn sm" data-action="toggle-advanced">${state.showAdvanced ? "Hide" : "Show"} Identity &amp; Resources</button>
+                    <button type="button" class="cs-btn sm ${state.showRawJson ? "primary" : ""}" data-action="toggle-json">&lt;/&gt; Raw Manifest JSON</button>
+                </div>
+                ${
+                    state.showAdvanced
+                        ? `
+                    <div class="cs-card-group" style="margin-top:10px;padding:14px;">
+                        <div class="cs-grid-2">
+                            <div class="cs-field">
+                                <label>Display Name</label>
+                                <input class="cs-input" type="text" data-field="manifest.name" value="${escapeHtml(m.name || "")}">
+                            </div>
+                            <div class="cs-field">
+                                <label>ID Prefixes (comma-separated)</label>
+                                <input class="cs-input" type="text" data-field="manifest.idPrefixes" value="${escapeHtml((m.idPrefixes || []).join(", "))}" placeholder="tt">
+                            </div>
+                            <div class="cs-field" style="grid-column:1 / -1;">
+                                <label>Description</label>
+                                <input class="cs-input" type="text" data-field="manifest.description" value="${escapeHtml(m.description || "")}">
+                            </div>
+                        </div>
+                        <div style="margin-top:12px;">
+                            <div class="cs-hint" style="margin-bottom:6px;">Active Resources:</div>
+                            <div class="cs-chips">
+                                ${["catalog", "meta", "stream", "subtitles", "addon_catalog"]
+                                    .map((r) => {
+                                        const on = hasResource(m, r);
+                                        return `<button type="button" class="cs-toggle-chip ${on ? "on" : ""}" data-toggle="res:${r}">${r}</button>`;
+                                    })
+                                    .join("")}
+                            </div>
+                        </div>
+                    </div>
+                `
+                        : ""
+                }
+                ${
+                    state.showRawJson
+                        ? `
+                    <div style="margin-top:10px;">
+                        ${state.rawJsonError ? `<div class="cs-alert error">${escapeHtml(state.rawJsonError)}</div>` : ""}
+                        <textarea class="cs-json-area" id="cs-raw-json" spellcheck="false">${escapeHtml(state.rawJsonText)}</textarea>
+                        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
+                            <button type="button" class="cs-btn sm" data-json-action="format">Format</button>
+                            <button type="button" class="cs-btn sm primary" data-json-action="apply">Apply JSON</button>
+                        </div>
+                    </div>
+                `
+                        : ""
+                }
+            </div>
+        `;
+
+        return `
+            ${presetsHtml}
+            ${metaWarnHtml}
+            ${
+                essentialItems.length
+                    ? `<div class="cs-sec"><div class="cs-card-group">${essentialItems.join("")}</div></div>`
+                    : ""
+            }
+            ${typesSectionHtml}
+            ${catalogsHtml}
+            ${advancedHtml}
+        `;
+    }
+
     function renderOrderTab() {
         return `
-            <div class="cs-section">
+            <div class="cs-sec">
                 <div class="cs-sec-head">
-                    <h2 class="cs-sec-title">Installed Addon Priority (${state.addons.length})</h2>
-                    <span class="cs-sec-hint">Top addons appear first on Home, Discover, Search & Metadata lookup</span>
+                    <h2 class="cs-sec-title">Addon Priority (${state.addons.length})</h2>
+                    <span class="cs-hint">Click any addon to edit its controls</span>
                 </div>
-                <div class="cs-list">
+                <div class="cs-card-group">
                     ${state.addons
                         .map((a, idx) => {
-                            const isCine = isCinemetaAddon(a);
-                            const isProt = Boolean(a.flags?.protected);
-                            const res = Array.isArray(a.manifest?.resources) ? a.manifest.resources : [];
-                            const hasMeta = res.some((r) => (typeof r === "string" ? r === "meta" : r?.name === "meta"));
-                            const hasCat = res.some((r) => (typeof r === "string" ? r === "catalog" : r?.name === "catalog"));
-                            const hasStream = res.some((r) => (typeof r === "string" ? r === "stream" : r?.name === "stream"));
-
+                            const info = classifyAddon(a);
+                            const active = idx === state.selectedAddonIndex;
                             return `
-                                <div class="cs-row" style="${isCine ? "border-color:color-mix(in oklab, var(--_accent) 55%, transparent);" : ""}">
-                                    <span class="cs-order-idx">${idx + 1}</span>
-                                    <div class="cs-row-info">
-                                        <div class="cs-row-title">
+                                <div class="cs-item" style="${active ? "background:color-mix(in oklab, var(--_accent) 10%, transparent);" : ""}">
+                                    <span class="cs-idx">${idx + 1}</span>
+                                    <div class="cs-item-info" style="cursor:pointer;" data-order-edit="${idx}">
+                                        <div class="cs-item-title">
                                             ${escapeHtml(a.manifest?.name || "Addon")}
-                                            <span class="cs-sec-hint">v${escapeHtml(a.manifest?.version || "?")}</span>
-                                            ${isCine ? `<span class="cs-pill accent">Cinemeta</span>` : ""}
-                                            ${isProt ? `<span class="cs-pill warn">Protected</span>` : ""}
-                                            ${hasMeta ? `<span class="cs-pill">meta</span>` : ""}
-                                            ${hasCat ? `<span class="cs-pill">catalog</span>` : ""}
-                                            ${hasStream ? `<span class="cs-pill">stream</span>` : ""}
+                                            ${info.badges.slice(0, 3).map((b) => `<span class="cs-pill ${b.tone}">${escapeHtml(b.text)}</span>`).join("")}
                                         </div>
-                                        <div class="cs-row-desc">${escapeHtml(a.transportUrl || "")}</div>
+                                        <div class="cs-item-sub">${escapeHtml(info.label)} · v${escapeHtml(a.manifest?.version || "?")}</div>
                                     </div>
-                                    <div class="cs-cat-controls">
+                                    <div class="cs-cat-right">
                                         <button type="button" class="cs-btn sm" data-order-edit="${idx}">Edit</button>
-                                        <button type="button" class="cs-btn ico" data-order-move="${idx}:top" ${idx === 0 ? "disabled" : ""} title="Move to top">&#8607;</button>
                                         <button type="button" class="cs-btn ico" data-order-move="${idx}:up" ${idx === 0 ? "disabled" : ""} title="Move up">&#8593;</button>
                                         <button type="button" class="cs-btn ico" data-order-move="${idx}:down" ${idx === state.addons.length - 1 ? "disabled" : ""} title="Move down">&#8595;</button>
-                                        <button type="button" class="cs-btn ico" data-order-move="${idx}:bottom" ${idx === state.addons.length - 1 ? "disabled" : ""} title="Move to bottom">&#8609;</button>
-                                        <button type="button" class="cs-btn ico danger" data-order-del="${idx}" title="Remove addon from collection">&times;</button>
+                                        <button type="button" class="cs-btn ico danger" data-order-del="${idx}" title="Remove">&times;</button>
                                     </div>
                                 </div>
                             `;
@@ -1762,84 +1789,64 @@
         `;
     }
 
-    function renderJsonTab() {
-        return `
-            <div class="cs-section">
-                <div class="cs-sec-head">
-                    <h2 class="cs-sec-title">Raw Addon Descriptor & Manifest JSON</h2>
-                    <div class="cs-cat-controls">
-                        <button type="button" class="cs-btn sm" data-json-action="format">Format JSON</button>
-                        <button type="button" class="cs-btn sm primary" data-json-action="apply">Apply JSON Changes</button>
-                    </div>
-                </div>
-                ${
-                    state.rawJsonError
-                        ? `<div class="cs-alert error">${escapeHtml(state.rawJsonError)}</div>`
-                        : `<div class="cs-alert">Full unrestricted control: edit <code>manifest</code>, <code>flags</code>, or <code>transportUrl</code> directly, then click <strong>Apply JSON Changes</strong> and <strong>Save &amp; Sync</strong>.</div>`
-                }
-                <textarea class="cs-json-area" id="cs-raw-json" spellcheck="false" aria-label="Raw Manifest JSON">${escapeHtml(state.rawJsonText)}</textarea>
-            </div>
-        `;
-    }
-
-    function renderBackupTab() {
+    function renderSafetyTab() {
         const backups = state.backups;
         return `
-            <div class="cs-section">
-                <div class="cs-sec-head">
-                    <h2 class="cs-sec-title">Safety & Factory Reset</h2>
-                </div>
-                <div class="cs-list">
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">Reset Cinemeta to Official Default</div>
-                            <div class="cs-row-desc">Fetches the official live manifest from <code>v3-cinemeta.strem.io</code> and restores Cinemeta (even if you deleted it).</div>
+            <div class="cs-sec">
+                <div class="cs-sec-head"><h2 class="cs-sec-title">Factory Reset &amp; Backup</h2></div>
+                <div class="cs-card-group">
+                    <div class="cs-item">
+                        <div class="cs-item-info">
+                            <div class="cs-item-title">Reset Cinemeta to Official Default</div>
+                            <div class="cs-item-sub">Restores stock Cinemeta from v3-cinemeta.strem.io (even if deleted)</div>
                         </div>
-                        <button type="button" class="cs-btn ${state.confirmReset ? "danger" : ""}" data-backup-action="reset-cinemeta">
-                            ${state.confirmReset ? "Confirm Reset Cinemeta" : "Reset Cinemeta"}
+                        <button type="button" class="cs-btn sm ${state.confirmReset ? "danger" : ""}" data-backup-action="reset-cinemeta">
+                            ${state.confirmReset ? "Confirm Reset" : "Reset Cinemeta"}
                         </button>
                     </div>
-                    <div class="cs-row">
-                        <div class="cs-row-info">
-                            <div class="cs-row-title">Snapshot & File Export / Import</div>
-                            <div class="cs-row-desc">Save a local snapshot now or export your entire Stremio addon collection as a <code>.json</code> file.</div>
+                    <div class="cs-item">
+                        <div class="cs-item-info">
+                            <div class="cs-item-title">Backup File</div>
+                            <div class="cs-item-sub">Save a snapshot or export/import your full addon collection</div>
                         </div>
-                        <div class="cs-cat-controls">
-                            <button type="button" class="cs-btn sm" data-backup-action="create">Create Snapshot</button>
-                            <button type="button" class="cs-btn sm" data-backup-action="export">Export .json</button>
-                            <button type="button" class="cs-btn sm" data-backup-action="import">Import .json</button>
+                        <div class="cs-cat-right">
+                            <button type="button" class="cs-btn sm" data-backup-action="create">Snapshot</button>
+                            <button type="button" class="cs-btn sm" data-backup-action="export">Export</button>
+                            <button type="button" class="cs-btn sm" data-backup-action="import">Import</button>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <div class="cs-section">
+            <div class="cs-sec">
                 <div class="cs-sec-head">
                     <h2 class="cs-sec-title">Saved Snapshots (${backups.length})</h2>
-                    <span class="cs-sec-hint">Auto-saved before every sync (up to ${MAX_BACKUPS})</span>
+                    <span class="cs-hint">Auto-saved before every sync</span>
                 </div>
-                <div class="cs-list">
-                    ${
-                        backups.length
-                            ? backups
-                                  .map(
-                                      (b) => `
-                                <div class="cs-row">
-                                    <div class="cs-row-info">
-                                        <div class="cs-row-title">${escapeHtml(b.label)} <span class="cs-pill">${b.count} addons</span></div>
-                                        <div class="cs-row-desc">${escapeHtml(new Date(b.ts).toLocaleString())}</div>
-                                    </div>
-                                    <div class="cs-cat-controls">
-                                        <button type="button" class="cs-btn sm primary" data-backup-restore="${escapeHtml(b.id)}">Restore</button>
-                                        <button type="button" class="cs-btn ico danger" data-backup-del="${escapeHtml(b.id)}" title="Delete snapshot">&times;</button>
-                                    </div>
+                ${
+                    backups.length
+                        ? `
+                    <div class="cs-card-group">
+                        ${backups
+                            .map(
+                                (b) => `
+                            <div class="cs-item">
+                                <div class="cs-item-info">
+                                    <div class="cs-item-title">${escapeHtml(b.label)} <span class="cs-pill">${b.count} addons</span></div>
+                                    <div class="cs-item-sub">${escapeHtml(new Date(b.ts).toLocaleString())}</div>
                                 </div>
-                            `
-                                  )
-                                  .join("")
-                            : `<div class="cs-alert">No snapshots saved yet. One will be created automatically before your first save.</div>`
-                    }
-                </div>
+                                <div class="cs-cat-right">
+                                    <button type="button" class="cs-btn sm primary" data-backup-restore="${escapeHtml(b.id)}">Restore</button>
+                                    <button type="button" class="cs-btn ico danger" data-backup-del="${escapeHtml(b.id)}" title="Delete">&times;</button>
+                                </div>
+                            </div>
+                        `
+                            )
+                            .join("")}
+                    </div>
+                `
+                        : `<div class="cs-alert">No snapshots yet. One is saved automatically before your first sync.</div>`
+                }
             </div>
         `;
     }
@@ -1847,62 +1854,47 @@
     function render() {
         if (!dialogEl) return;
         const addon = getSelectedAddon();
-        const addonName = addon?.manifest?.name || "Cinemeta";
-        const addonVer = addon?.manifest?.version ? `v${addon.manifest.version}` : "";
+        const info = classifyAddon(addon);
+        const logo = addon?.manifest?.logo || "";
 
         let bodyHtml = "";
-        if (state.loading) {
-            bodyHtml = `<div class="cs-alert">Loading your Stremio addon collection...</div>`;
-        } else if (!addon) {
-            bodyHtml = `<div class="cs-alert error">No addons loaded. Sign in to Stremio and try again.</div>`;
-        } else if (state.activeTab === "quick") {
-            bodyHtml = renderQuickTab(addon);
-        } else if (state.activeTab === "catalogs") {
-            bodyHtml = renderCatalogsTab(addon);
-        } else if (state.activeTab === "order") {
-            bodyHtml = renderOrderTab();
-        } else if (state.activeTab === "json") {
-            bodyHtml = renderJsonTab();
-        } else if (state.activeTab === "backup") {
-            bodyHtml = renderBackupTab();
-        }
+        if (state.loading) bodyHtml = `<div class="cs-alert">Loading your Stremio addons...</div>`;
+        else if (!addon) bodyHtml = `<div class="cs-alert error">No addons found. Sign in to Stremio first.</div>`;
+        else if (state.activeTab === "controls") bodyHtml = renderAdaptiveControls(addon);
+        else if (state.activeTab === "order") bodyHtml = renderOrderTab();
+        else bodyHtml = renderSafetyTab();
 
-        const addonSelectOptions = state.addons
-            .map(
-                (a, idx) =>
-                    `<option value="${idx}" ${idx === state.selectedAddonIndex ? "selected" : ""}>${escapeHtml(a.manifest?.name || `Addon #${idx + 1}`)}${isCinemetaAddon(a) ? " ★" : ""}</option>`
-            )
+        const optionsHtml = state.addons
+            .map((a, idx) => {
+                const tag = isCinemetaAddon(a) ? " ★" : "";
+                return `<option value="${idx}" ${idx === state.selectedAddonIndex ? "selected" : ""}>${escapeHtml(a.manifest?.name || `Addon #${idx + 1}`)}${tag}</option>`;
+            })
             .join("");
 
         dialogEl.innerHTML = `
             <div class="cs-head">
                 <div class="cs-head-left">
-                    <div class="cs-brand-ico">${SLIDERS_SVG}</div>
-                    <div class="cs-title-wrap">
-                        <div class="cs-title-row">
-                            <h1 id="cs-dialog-title" class="cs-title">Cinemeta Studio</h1>
-                            <span class="cs-pill accent">${escapeHtml(addonName)} ${escapeHtml(addonVer)}</span>
-                            ${state.dirty ? `<span class="cs-pill warn">Unsaved Changes</span>` : ""}
+                    <div class="cs-addon-avatar">
+                        ${logo ? `<img src="${escapeHtml(logo)}" alt="" onerror="this.remove()">` : SLIDERS_SVG}
+                    </div>
+                    <div style="min-width:0;">
+                        <select id="cs-dialog-title" class="cs-addon-picker" data-select-addon aria-label="Switch addon to customize">
+                            ${optionsHtml}
+                        </select>
+                        <div class="cs-meta-line">
+                            ${info.badges.map((b) => `<span class="cs-pill ${b.tone}">${escapeHtml(b.text)}</span>`).join("")}
+                            ${state.dirty ? `<span class="cs-pill warn">Unsaved</span>` : ""}
                         </div>
-                        <p class="cs-sub">Full control over Cinemeta catalogs, Search, Metadata, Protection, Addon Order &amp; Raw Manifest</p>
                     </div>
                 </div>
-                <div class="cs-head-right">
-                    ${
-                        state.addons.length > 1
-                            ? `<select class="cs-addon-select" data-select-addon aria-label="Select addon to edit">${addonSelectOptions}</select>`
-                            : ""
-                    }
-                    <button type="button" class="cs-close-btn" data-action="close" aria-label="Close Cinemeta Studio" title="Close (Esc)">&times;</button>
+                <div class="cs-nav-wrap">
+                    <div class="cs-seg" role="tablist">
+                        <button type="button" role="tab" class="cs-seg-btn ${state.activeTab === "controls" ? "active" : ""}" data-tab="controls">Controls</button>
+                        <button type="button" role="tab" class="cs-seg-btn ${state.activeTab === "order" ? "active" : ""}" data-tab="order">Order</button>
+                        <button type="button" role="tab" class="cs-seg-btn ${state.activeTab === "safety" ? "active" : ""}" data-tab="safety">Safety</button>
+                    </div>
+                    <button type="button" class="cs-close-btn" data-action="close" aria-label="Close" title="Close (Esc)">&times;</button>
                 </div>
-            </div>
-
-            <div class="cs-tabs" role="tablist">
-                <button type="button" role="tab" class="cs-tab ${state.activeTab === "quick" ? "active" : ""}" data-tab="quick">Quick Controls</button>
-                <button type="button" role="tab" class="cs-tab ${state.activeTab === "catalogs" ? "active" : ""}" data-tab="catalogs">Catalogs (${addon?.manifest?.catalogs?.length || 0})</button>
-                <button type="button" role="tab" class="cs-tab ${state.activeTab === "order" ? "active" : ""}" data-tab="order">Addon Order (${state.addons.length})</button>
-                <button type="button" role="tab" class="cs-tab ${state.activeTab === "json" ? "active" : ""}" data-tab="json">Raw JSON</button>
-                <button type="button" role="tab" class="cs-tab ${state.activeTab === "backup" ? "active" : ""}" data-tab="backup">Backup &amp; Reset</button>
             </div>
 
             <div class="cs-body">${bodyHtml}</div>
@@ -1912,7 +1904,7 @@
                 <div class="cs-foot-actions">
                     <button type="button" class="cs-btn" data-action="close">Close</button>
                     <button type="button" class="cs-btn primary" data-action="save" ${state.loading || state.saving ? "disabled" : ""}>
-                        ${state.saving ? "Syncing..." : "Save & Sync to Account"}
+                        ${state.saving ? "Syncing..." : "Save & Sync"}
                     </button>
                 </div>
             </div>
@@ -1920,13 +1912,23 @@
     }
 
     // =========================================================================
-    // EVENT HANDLERS INSIDE SHADOW DIALOG
+    // DIALOG EVENT HANDLERS
     // =========================================================================
     async function onDialogClick(e) {
+        const orderRow = e.target.closest("[data-order-edit]");
         const target = e.target.closest("button");
+
+        if (!target && orderRow) {
+            state.selectedAddonIndex = Number(orderRow.getAttribute("data-order-edit")) || 0;
+            state.activeTab = "controls";
+            state.expandedGenresKey = null;
+            state.showRawJson = false;
+            syncRawJsonFromSelected();
+            render();
+            return;
+        }
         if (!target) return;
 
-        // Close / Save
         const action = target.getAttribute("data-action");
         if (action === "close") {
             dialogEl.close();
@@ -1936,17 +1938,39 @@
             await saveAndSyncCollection();
             return;
         }
-
-        // Tabs
-        const tab = target.getAttribute("data-tab");
-        if (tab) {
-            state.activeTab = tab;
-            if (tab === "json") syncRawJsonFromSelected();
+        if (action === "toggle-advanced") {
+            state.showAdvanced = !state.showAdvanced;
+            render();
+            return;
+        }
+        if (action === "toggle-json") {
+            state.showRawJson = !state.showRawJson;
+            if (state.showRawJson) syncRawJsonFromSelected();
+            render();
+            return;
+        }
+        if (action === "fetch-live-manifest") {
+            const addon = getSelectedAddon();
+            if (!addon) return;
+            setStatus("Fetching live manifest...", "info");
+            render();
+            try {
+                await fetchAddonLiveManifest(addon.transportUrl);
+                setStatus("Loaded official catalog list — click any removed catalog below to restore.", "success");
+            } catch (err) {
+                setStatus(`Could not fetch live manifest: ${err.message}`, "error");
+            }
             render();
             return;
         }
 
-        // 1-Click Presets
+        const tab = target.getAttribute("data-tab");
+        if (tab) {
+            state.activeTab = tab;
+            render();
+            return;
+        }
+
         const preset = target.getAttribute("data-preset");
         if (preset) {
             await applyCinemetaPreset(preset);
@@ -1955,7 +1979,6 @@
 
         const addon = getSelectedAddon();
 
-        // Core toggles
         const toggle = target.getAttribute("data-toggle");
         if (toggle && addon) {
             if (toggle === "unlocked") {
@@ -1975,20 +1998,49 @@
             return;
         }
 
-        // Catalog Search toggle
-        const catSearch = target.getAttribute("data-cat-search");
-        if (catSearch !== null && addon) {
-            const idx = Number(catSearch);
-            const cat = addon.manifest?.catalogs?.[idx];
+        const typeToggle = target.getAttribute("data-type-toggle");
+        if (typeToggle && addon) {
+            addon.manifest.types = Array.isArray(addon.manifest.types) ? addon.manifest.types : [];
+            const exists = addon.manifest.types.includes(typeToggle);
+            if (exists) {
+                if (addon.manifest.types.length > 1) {
+                    addon.manifest.types = addon.manifest.types.filter((t) => t !== typeToggle);
+                } else {
+                    setStatus("Keep at least one media type enabled.", "warn");
+                    render();
+                    return;
+                }
+            } else {
+                addon.manifest.types.push(typeToggle);
+            }
+            markDirty();
+            render();
+            return;
+        }
+
+        const catModeBtn = target.getAttribute("data-cat-mode-btn");
+        if (catModeBtn && addon) {
+            const [idxStr, mode] = catModeBtn.split(":");
+            const cat = addon.manifest?.catalogs?.[Number(idxStr)];
             if (cat) {
-                setCatalogSearchEnabled(cat, !catalogHasSearch(cat));
+                setCatalogVisibilityMode(addon, cat, mode);
                 markDirty();
                 render();
             }
             return;
         }
 
-        // Catalog Genres drawer toggle
+        const catSearch = target.getAttribute("data-cat-search");
+        if (catSearch !== null && addon) {
+            const cat = addon.manifest?.catalogs?.[Number(catSearch)];
+            if (cat) {
+                setCatalogSearchEnabled(addon, cat, !catalogHasSearch(cat));
+                markDirty();
+                render();
+            }
+            return;
+        }
+
         const gKey = target.getAttribute("data-cat-genres-toggle");
         if (gKey) {
             state.expandedGenresKey = state.expandedGenresKey === gKey ? null : gKey;
@@ -1996,7 +2048,6 @@
             return;
         }
 
-        // Catalog move up / down
         const catMove = target.getAttribute("data-cat-move");
         if (catMove && addon && Array.isArray(addon.manifest?.catalogs)) {
             const [idxStr, dir] = catMove.split(":");
@@ -2012,21 +2063,18 @@
             return;
         }
 
-        // Catalog delete
         const catDel = target.getAttribute("data-cat-del");
         if (catDel !== null && addon && Array.isArray(addon.manifest?.catalogs)) {
-            const idx = Number(catDel);
-            addon.manifest.catalogs.splice(idx, 1);
+            addon.manifest.catalogs.splice(Number(catDel), 1);
             markDirty();
             render();
             return;
         }
 
-        // Catalog restore from official
         const catRestore = target.getAttribute("data-cat-restore");
         if (catRestore && addon) {
             const [type, id] = catRestore.split(":");
-            const tpl = findOfficialCatalogTemplate(type, id);
+            const tpl = findTemplateCatalog(addon, type, id);
             if (tpl) {
                 addon.manifest.catalogs = addon.manifest.catalogs || [];
                 addon.manifest.catalogs.push(tpl);
@@ -2036,7 +2084,6 @@
             return;
         }
 
-        // Genre delete
         const genreDel = target.getAttribute("data-genre-del");
         if (genreDel && addon) {
             const [ci, gi] = genreDel.split(":").map(Number);
@@ -2054,7 +2101,6 @@
             return;
         }
 
-        // Genre add
         const genreAdd = target.getAttribute("data-genre-add");
         if (genreAdd !== null && addon) {
             const ci = Number(genreAdd);
@@ -2077,13 +2123,12 @@
             return;
         }
 
-        // Genre reset official
         const genreReset = target.getAttribute("data-genre-reset");
         if (genreReset !== null && addon) {
             const ci = Number(genreReset);
             const cat = addon.manifest?.catalogs?.[ci];
             if (cat) {
-                const tpl = findOfficialCatalogTemplate(cat.type, cat.id);
+                const tpl = findTemplateCatalog(addon, cat.type, cat.id);
                 const offGp = tpl?.extra?.find((x) => x.name === "genre");
                 if (offGp && Array.isArray(offGp.options)) {
                     cat.extra = deepClone(getCatalogExtras(cat));
@@ -2101,11 +2146,12 @@
             return;
         }
 
-        // Order tab actions
         const orderEdit = target.getAttribute("data-order-edit");
         if (orderEdit !== null) {
             state.selectedAddonIndex = Number(orderEdit);
-            state.activeTab = "quick";
+            state.activeTab = "controls";
+            state.expandedGenresKey = null;
+            state.showRawJson = false;
             syncRawJsonFromSelected();
             render();
             return;
@@ -2131,13 +2177,12 @@
 
         const orderDel = target.getAttribute("data-order-del");
         if (orderDel !== null) {
-            const idx = Number(orderDel);
             if (state.addons.length <= 1) {
                 setStatus("Cannot remove the last remaining addon.", "warn");
                 render();
                 return;
             }
-            state.addons.splice(idx, 1);
+            state.addons.splice(Number(orderDel), 1);
             if (state.selectedAddonIndex >= state.addons.length) {
                 state.selectedAddonIndex = Math.max(0, state.addons.length - 1);
             }
@@ -2146,7 +2191,6 @@
             return;
         }
 
-        // Raw JSON actions
         const jsonAct = target.getAttribute("data-json-action");
         if (jsonAct) {
             const ta = shadowRoot.getElementById("cs-raw-json");
@@ -2170,7 +2214,7 @@
                     state.addons[state.selectedAddonIndex] = parsed;
                     state.rawJsonError = "";
                     markDirty();
-                    setStatus("Raw JSON applied! Click Save & Sync to push to Stremio.", "success");
+                    setStatus("Raw JSON applied — click Save & Sync.", "success");
                     render();
                     return;
                 }
@@ -2182,13 +2226,12 @@
             return;
         }
 
-        // Backup & Reset actions
         const bkAct = target.getAttribute("data-backup-action");
         if (bkAct) {
             if (bkAct === "reset-cinemeta") {
                 if (!state.confirmReset) {
                     state.confirmReset = true;
-                    setStatus("Click 'Confirm Reset Cinemeta' again to restore official Cinemeta.", "warn");
+                    setStatus("Click Confirm Reset to restore official Cinemeta.", "warn");
                     render();
                     return;
                 }
@@ -2209,7 +2252,7 @@
                     }
                     state.confirmReset = false;
                     markDirty();
-                    setStatus("Official Cinemeta restored! Click Save & Sync to push to your account.", "success");
+                    setStatus("Official Cinemeta restored — click Save & Sync.", "success");
                     render();
                 } catch (err) {
                     setStatus(`Reset failed: ${err.message}`, "error");
@@ -2219,7 +2262,7 @@
             }
             if (bkAct === "create") {
                 createBackup("Manual Snapshot", state.addons);
-                setStatus("Snapshot saved locally.", "success");
+                setStatus("Snapshot saved.", "success");
                 render();
                 return;
             }
@@ -2231,7 +2274,7 @@
                 a.download = `stremio-addons-backup-${new Date().toISOString().slice(0, 10)}.json`;
                 a.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
-                setStatus("Backup JSON downloaded.", "success");
+                setStatus("Backup exported.", "success");
                 render();
                 return;
             }
@@ -2243,10 +2286,9 @@
                     const file = input.files?.[0];
                     if (!file) return;
                     try {
-                        const txt = await file.text();
-                        const parsed = JSON.parse(txt);
+                        const parsed = JSON.parse(await file.text());
                         const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.addons) ? parsed.addons : null;
-                        if (!list || !list.length) throw new Error("JSON must contain an array of Stremio addons.");
+                        if (!list || !list.length) throw new Error("Invalid addon backup file.");
                         for (let i = 0; i < list.length; i++) {
                             const errs = validateAddonDescriptor(list[i]);
                             if (errs.length) throw new Error(`Addon #${i + 1}: ${errs[0]}`);
@@ -2255,7 +2297,7 @@
                         const cineIdx = state.addons.findIndex((x) => isCinemetaAddon(x));
                         state.selectedAddonIndex = cineIdx >= 0 ? cineIdx : 0;
                         markDirty();
-                        setStatus(`Imported ${list.length} addons! Click Save & Sync to apply.`, "success");
+                        setStatus(`Imported ${list.length} addons — click Save & Sync.`, "success");
                         render();
                     } catch (err) {
                         setStatus(`Import failed: ${err.message}`, "error");
@@ -2275,7 +2317,7 @@
                 const cineIdx = state.addons.findIndex((x) => isCinemetaAddon(x));
                 state.selectedAddonIndex = cineIdx >= 0 ? cineIdx : 0;
                 markDirty();
-                setStatus(`Loaded snapshot "${found.label}". Click Save & Sync to push to Stremio.`, "success");
+                setStatus(`Loaded "${found.label}" — click Save & Sync.`, "success");
                 render();
             }
             return;
@@ -2295,6 +2337,8 @@
         if (el.hasAttribute("data-select-addon")) {
             state.selectedAddonIndex = Number(el.value) || 0;
             state.expandedGenresKey = null;
+            state.showRawJson = false;
+            state.showAdvanced = false;
             syncRawJsonFromSelected();
             render();
             return;
@@ -2303,26 +2347,11 @@
         const addon = getSelectedAddon();
         if (!addon) return;
 
-        const catMode = el.getAttribute("data-cat-mode");
-        if (catMode !== null) {
-            const idx = Number(catMode);
-            const cat = addon.manifest?.catalogs?.[idx];
-            if (cat) {
-                setCatalogVisibilityMode(cat, el.value);
-                markDirty();
-                render();
-            }
-            return;
-        }
-
         const field = el.getAttribute("data-field");
         if (field) {
             if (field === "manifest.name") addon.manifest.name = el.value.trim() || addon.manifest.name;
             else if (field === "manifest.description") addon.manifest.description = el.value;
-            else if (field === "manifest.types") {
-                const arr = el.value.split(",").map((s) => s.trim()).filter(Boolean);
-                if (arr.length) addon.manifest.types = arr;
-            } else if (field === "manifest.idPrefixes") {
+            else if (field === "manifest.idPrefixes") {
                 const arr = el.value.split(",").map((s) => s.trim()).filter(Boolean);
                 if (arr.length) addon.manifest.idPrefixes = arr;
                 else delete addon.manifest.idPrefixes;
@@ -2334,8 +2363,7 @@
 
         const catRename = el.getAttribute("data-cat-rename");
         if (catRename !== null) {
-            const idx = Number(catRename);
-            const cat = addon.manifest?.catalogs?.[idx];
+            const cat = addon.manifest?.catalogs?.[Number(catRename)];
             if (cat) {
                 cat.name = el.value.trim() || cat.id;
                 markDirty();
@@ -2345,9 +2373,8 @@
     }
 
     function onDialogInput(e) {
-        const el = e.target;
-        if (el && el.id === "cs-raw-json") {
-            state.rawJsonText = el.value;
+        if (e.target && e.target.id === "cs-raw-json") {
+            state.rawJsonText = e.target.value;
         }
     }
 
