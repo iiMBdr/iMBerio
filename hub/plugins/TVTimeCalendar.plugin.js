@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.8
+ * @version 3.3.9
  * @author iiMBdr
  * @default true
- * @changelog Unified Stremio's native Mark as Watched eye button (Detail & Discover preview) with Trakt Watch Date Picker so one click picks the watch date and syncs both Trakt and Stremio (including temp items and series episodes), and fixed first-click Trakt bridge resolution.
+ * @changelog Preserved horizontal scrollLeft on every tier list strip across drag-and-drop and re-renders, and exposed TVTimeCalendarTierBridge for right-click "Add to Tier" poster submenu.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -9114,7 +9114,7 @@
                                             : `<span class="clist-custom-dot" style="background:${escapeHtml(list.color)}"></span>`;
                                     const items = Array.isArray(list.items) ? list.items : [];
                                     return `
-                                        <div class="clist-card"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
+                                        <div class="clist-card" data-clist-key="${escapeHtml(list.id)}"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
                                             <div class="clist-card-head">
                                                 <div class="clist-card-left">
                                                     ${badge}
@@ -10870,6 +10870,30 @@
             </div>`;
     }
 
+    function captureStripScrolls() {
+        const map = new Map();
+        if (!shadowRoot) return map;
+        shadowRoot.querySelectorAll(".clist-card").forEach((cardEl, idx) => {
+            const stripEl = cardEl.querySelector(".clist-strip");
+            if (!stripEl || stripEl.scrollLeft <= 0) return;
+            const key = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
+            map.set(key, stripEl.scrollLeft);
+        });
+        return map;
+    }
+
+    function restoreStripScrolls(map) {
+        if (!shadowRoot || !map || map.size === 0) return;
+        shadowRoot.querySelectorAll(".clist-card").forEach((cardEl, idx) => {
+            const key = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
+            const savedLeft = map.get(key);
+            if (typeof savedLeft === "number" && savedLeft > 0) {
+                const stripEl = cardEl.querySelector(".clist-strip");
+                if (stripEl) stripEl.scrollLeft = savedLeft;
+            }
+        });
+    }
+
     function render() {
         if (!shadowRoot) return;
         if (state.friendView) {
@@ -10877,7 +10901,18 @@
             const focused = active && active.id === "tvtc-friend-search";
             const start = focused ? active.selectionStart : null;
             const end = focused ? active.selectionEnd : null;
+            const prevFriendWrapScroll = shadowRoot.querySelector(".wrap")?.scrollTop ?? null;
+            const prevFriendHostScroll = hostEl ? hostEl.scrollTop : null;
+            const prevFriendStrips = captureStripScrolls();
             shadowRoot.innerHTML = `<style>${SHADOW_CSS}</style>${renderFriendPage(state.friendView)}`;
+            if (prevFriendWrapScroll !== null) {
+                const wr = shadowRoot.querySelector(".wrap");
+                if (wr) wr.scrollTop = prevFriendWrapScroll;
+            }
+            if (prevFriendHostScroll !== null && hostEl) {
+                hostEl.scrollTop = prevFriendHostScroll;
+            }
+            restoreStripScrolls(prevFriendStrips);
             if (focused) {
                 const input = shadowRoot.getElementById("tvtc-friend-search");
                 input?.focus();
@@ -10945,6 +10980,7 @@
         const prevPickerScroll = shadowRoot.querySelector(".picker-grid")?.scrollTop ?? null;
         const prevWrapScroll = shadowRoot.querySelector(".wrap")?.scrollTop ?? null;
         const prevHostScroll = hostEl ? hostEl.scrollTop : null;
+        const prevStripScrolls = captureStripScrolls();
 
         const myAvatarUrl = getMyHeaderAvatarUrl();
         const myDisplayName = (readStremioSyncStore()?.username || profile?.auth?.user?.fullname || profile?.auth?.user?.email || "Me");
@@ -11056,6 +11092,7 @@
         if (prevHostScroll !== null && hostEl) {
             hostEl.scrollTop = prevHostScroll;
         }
+        restoreStripScrolls(prevStripScrolls);
 
         if (wasSearching && activeId) {
             const inp = shadowRoot.getElementById(activeId);
@@ -14956,6 +14993,121 @@
                 await traktMarkShowUnwatched(imdb, metaHint);
             }
             return true;
+        },
+    };
+
+    // Bridge for iMBerio Right-Click Poster Menu -> "Add to Tier" submenu
+    window.TVTimeCalendarTierBridge = {
+        getTiersForTitle: (imdb, type) => {
+            const mediaType = type === "movie" ? "movie" : "series";
+            const normImdb = String(imdb || "").trim().toLowerCase();
+            return customLists.map((l) => {
+                const items = Array.isArray(l.items) ? l.items : [];
+                const hasItem = Boolean(
+                    normImdb && items.some((x) => String(x.imdb || "").toLowerCase() === normImdb && x.type === mediaType)
+                );
+                return {
+                    id: l.id,
+                    name: l.name,
+                    kind: l.kind === "tier" ? "tier" : "custom",
+                    tier: l.tier || "",
+                    color: l.color || "#8b5cf6",
+                    count: items.length,
+                    hasItem,
+                };
+            });
+        },
+        createDefaultTiers: (imdb, type) => {
+            const presets = ["S", "A", "B", "C"];
+            let added = 0;
+            for (const tier of presets) {
+                if (customLists.some((l) => l.kind === "tier" && l.tier === tier)) continue;
+                customLists.push({
+                    id: `lst_${Date.now()}_${tier.toLowerCase()}_${Math.random().toString(36).slice(2, 5)}`,
+                    name: `${tier}-Tier`,
+                    kind: "tier",
+                    tier,
+                    color: TIER_COLORS[tier] || "#8b5cf6",
+                    items: [],
+                });
+                added++;
+            }
+            if (added > 0) {
+                saveCustomLists();
+                render();
+            }
+            return window.TVTimeCalendarTierBridge.getTiersForTitle(imdb, type);
+        },
+        toggleItemInTier: async (opts) => {
+            if (!opts || !opts.listId) return { ok: false, error: "Missing tier list" };
+            const list = customLists.find((l) => l.id === opts.listId);
+            if (!list) return { ok: false, error: "Tier list not found" };
+            const mediaType = opts.type === "movie" ? "movie" : "series";
+            const rawId = String(opts.rawId || opts.imdb || "").trim();
+            let imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim().toLowerCase();
+
+            if (!/^tt\d+$/i.test(imdb)) {
+                const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+                if (isTraktConnected()) {
+                    const resolved = await resolveDetailTraktId({
+                        type: mediaType,
+                        rawId,
+                        imdb: "",
+                        tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+                        title: String(opts.title || ""),
+                    }).catch(() => "");
+                    if (/^tt\d+$/i.test(resolved)) imdb = resolved.toLowerCase();
+                }
+                if (!/^tt\d+$/i.test(imdb) && opts.title) {
+                    try {
+                        const r = await fetch(
+                            `https://v3-cinemeta.strem.io/catalog/${mediaType}/top/search=${encodeURIComponent(String(opts.title))}.json`
+                        );
+                        if (r.ok) {
+                            const j = await r.json();
+                            const hit = Array.isArray(j?.metas) ? j.metas.find((m) => m && /^tt\d+$/i.test(String(m.id || ""))) : null;
+                            if (hit?.id) imdb = String(hit.id).toLowerCase();
+                        }
+                    } catch {}
+                }
+            }
+            if (!/^tt\d+$/i.test(imdb)) {
+                return { ok: false, error: "Could not match IMDb ID for this title" };
+            }
+
+            if (!Array.isArray(list.items)) list.items = [];
+            const existingIdx = list.items.findIndex(
+                (x) => String(x.imdb || "").toLowerCase() === imdb && x.type === mediaType
+            );
+            let added = false;
+            if (existingIdx !== -1) {
+                list.items.splice(existingIdx, 1);
+                added = false;
+            } else {
+                const poster =
+                    typeof opts.poster === "string" && /^https?:\/\//i.test(opts.poster)
+                        ? opts.poster.slice(0, 320)
+                        : `https://images.metahub.space/poster/small/${imdb}/img`;
+                list.items.push({
+                    imdb,
+                    type: mediaType,
+                    title: String(opts.title || imdb).slice(0, 120),
+                    year: "",
+                    poster,
+                });
+                added = true;
+            }
+            saveCustomLists();
+            render();
+            return {
+                ok: true,
+                added,
+                imdb,
+                listId: list.id,
+                listName: list.name,
+                tier: list.tier || "",
+                count: list.items.length,
+            };
         },
     };
 
