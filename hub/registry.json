@@ -12,6 +12,16 @@
       "default": true
     },
     {
+      "name": "Board Catalogs",
+      "author": "iiMBdr",
+      "description": "Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogs.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogs.plugin.js",
+      "sha256": "6981ccf68368e71c38ff3cd7693d569c5c6cd1f3845a66d42ab4393eaa32796b",
+      "default": false
+    },
+    {
       "name": "Board Catalog Switcher",
       "author": "iiMBdr",
       "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
@@ -20,6 +30,16 @@
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "sha256": "c29977030703d271fbf300a3df085e113228acfd5b12949d80478beff6802d61",
+      "default": false
+    },
+    {
+      "name": "Cinemeta Studio",
+      "author": "iiMBdr",
+      "description": "Full freedom editor for Cinemeta and your Stremio addon collection: hide/show/rename/reorder catalogs, promote New to Home, disable Cinemeta Search or Metadata, unlock Protected status, reorder all addons, edit raw Manifest JSON, and manage instant backups & factory reset — synced live to your Stremio account.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/CinemetaStudio.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/CinemetaStudio.plugin.js",
+      "sha256": "285f7a4a761c25d6921997d9bb859b4c61b51b7752e12760349da32fd8044031",
       "default": false
     },
     {
