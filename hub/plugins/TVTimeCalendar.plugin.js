@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.5
+ * @version 3.3.6
  * @author iiMBdr
  * @default true
- * @changelog Fixed Stremio Core transport lookup for Trakt-to-Stremio sync and scrobbling, raised standalone Trakt watch-date popover z-index, and prevented route sync from auto-closing the Right-Click Poster Menu date picker on Home/Library/Discover.
+ * @changelog Added right-click menu on Recently Logged items to hide a movie, show, or individual episode entry from Recently Logged (display-only, preserving watched counts and plays) with one-click Restore.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -26,6 +26,7 @@
         DROPPED_SHOWS: "tvtc_dropped_shows_v1",
         STREAK_CACHE: "tvtc_streak_v1",
         OFFLINE_QUEUE: "tvtc_offline_queue_v1",
+        HIDDEN_RECENT: "tvtc_hidden_recent_v1",
     };
 
     const DEFAULT_STATS_ORDER = [
@@ -224,9 +225,36 @@
     }
 
     let hiddenShows = new Set(readJSON(STORAGE_KEYS.HIDDEN_SHOWS, []));
+    let hiddenRecentItems = new Set(readJSON(STORAGE_KEYS.HIDDEN_RECENT, []));
     let droppedShows = new Set(readJSON(STORAGE_KEYS.DROPPED_SHOWS, []));
     let localWatched = new Set(readJSON(STORAGE_KEYS.LOCAL_WATCHED, []));
     let likedComments = new Set(readJSON(STORAGE_KEYS.LIKED_COMMENTS, []).map(Number).filter(Boolean));
+
+    function saveHiddenRecentItems() {
+        writeJSON(STORAGE_KEYS.HIDDEN_RECENT, Array.from(hiddenRecentItems).slice(-300));
+        notifySnapshotUpdated();
+    }
+
+    function recentFeedTitleKey(f) {
+        if (!f) return "";
+        if (f.imdb) return `t:${f.imdb}`;
+        if (f.link) return `t:${f.link}`;
+        return f.title ? `t:${String(f.title).toLowerCase()}` : "";
+    }
+
+    function recentFeedEntryKey(f) {
+        if (!f) return "";
+        if (f.entryId) return `e:${f.entryId}`;
+        const ts = f.watchedAt ? new Date(f.watchedAt).getTime() : 0;
+        return `e:${f.imdb || f.title || ""}:${Number.isFinite(ts) ? ts : 0}`;
+    }
+
+    function isRecentFeedItemHidden(f) {
+        if (!hiddenRecentItems.size || !f) return false;
+        const tk = recentFeedTitleKey(f);
+        const ek = recentFeedEntryKey(f);
+        return Boolean((tk && hiddenRecentItems.has(tk)) || (ek && hiddenRecentItems.has(ek)));
+    }
 
     function saveDroppedShows() {
         writeJSON(STORAGE_KEYS.DROPPED_SHOWS, Array.from(droppedShows));
@@ -1090,6 +1118,14 @@
                 lastWatchedAt: m.lastWatchedAt || "",
                 firstWatchedAt: m.firstWatchedAt || "",
             }));
+        const shareStats = state.stats
+            ? {
+                  ...state.stats,
+                  recentFeed: Array.isArray(state.stats.recentFeed)
+                      ? state.stats.recentFeed.filter((f) => !isRecentFeedItemHidden(f)).slice(0, 15)
+                      : [],
+              }
+            : null;
         return {
             version: 1,
             fetchedAt: Date.now(),
@@ -1097,7 +1133,7 @@
             episodes,
             shows,
             movies,
-            stats: state.stats,
+            stats: shareStats,
             customLists: normalizeCustomLists(customLists),
             statsOrder: normalizeStatsOrder(prefs.statsOrder),
         };
@@ -2580,9 +2616,12 @@
                 monthBuckets[monthIndexByKey.get(mk)].count++;
             }
 
-            if (recentFeed.length < 10) {
+            if (recentFeed.length < 60) {
                 if (h.t === "e") {
                     recentFeed.push({
+                        entryId: h.id || "",
+                        imdb: h.im || "",
+                        mediaType: "series",
                         title: h.s,
                         sub: `S${pad2(h.se)}E${pad2(h.ep)} · ${h.et || ""}`,
                         poster: h.im ? `https://images.metahub.space/poster/small/${h.im}/img` : "",
@@ -2591,6 +2630,9 @@
                     });
                 } else {
                     recentFeed.push({
+                        entryId: h.id || "",
+                        imdb: h.im || "",
+                        mediaType: "movie",
                         title: h.s,
                         sub: `Movie · ${h.yr || ""}`,
                         poster: h.im ? `https://images.metahub.space/poster/small/${h.im}/img` : "",
@@ -7938,6 +7980,84 @@
             overflow: hidden;
             text-overflow: ellipsis;
         }
+        .feed-head-right {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .feed-restore-btn {
+            border: 1px solid rgba(164, 128, 242, 0.34);
+            background: rgba(139, 92, 246, 0.14);
+            color: #d8ccff;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 9px;
+            border-radius: 999px;
+            cursor: pointer;
+            transition: background 0.14s, border-color 0.14s, color 0.14s;
+        }
+        .feed-restore-btn:hover {
+            background: rgba(139, 92, 246, 0.28);
+            border-color: rgba(164, 128, 242, 0.65);
+            color: #fff;
+        }
+        .feed-ctx-menu {
+            position: fixed;
+            z-index: 2147483646;
+            min-width: 232px;
+            max-width: 278px;
+            padding: 7px;
+            border-radius: 16px;
+            background: rgba(15, 13, 30, 0.88);
+            backdrop-filter: blur(22px) saturate(160%);
+            -webkit-backdrop-filter: blur(22px) saturate(160%);
+            border: 1px solid rgba(164, 128, 242, 0.36);
+            box-shadow: 0 20px 52px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            color: #f4f3fa;
+        }
+        .feed-ctx-head {
+            padding: 6px 10px 7px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            margin-bottom: 3px;
+        }
+        .feed-ctx-title {
+            font-size: 12.5px;
+            font-weight: 700;
+            color: #fff;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .feed-ctx-sub {
+            font-size: 11px;
+            color: rgba(255, 255, 255, 0.5);
+            margin-top: 2px;
+        }
+        .feed-ctx-item {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            width: 100%;
+            padding: 8px 10px;
+            border: 0;
+            border-radius: 10px;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 12.5px;
+            font-weight: 600;
+            font-family: inherit;
+            text-align: left;
+            cursor: pointer;
+            transition: background 0.13s, color 0.13s;
+        }
+        .feed-ctx-item:hover {
+            background: rgba(139, 92, 246, 0.28);
+            color: #fff;
+        }
+        .feed-ctx-item svg { flex: none; opacity: 0.85; }
     `;
 
     // -------------------- Rendering Sections --------------------
@@ -9593,22 +9713,28 @@
 
         const topNetRows = (st.topNetworks || []).slice(0, 8);
         const topGenreRows = (st.topGenres || []).slice(0, 8);
+        const visibleRecentFeed = (Array.isArray(st.recentFeed) ? st.recentFeed : [])
+            .filter((f) => readOnly || !isRecentFeedItemHidden(f))
+            .slice(0, 9);
+        const hiddenRecentCount = !readOnly ? hiddenRecentItems.size : 0;
         sections.recent_networks_genres = `
             <div class="stats-trio-grid">
                 <div class="stats-trio-left">
                     <div class="panel panel-shell">
                         <div class="panel-head">
                             <div class="panel-title">Recently Logged</div>
-                            <div class="panel-sub">Latest watch history</div>
+                            <div class="feed-head-right">
+                                ${hiddenRecentCount > 0 ? `<button type="button" class="feed-restore-btn" data-restore-hidden-recent="1" title="Restore all hidden Recently Logged items">${hiddenRecentCount} hidden · Restore</button>` : ""}
+                                <div class="panel-sub">Latest watch history</div>
+                            </div>
                         </div>
                         <div class="feed-list">
                             ${
-                                st.recentFeed.length
-                                    ? st.recentFeed
-                                          .slice(0, 9)
+                                visibleRecentFeed.length
+                                    ? visibleRecentFeed
                                           .map(
                                               (f) => `
-                                              <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}>
+                                              <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}${!readOnly ? ` data-feed-key="${escapeHtml(recentFeedTitleKey(f))}" data-feed-entry="${escapeHtml(recentFeedEntryKey(f))}" data-feed-title="${escapeHtml(f.title)}" data-feed-type="${escapeHtml(f.mediaType || (String(f.sub || "").startsWith("Movie") ? "movie" : "series"))}"` : ""}>
                                                   <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
                                                   <div class="feed-info">
                                                       <div class="feed-title">${escapeHtml(f.title)}</div>
@@ -9619,7 +9745,7 @@
                                           `
                                           )
                                           .join("")
-                                    : `<div style="color:var(--text-3);font-size:12.5px;">No recent watch history yet.</div>`
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">${hiddenRecentCount > 0 ? "All recent items are hidden. Click Restore above to show them." : "No recent watch history yet."}</div>`
                             }
                         </div>
                     </div>
@@ -12151,8 +12277,34 @@
                 return;
             }
 
+            if (target.closest("[data-restore-hidden-recent]")) {
+                e.stopPropagation();
+                shadowRoot.getElementById("tvtc-feed-ctx-menu")?.remove();
+                hiddenRecentItems.clear();
+                saveHiddenRecentItems();
+                showToast("Restored all hidden Recently Logged items", "success");
+                render();
+                return;
+            }
+
+            const hideRecentBtn = target.closest("[data-hide-recent-key]");
+            if (hideRecentBtn) {
+                e.stopPropagation();
+                const key = hideRecentBtn.getAttribute("data-hide-recent-key");
+                const title = hideRecentBtn.getAttribute("data-hide-recent-title") || "Item";
+                shadowRoot.getElementById("tvtc-feed-ctx-menu")?.remove();
+                if (key) {
+                    hiddenRecentItems.add(key);
+                    saveHiddenRecentItems();
+                    showToast(`Hidden "${title}" from Recently Logged (still counts as watched)`, "info");
+                    render();
+                }
+                return;
+            }
+
             const openEl = target.closest("[data-open-link]");
             if (openEl) {
+                shadowRoot.getElementById("tvtc-feed-ctx-menu")?.remove();
                 if (Date.now() < clistDragSuppressClickUntil) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -12163,6 +12315,88 @@
                 if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) location.hash = dest;
             }
         });
+
+        const closeFeedCtxMenu = () => {
+            shadowRoot?.getElementById("tvtc-feed-ctx-menu")?.remove();
+        };
+
+        shadowRoot.addEventListener("contextmenu", (e) => {
+            if (state.friendView) return;
+            const target = e.target;
+            if (!(target instanceof Element)) return;
+            const row = target.closest(".feed-row[data-feed-key]");
+            if (!row) {
+                closeFeedCtxMenu();
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            closeFeedCtxMenu();
+
+            const feedKey = row.getAttribute("data-feed-key") || "";
+            const entryKey = row.getAttribute("data-feed-entry") || "";
+            const title = row.getAttribute("data-feed-title") || "Title";
+            const mediaType = row.getAttribute("data-feed-type") || "series";
+            const link = row.getAttribute("data-open-link") || "";
+            if (!feedKey && !entryKey) return;
+
+            const menu = document.createElement("div");
+            menu.id = "tvtc-feed-ctx-menu";
+            menu.className = "feed-ctx-menu";
+            menu.setAttribute("role", "menu");
+            menu.innerHTML = `
+                <div class="feed-ctx-head">
+                    <div class="feed-ctx-title">${escapeHtml(title)}</div>
+                    <div class="feed-ctx-sub">Hide from Recently Logged only · keeps plays</div>
+                </div>
+                ${
+                    feedKey
+                        ? `<button type="button" class="feed-ctx-item" data-hide-recent-key="${escapeHtml(feedKey)}" data-hide-recent-title="${escapeHtml(title)}">${ICONS.eyeOff}<span>${mediaType === "series" ? "Hide Show from Logged" : "Hide Movie from Logged"}</span></button>`
+                        : ""
+                }
+                ${
+                    mediaType === "series" && entryKey
+                        ? `<button type="button" class="feed-ctx-item" data-hide-recent-key="${escapeHtml(entryKey)}" data-hide-recent-title="${escapeHtml(title)}">${ICONS.eyeOff}<span>Hide This Episode Only</span></button>`
+                        : ""
+                }
+                ${
+                    link
+                        ? `<button type="button" class="feed-ctx-item" data-open-link="${escapeHtml(link)}">${ICONS.play}<span>Open Details</span></button>`
+                        : ""
+                }
+            `;
+            shadowRoot.appendChild(menu);
+            const rect = menu.getBoundingClientRect();
+            const pad = 10;
+            const left = Math.max(pad, Math.min(e.clientX, window.innerWidth - rect.width - pad));
+            const top = Math.max(pad, Math.min(e.clientY, window.innerHeight - rect.height - pad));
+            menu.style.left = `${Math.round(left)}px`;
+            menu.style.top = `${Math.round(top)}px`;
+        });
+
+        shadowRoot.addEventListener("mousedown", (e) => {
+            const menu = shadowRoot.getElementById("tvtc-feed-ctx-menu");
+            if (!menu) return;
+            if (e.target instanceof Node && menu.contains(e.target)) return;
+            closeFeedCtxMenu();
+        });
+        document.addEventListener("mousedown", (e) => {
+            const menu = shadowRoot?.getElementById("tvtc-feed-ctx-menu");
+            if (!menu) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+            if (path.includes(menu)) return;
+            closeFeedCtxMenu();
+        });
+        window.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape") return;
+            const menu = shadowRoot?.getElementById("tvtc-feed-ctx-menu");
+            if (menu) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                menu.remove();
+            }
+        }, true);
+        window.addEventListener("hashchange", closeFeedCtxMenu);
     }
 
     // -------------------- Detail Page Official Trakt Comments Button & Cinematic Modal --------------------
