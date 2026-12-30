@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.0
+ * @version 3.4.1
  * @author iiMBdr
  * @default true
- * @changelog Added pill-shaped Shows / Movies tabs inside every tier list with automatic type sorting on add or drag-and-drop, persistent per-tier default tab memory (leave a tier on Movies or Shows to make it default), and per-tab scroll preservation.
+ * @changelog Added All (first), Shows, Movies, Anime, and Cartoons smart tier list tabs with automatic Cinemeta/Trakt Anime & Cartoon detection, showing tabs only for categories present in each tier (hiding all tabs when a tier has only one category).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -27,6 +27,23 @@
         STREAK_CACHE: "tvtc_streak_v1",
         OFFLINE_QUEUE: "tvtc_offline_queue_v1",
         HIDDEN_RECENT: "tvtc_hidden_recent_v1",
+        TIER_MEDIA_CLASS: "tvtc_tier_media_class_v1",
+    };
+
+    const VALID_TIER_TABS = new Set(["all", "series", "movie", "anime", "cartoon"]);
+    const TIER_CAT_ORDER = ["series", "movie", "anime", "cartoon"];
+    const TIER_CAT_LABELS = {
+        all: "All",
+        series: "Shows",
+        movie: "Movies",
+        anime: "Anime",
+        cartoon: "Cartoons",
+    };
+    const TIER_CARD_TAG_LABELS = {
+        series: "TV",
+        movie: "Movie",
+        anime: "Anime",
+        cartoon: "Cartoon",
     };
 
     const DEFAULT_STATS_ORDER = [
@@ -185,6 +202,7 @@
                 ? item.items.slice(0, 200).filter((it) => it && typeof it.imdb === "string" && /^tt\d+$/i.test(it.imdb)).map((it) => ({
                       imdb: it.imdb,
                       type: it.type === "movie" ? "movie" : "series",
+                      category: it.category === "anime" || it.category === "cartoon" ? it.category : "",
                       title: String(it.title || it.imdb).slice(0, 120),
                       year: String(it.year || "").slice(0, 12),
                       poster: typeof it.poster === "string" && /^https?:\/\//i.test(it.poster)
@@ -192,7 +210,7 @@
                           : `https://images.metahub.space/poster/small/${it.imdb}/img`,
                   }))
                 : [];
-            const defaultTab = item.defaultTab === "movie" || item.defaultTab === "series" ? item.defaultTab : "";
+            const defaultTab = typeof item.defaultTab === "string" && VALID_TIER_TABS.has(item.defaultTab) ? item.defaultTab : "";
             out.push({ id, name, kind, tier, color, defaultTab, items });
         }
         return out;
@@ -202,6 +220,141 @@
     prefs.statsOrder = normalizeStatsOrder(prefs.statsOrder);
     if (prefs.upcomingView !== "show") prefs.upcomingView = "date";
     let customLists = normalizeCustomLists(readJSON(STORAGE_KEYS.CUSTOM_LISTS, []));
+    const tierMediaClassCache = (() => {
+        const raw = readJSON(STORAGE_KEYS.TIER_MEDIA_CLASS, {});
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    })();
+    const tierClassInFlight = new Set();
+
+    function saveTierMediaClassCache() {
+        const keys = Object.keys(tierMediaClassCache);
+        if (keys.length > 3000) {
+            for (const k of keys.slice(0, keys.length - 2500)) delete tierMediaClassCache[k];
+        }
+        writeJSON(STORAGE_KEYS.TIER_MEDIA_CLASS, tierMediaClassCache);
+    }
+
+    function classifyMediaBucket(type, genres, country, language) {
+        const mediaType = type === "movie" ? "movie" : "series";
+        const gList = Array.isArray(genres) ? genres.map((g) => String(g || "").trim().toLowerCase()) : [];
+        const hasAnime = gList.includes("anime");
+        const hasAnimation = gList.includes("animation");
+        if (hasAnime) return "anime";
+        if (hasAnimation) {
+            const cStr = String(country || "").trim();
+            const firstCountry = cStr.split(",")[0].trim().toLowerCase();
+            const langStr = String(language || "").trim().toLowerCase();
+            const isJapanese =
+                /^(jp|jpn|japan)$/.test(firstCountry) ||
+                /^(ja|jpn|japanese)$/.test(langStr);
+            return isJapanese ? "anime" : "cartoon";
+        }
+        return mediaType;
+    }
+
+    function getTierItemCategory(it, showsByImdb = null, moviesByImdb = null) {
+        const mediaType = it?.type === "movie" ? "movie" : "series";
+        const imdb = String(it?.imdb || "").trim().toLowerCase();
+        if (it?.category === "anime" || it?.category === "cartoon") return it.category;
+        const k = imdb ? `${mediaType}:${imdb}` : "";
+        if (k && VALID_TIER_TABS.has(tierMediaClassCache[k]) && tierMediaClassCache[k] !== "all") {
+            return tierMediaClassCache[k];
+        }
+        const meta =
+            mediaType === "movie"
+                ? (moviesByImdb ? moviesByImdb.get(imdb) : state.movies.find((m) => String(m.imdb || "").toLowerCase() === imdb))
+                : (showsByImdb ? showsByImdb.get(imdb) : state.shows.find((s) => String(s.imdb || "").toLowerCase() === imdb));
+        if (meta && Array.isArray(meta.genres) && meta.genres.length > 0) {
+            const bucket = classifyMediaBucket(mediaType, meta.genres, meta.country, meta.language);
+            if (k) tierMediaClassCache[k] = bucket;
+            return bucket;
+        }
+        return mediaType;
+    }
+
+    let tierHydrateRunning = false;
+    async function hydrateMissingTierCategories(lists, readOnly = false) {
+        if (tierHydrateRunning || !Array.isArray(lists) || !lists.length) return;
+        const showsByImdb = new Map(state.shows.map((s) => [String(s.imdb || "").toLowerCase(), s]));
+        const moviesByImdb = new Map(state.movies.map((m) => [String(m.imdb || "").toLowerCase(), m]));
+        const pending = [];
+        const queuedKeys = new Set();
+
+        for (const list of lists) {
+            if (!Array.isArray(list?.items)) continue;
+            for (const it of list.items) {
+                const imdb = String(it?.imdb || "").trim().toLowerCase();
+                if (!/^tt\d+$/i.test(imdb)) continue;
+                const mediaType = it.type === "movie" ? "movie" : "series";
+                const k = `${mediaType}:${imdb}`;
+                if (tierMediaClassCache[k] || tierClassInFlight.has(k) || queuedKeys.has(k)) continue;
+                const meta = mediaType === "movie" ? moviesByImdb.get(imdb) : showsByImdb.get(imdb);
+                if (meta && Array.isArray(meta.genres) && meta.genres.length > 0) {
+                    const bucket = classifyMediaBucket(mediaType, meta.genres, meta.country, meta.language);
+                    tierMediaClassCache[k] = bucket;
+                    if (!readOnly && (bucket === "anime" || bucket === "cartoon") && it.category !== bucket) {
+                        it.category = bucket;
+                    }
+                    continue;
+                }
+                queuedKeys.add(k);
+                pending.push({ imdb, mediaType, key: k });
+            }
+        }
+
+        if (!pending.length) return;
+        tierHydrateRunning = true;
+        let changed = false;
+        let customListsMutated = false;
+        try {
+            const batchSize = 5;
+            for (let i = 0; i < Math.min(pending.length, 40); i += batchSize) {
+                const slice = pending.slice(i, i + batchSize);
+                await Promise.all(
+                    slice.map(async (job) => {
+                        tierClassInFlight.add(job.key);
+                        try {
+                            const res = await fetch(`https://v3-cinemeta.strem.io/meta/${job.mediaType}/${encodeURIComponent(job.imdb)}.json`);
+                            if (!res.ok) {
+                                tierMediaClassCache[job.key] = job.mediaType;
+                                return;
+                            }
+                            const json = await res.json();
+                            const m = json?.meta;
+                            const bucket = m
+                                ? classifyMediaBucket(job.mediaType, m.genres, m.country, m.language)
+                                : job.mediaType;
+                            tierMediaClassCache[job.key] = bucket;
+                            changed = true;
+                            if (!readOnly) {
+                                const tagCat = bucket === "anime" || bucket === "cartoon" ? bucket : "";
+                                for (const cl of customLists) {
+                                    if (!Array.isArray(cl.items)) continue;
+                                    for (const it of cl.items) {
+                                        if (String(it.imdb || "").toLowerCase() === job.imdb && (it.type === "movie" ? "movie" : "series") === job.mediaType) {
+                                            if ((it.category || "") !== tagCat) {
+                                                it.category = tagCat;
+                                                customListsMutated = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch {
+                            // Leave uncached for next visit on transient network error
+                        } finally {
+                            tierClassInFlight.delete(job.key);
+                        }
+                    })
+                );
+            }
+            if (changed) saveTierMediaClassCache();
+            if (customListsMutated) saveCustomLists();
+        } finally {
+            tierHydrateRunning = false;
+        }
+        if (changed && isCalendarRoute() && !state.pickerModal) render();
+    }
     let traktConfig = Object.assign(
         {
             clientId: "",
@@ -9128,30 +9281,35 @@
         return `<span class="hi-code-chip">${escapeHtml(String(code || "").toUpperCase())}</span>`;
     }
 
-    function resolveListActiveTab(list, readOnly = false) {
-        if (readOnly && list?.id && state.friendListTabs[list.id]) {
-            return state.friendListTabs[list.id];
-        }
-        if (list?.defaultTab === "movie" || list?.defaultTab === "series") {
-            return list.defaultTab;
-        }
+    function resolveListTabState(list, readOnly = false, showsByImdb = null, moviesByImdb = null) {
         const items = Array.isArray(list?.items) ? list.items : [];
-        let movies = 0;
-        let series = 0;
+        const buckets = { series: [], movie: [], anime: [], cartoon: [] };
         for (const it of items) {
-            if (it?.type === "movie") movies++;
-            else series++;
+            const cat = getTierItemCategory(it, showsByImdb, moviesByImdb);
+            if (buckets[cat]) buckets[cat].push(it);
+            else buckets[it.type === "movie" ? "movie" : "series"].push(it);
         }
-        if (movies > 0 && series === 0) return "movie";
-        if (series > 0 && movies === 0) return "series";
-        return movies > series ? "movie" : "series";
+        const populated = TIER_CAT_ORDER.filter((cat) => buckets[cat].length > 0);
+        if (populated.length <= 1) {
+            return { buckets, populated, showTabs: false, activeTab: "all", visibleItems: items };
+        }
+        const saved = readOnly
+            ? (state.friendListTabs[list.id] || list?.defaultTab || "")
+            : (list?.defaultTab || "");
+        const activeTab = saved === "all" || populated.includes(saved) ? saved : "all";
+        const visibleItems = activeTab === "all" ? items : buckets[activeTab];
+        return { buckets, populated, showTabs: true, activeTab, visibleItems };
     }
 
     function renderListsSection(lists = customLists, readOnly = false, username = "", showsRef = state.shows) {
         const safeLists = Array.isArray(lists) ? lists : [];
         const totalItems = safeLists.reduce((sum, l) => sum + (Array.isArray(l.items) ? l.items.length : 0), 0);
         const titleText = readOnly ? `${username ? `${username}'s ` : ""}Lists & Tiers` : "My Lists & Tiers";
-        const showsByImdb = new Map((Array.isArray(showsRef) ? showsRef : []).map((s) => [s.imdb, s]));
+        const showsByImdb = new Map((Array.isArray(showsRef) ? showsRef : []).map((s) => [String(s.imdb || "").toLowerCase(), s]));
+        const moviesByImdb = readOnly
+            ? new Map()
+            : new Map((Array.isArray(state.movies) ? state.movies : []).map((m) => [String(m.imdb || "").toLowerCase(), m]));
+        void hydrateMissingTierCategories(safeLists, readOnly);
 
         return `
             <div class="panel panel-shell">
@@ -9185,25 +9343,35 @@
                                             ? `<span class="clist-tier-badge" style="background:${escapeHtml(list.color)}">${escapeHtml(list.tier || "S")}</span>`
                                             : `<span class="clist-custom-dot" style="background:${escapeHtml(list.color)}"></span>`;
                                     const items = Array.isArray(list.items) ? list.items : [];
-                                    const seriesItems = items.filter((it) => it.type !== "movie");
-                                    const movieItems = items.filter((it) => it.type === "movie");
-                                    const activeTab = resolveListActiveTab(list, readOnly);
-                                    const visibleItems = activeTab === "movie" ? movieItems : seriesItems;
+                                    const { buckets, populated, showTabs, activeTab, visibleItems } = resolveListTabState(
+                                        list,
+                                        readOnly,
+                                        showsByImdb,
+                                        moviesByImdb
+                                    );
+                                    const tabsHtml = showTabs
+                                        ? `<div class="clist-type-tabs" role="tablist" aria-label="Tier categories">
+                                            <button type="button" role="tab" aria-selected="${activeTab === "all" ? "true" : "false"}" class="clist-type-tab ${activeTab === "all" ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|all|${readOnly ? "1" : "0"}" data-tab-type="all">
+                                                <span>All</span><span class="clist-type-tab-num">${items.length}</span>
+                                            </button>
+                                            ${populated
+                                                .map(
+                                                    (cat) => `
+                                                <button type="button" role="tab" aria-selected="${activeTab === cat ? "true" : "false"}" class="clist-type-tab ${activeTab === cat ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|${cat}|${readOnly ? "1" : "0"}" data-tab-type="${cat}">
+                                                    <span>${TIER_CAT_LABELS[cat]}</span><span class="clist-type-tab-num">${buckets[cat].length}</span>
+                                                </button>`
+                                                )
+                                                .join("")}
+                                        </div>`
+                                        : "";
                                     return `
                                         <div class="clist-card" data-clist-key="${escapeHtml(list.id)}" data-active-tab="${activeTab}"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
                                             <div class="clist-card-head">
                                                 <div class="clist-card-left">
                                                     ${badge}
                                                     <span class="clist-name">${escapeHtml(list.name)}</span>
-                                                    <div class="clist-type-tabs" role="tablist" aria-label="Shows or Movies">
-                                                        <button type="button" role="tab" aria-selected="${activeTab === "series" ? "true" : "false"}" class="clist-type-tab ${activeTab === "series" ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|series|${readOnly ? "1" : "0"}" data-tab-type="series">
-                                                            <span>Shows</span><span class="clist-type-tab-num">${seriesItems.length}</span>
-                                                        </button>
-                                                        <button type="button" role="tab" aria-selected="${activeTab === "movie" ? "true" : "false"}" class="clist-type-tab ${activeTab === "movie" ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|movie|${readOnly ? "1" : "0"}" data-tab-type="movie">
-                                                            <span>Movies</span><span class="clist-type-tab-num">${movieItems.length}</span>
-                                                        </button>
-                                                    </div>
-                                                    <span class="clist-count">${items.length} ${items.length === 1 ? "title" : "titles"}</span>
+                                                    ${tabsHtml}
+                                                    ${showTabs ? "" : `<span class="clist-count">${items.length} ${items.length === 1 ? "title" : "titles"}</span>`}
                                                 </div>
                                                 ${
                                                     readOnly
@@ -9222,13 +9390,15 @@
                                                     ? `<div class="clist-strip">
                                                         ${visibleItems
                                                             .map((it) => {
+                                                                const itemCat = getTierItemCategory(it, showsByImdb, moviesByImdb);
+                                                                const tagLabel = TIER_CARD_TAG_LABELS[itemCat] || (it.type === "movie" ? "Movie" : "TV");
                                                                 let progHtml = "";
                                                                 if (it.type === "movie") {
                                                                     if (!readOnly && state.watchedMoviesSet.has(it.imdb)) {
                                                                         progHtml = `<div class="clist-prog-track" title="Watched · 100%"><div class="clist-prog-fill is-done" style="width:100%"></div></div>`;
                                                                     }
                                                                 } else {
-                                                                    const s = showsByImdb.get(it.imdb);
+                                                                    const s = showsByImdb.get(String(it.imdb || "").toLowerCase());
                                                                     const isDropped = Boolean(readOnly ? s?.dropped : (s?.dropped || droppedShows.has(it.imdb)));
                                                                     const watched = Number(s?.watchedEpisodes || 0);
                                                                     const aired = Number(s?.airedEpisodes || 0);
@@ -9264,10 +9434,10 @@
                                                                     }
                                                                 }
                                                                 return `
-                                                                <div class="clist-item"${readOnly ? "" : ` data-clist-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}"`} data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
+                                                                <div class="clist-item"${readOnly ? "" : ` data-clist-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}|${itemCat}"`} data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
                                                                     <div class="clist-poster-wrap">
                                                                         <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" draggable="false" alt="" />
-                                                                        <span class="clist-type-tag">${it.type === "movie" ? "Movie" : "TV"}</span>
+                                                                        <span class="clist-type-tag">${tagLabel}</span>
                                                                         ${progHtml}
                                                                         ${readOnly ? "" : `<button type="button" class="clist-rm" data-remove-list-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}" title="Remove">×</button>`}
                                                                     </div>
@@ -9278,8 +9448,8 @@
                                                             .join("")}
                                                     </div>`
                                                     : `<div class="clist-empty-row">
-                                                        <span>No ${activeTab === "movie" ? "movies" : "shows"} in this ${list.kind === "tier" ? "tier" : "list"} yet.</span>
-                                                        ${readOnly ? "" : `<button type="button" class="mini-link" style="color:#c4b5fd" data-open-picker="${escapeHtml(list.id)}" data-picker-default-type="${activeTab}">+ Add ${activeTab === "movie" ? "movie" : "show"}</button>`}
+                                                        <span>No titles in this ${list.kind === "tier" ? "tier" : "list"} yet.</span>
+                                                        ${readOnly ? "" : `<button type="button" class="mini-link" style="color:#c4b5fd" data-open-picker="${escapeHtml(list.id)}">+ Add show or movie</button>`}
                                                     </div>`
                                             }
                                         </div>
@@ -11337,6 +11507,9 @@
             const srcListId = parts[0];
             const imdb = parts[1];
             const type = parts[2];
+            const dragCat = parts[3] && VALID_TIER_TABS.has(parts[3]) && parts[3] !== "all"
+                ? parts[3]
+                : (type === "movie" ? "movie" : "series");
 
             const startX = e.clientX;
             const startY = e.clientY;
@@ -11347,13 +11520,13 @@
             let caretEl = null;
             let currentTargetCard = null;
             let currentTargetListId = null;
+            let currentTargetTab = "all";
             let currentInsertIdx = 0;
             let autoScrollRaf = null;
             const itemRect = itemEl.getBoundingClientRect();
             const grabOffsetX = startX - itemRect.left;
             const grabOffsetY = startY - itemRect.top;
 
-            const dragMediaType = type === "movie" ? "movie" : "series";
             const clearDropHighlights = (card) => {
                 if (!card) return;
                 card.classList.remove("is-drop-target");
@@ -11384,11 +11557,12 @@
                 hitCard.classList.add("is-drop-target");
                 currentTargetListId = hitCard.getAttribute("data-clist-id");
 
-                const dstTab = hitCard.getAttribute("data-active-tab") || "series";
-                if (dstTab !== dragMediaType) {
+                const dstTab = hitCard.getAttribute("data-active-tab") || "all";
+                currentTargetTab = dstTab;
+                if (dstTab !== "all" && dstTab !== dragCat) {
                     currentInsertIdx = -1;
                     if (caretEl) caretEl.style.display = "none";
-                    hitCard.querySelector(`.clist-type-tab[data-tab-type="${dragMediaType}"]`)?.classList.add("is-drop-dest");
+                    hitCard.querySelector(`.clist-type-tab[data-tab-type="${dragCat}"]`)?.classList.add("is-drop-dest");
                     return;
                 }
 
@@ -11542,6 +11716,7 @@
             const onUp = () => {
                 const wasActive = active;
                 const dstListId = currentTargetListId;
+                const dstTab = currentTargetTab;
                 const insertIdx = currentInsertIdx;
                 cleanup();
                 if (!wasActive || !dstListId) return;
@@ -11553,23 +11728,22 @@
                 const fromIdx = srcList.items.findIndex((x) => x.imdb === imdb && x.type === type);
                 if (fromIdx === -1) return;
 
-                const countTypedBefore = (arr, rawIdx, mediaType) => {
+                const countCatBefore = (arr, rawIdx, cat) => {
                     let count = 0;
                     for (let i = 0; i < rawIdx && i < arr.length; i++) {
-                        if ((arr[i].type === "movie" ? "movie" : "series") === mediaType) count++;
+                        if (getTierItemCategory(arr[i]) === cat) count++;
                     }
                     return count;
                 };
 
-                const insertIntoTypedSlot = (arr, item, slotIdx) => {
-                    const mediaType = item.type === "movie" ? "movie" : "series";
+                const insertIntoCatSlot = (arr, item, cat, slotIdx) => {
                     if (slotIdx < 0) {
                         arr.push(item);
                         return;
                     }
                     let seen = 0;
                     for (let i = 0; i < arr.length; i++) {
-                        if ((arr[i].type === "movie" ? "movie" : "series") !== mediaType) continue;
+                        if (getTierItemCategory(arr[i]) !== cat) continue;
                         if (seen === slotIdx) {
                             arr.splice(i, 0, item);
                             return;
@@ -11580,11 +11754,18 @@
                 };
 
                 if (srcListId === dstListId) {
-                    const fromTypedIdx = countTypedBefore(srcList.items, fromIdx, dragMediaType);
-                    const adjustedSlot = insertIdx > fromTypedIdx ? insertIdx - 1 : insertIdx;
-                    if (insertIdx < 0 || adjustedSlot === fromTypedIdx) return;
-                    const [moved] = srcList.items.splice(fromIdx, 1);
-                    insertIntoTypedSlot(srcList.items, moved, Math.max(0, adjustedSlot));
+                    if (dstTab === "all") {
+                        const adjustedIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx;
+                        if (insertIdx < 0 || adjustedIdx === fromIdx) return;
+                        const [moved] = srcList.items.splice(fromIdx, 1);
+                        srcList.items.splice(Math.max(0, Math.min(srcList.items.length, adjustedIdx)), 0, moved);
+                    } else {
+                        const fromCatIdx = countCatBefore(srcList.items, fromIdx, dragCat);
+                        const adjustedSlot = insertIdx > fromCatIdx ? insertIdx - 1 : insertIdx;
+                        if (insertIdx < 0 || adjustedSlot === fromCatIdx) return;
+                        const [moved] = srcList.items.splice(fromIdx, 1);
+                        insertIntoCatSlot(srcList.items, moved, dragCat, Math.max(0, adjustedSlot));
+                    }
                     saveCustomLists();
                     render();
                     notifySnapshotUpdated();
@@ -11595,15 +11776,25 @@
                 const dupIdx = dstList.items.findIndex((x) => x.imdb === moved.imdb && x.type === moved.type);
                 let targetSlot = insertIdx;
                 if (dupIdx !== -1) {
-                    const dupTypedIdx = countTypedBefore(dstList.items, dupIdx, dragMediaType);
-                    dstList.items.splice(dupIdx, 1);
-                    if (targetSlot >= 0 && dupTypedIdx < targetSlot) targetSlot -= 1;
+                    if (dstTab === "all") {
+                        dstList.items.splice(dupIdx, 1);
+                        if (targetSlot >= 0 && dupIdx < targetSlot) targetSlot -= 1;
+                    } else {
+                        const dupCatIdx = countCatBefore(dstList.items, dupIdx, dragCat);
+                        dstList.items.splice(dupIdx, 1);
+                        if (targetSlot >= 0 && dupCatIdx < targetSlot) targetSlot -= 1;
+                    }
                 }
-                insertIntoTypedSlot(dstList.items, moved, targetSlot);
+                if (dstTab === "all") {
+                    const pos = targetSlot < 0 ? dstList.items.length : Math.max(0, Math.min(dstList.items.length, targetSlot));
+                    dstList.items.splice(pos, 0, moved);
+                } else {
+                    insertIntoCatSlot(dstList.items, moved, dragCat, targetSlot);
+                }
                 saveCustomLists();
                 render();
                 notifySnapshotUpdated();
-                const tabLabel = dragMediaType === "movie" ? "Movies" : "Shows";
+                const tabLabel = TIER_CAT_LABELS[dragCat] || "All";
                 showToast(`Moved "${moved.title}" → ${dstList.name} (${tabLabel})`, "info");
             };
 
@@ -11960,7 +12151,7 @@
             if (clistTabBtn) {
                 e.stopPropagation();
                 const [listId, nextTab, isRo] = String(clistTabBtn.getAttribute("data-clist-tab") || "").split("|");
-                if (listId && (nextTab === "series" || nextTab === "movie")) {
+                if (listId && VALID_TIER_TABS.has(nextTab)) {
                     if (isRo === "1") {
                         state.friendListTabs[listId] = nextTab;
                         render();
@@ -12091,14 +12282,17 @@
                             list.items.splice(existingIdx, 1);
                             isSelectedNow = false;
                         } else {
+                            const inferredCat = getTierItemCategory({ imdb: item.imdb, type: item.type === "movie" ? "movie" : "series" });
                             list.items.push({
                                 imdb: item.imdb,
                                 type: item.type === "movie" ? "movie" : "series",
+                                category: inferredCat === "anime" || inferredCat === "cartoon" ? inferredCat : "",
                                 title: String(item.title || item.imdb).slice(0, 120),
                                 year: String(item.year || "").slice(0, 12),
                                 poster: item.poster || `https://images.metahub.space/poster/small/${item.imdb}/img`,
                             });
                             isSelectedNow = true;
+                            void hydrateMissingTierCategories([list], false);
                         }
                         saveCustomLists();
                         // Update card & Done button in place so scroll never resets!
@@ -15237,14 +15431,17 @@
                     typeof opts.poster === "string" && /^https?:\/\//i.test(opts.poster)
                         ? opts.poster.slice(0, 320)
                         : `https://images.metahub.space/poster/small/${imdb}/img`;
+                const inferredCat = getTierItemCategory({ imdb, type: mediaType });
                 list.items.push({
                     imdb,
                     type: mediaType,
+                    category: inferredCat === "anime" || inferredCat === "cartoon" ? inferredCat : "",
                     title: String(opts.title || imdb).slice(0, 120),
                     year: "",
                     poster,
                 });
                 added = true;
+                void hydrateMissingTierCategories([list], false);
             }
             saveCustomLists();
             render();
