@@ -178,12 +178,23 @@ webFrame.executeJavaScript(`
         };
 
         const sweep = (root) => {
-            if (!root || !root.querySelectorAll) return;
+            if (!root || root.nodeType !== 1 || !root.querySelectorAll) return;
+            const rootCls = typeof root.className === 'string' ? root.className : '';
+            if (/streaming-server-warning/i.test(rootCls)) {
+                hideEl(root);
+                return;
+            }
+            const quickMatches = root.querySelectorAll('[class*="streaming-server-warning"]');
+            if (quickMatches.length > 0) {
+                quickMatches.forEach(hideEl);
+            }
+            // Fast O(1) text bailout so scrolling posters/lists never walks all descendant divs
+            const fullText = root.textContent || '';
+            if (!/streaming server is not available/i.test(fullText)) return;
             if (isWarningBanner(root)) {
                 hideEl(root);
                 return;
             }
-            root.querySelectorAll('[class*="streaming-server-warning"]').forEach(hideEl);
             const candidates = root.querySelectorAll('div, section, aside');
             for (let i = 0; i < candidates.length; i++) {
                 if (isWarningBanner(candidates[i])) hideEl(candidates[i]);
@@ -195,12 +206,24 @@ webFrame.executeJavaScript(`
             injectStyle();
             if (!document.body) return;
             sweep(document.body);
+            const pendingNodes = new Set();
+            let sweepRaf = 0;
+            const flushSweep = () => {
+                sweepRaf = 0;
+                pendingNodes.forEach((node) => {
+                    if (node && node.isConnected) sweep(node);
+                });
+                pendingNodes.clear();
+            };
             const mo = new MutationObserver((muts) => {
                 for (let i = 0; i < muts.length; i++) {
                     const added = muts[i].addedNodes;
                     for (let j = 0; j < added.length; j++) {
-                        if (added[j] && added[j].nodeType === 1) sweep(added[j]);
+                        if (added[j] && added[j].nodeType === 1) pendingNodes.add(added[j]);
                     }
+                }
+                if (pendingNodes.size > 0 && !sweepRaf) {
+                    sweepRaf = requestAnimationFrame(flushSweep);
                 }
             });
             mo.observe(document.body, { childList: true, subtree: true });

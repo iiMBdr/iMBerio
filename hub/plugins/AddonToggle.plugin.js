@@ -1,10 +1,10 @@
 /**
  * @name Addon Toggle
  * @description Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.
- * @version 1.0.1
+ * @version 1.0.2
  * @author iiMBdr
  * @default true
- * @changelog Fixed disabled addon cards shrinking (now matches exact native Stremio card dimensions) and fixed active addon toggle switches visually showing OFF when React reuses DOM rows.
+ * @changelog Instant clean unload when disabled in Plugins and route-scoped MutationObserver (zero overhead outside Addons page).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js
  */
 
@@ -579,11 +579,40 @@
         }
     }
 
+    let observingAddons = false;
+
+    function syncObserverForRoute() {
+        if (!observer) return;
+        const onAddons = alive && isAddonsRoute();
+        if (onAddons && !observingAddons && document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+            observingAddons = true;
+        } else if (!onAddons && observingAddons) {
+            observer.disconnect();
+            observingAddons = false;
+        }
+    }
+
+    function onRouteChangeWrapped() {
+        syncObserverForRoute();
+        onRouteChange();
+    }
+
+    function onPluginsChanged(e) {
+        if (e?.detail?.pluginName === "AddonToggle.plugin.js" && e.detail.loaded === false) {
+            if (typeof window.__imberioAddonToggleCleanup === "function") {
+                window.__imberioAddonToggleCleanup();
+            }
+        }
+    }
+
     window.__imberioAddonToggleCleanup = function () {
         alive = false;
         if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
         if (observer) { try { observer.disconnect(); } catch {} observer = null; }
-        window.removeEventListener("hashchange", onRouteChange);
+        observingAddons = false;
+        window.removeEventListener("hashchange", onRouteChangeWrapped);
+        window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
         document.removeEventListener("input", onInput, true);
         document.getElementById(STYLE_ID)?.remove();
         document.querySelectorAll(`[${SW_ATTR}]`).forEach((el) => el.remove());
@@ -592,15 +621,13 @@
 
     function boot() {
         injectStyles();
-        window.addEventListener("hashchange", onRouteChange);
+        window.addEventListener("hashchange", onRouteChangeWrapped);
+        window.addEventListener("imberio:plugins-changed", onPluginsChanged);
         document.addEventListener("input", onInput, true);
         observer = new MutationObserver(() => {
             if (isAddonsRoute()) scheduleSync(90);
         });
-        if (document.body) {
-            observer.observe(document.body, { childList: true, subtree: true });
-        }
-        onRouteChange();
+        onRouteChangeWrapped();
     }
 
     if (document.readyState === "loading") {

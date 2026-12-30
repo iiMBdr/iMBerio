@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "fs";
 import { basename, join } from "path";
 import { BUILD_META, CHANNEL, FILE_EXTENSIONS } from "../../../constants";
 import Properties from "../../../core/Properties";
+import Updater from "../../../core/Updater";
 import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getLogger } from "../../../utils/logger";
 import { onPendingPluginUpdatesChanged } from "../mod/pluginUpdateBadge";
@@ -142,7 +143,18 @@ function saveKnownPlugins(fileNames: string[]): void {
     }
 }
 
+let installedPluginsCache: Map<string, { name: string; version: string }> | null = null;
+let installedPluginsCachedAt = 0;
+
+function invalidateInstalledPluginsCache(): void {
+    installedPluginsCache = null;
+    installedPluginsCachedAt = 0;
+}
+
 function getInstalledPluginsMap(): Map<string, { name: string; version: string }> {
+    if (installedPluginsCache && Date.now() - installedPluginsCachedAt < 60_000) {
+        return installedPluginsCache;
+    }
     const map = new Map<string, { name: string; version: string }>();
     try {
         if (!existsSync(Properties.pluginsPath)) return map;
@@ -159,6 +171,8 @@ function getInstalledPluginsMap(): Map<string, { name: string; version: string }
     } catch {
         // ignore
     }
+    installedPluginsCache = map;
+    installedPluginsCachedAt = Date.now();
     return map;
 }
 
@@ -821,7 +835,10 @@ async function pollRealtimeNotifications(respectThrottle: boolean): Promise<void
     try {
         const installed = getInstalledPluginsMap();
         const sep = CHANNEL.customHubRegistry.includes("?") ? "&" : "?";
-        const regRes = await fetch(`${CHANNEL.customHubRegistry}${sep}_t=${Date.now()}`, { cache: "no-store" });
+        const regRes = await fetch(`${CHANNEL.customHubRegistry}${sep}_t=${Date.now()}`, {
+            cache: "no-store",
+            signal: AbortSignal.timeout(12_000),
+        });
         if (regRes.ok) {
             const regJson = (await regRes.json()) as { plugins?: RegistryPlugin[] };
             const plugins = Array.isArray(regJson?.plugins) ? regJson.plugins : [];
@@ -921,39 +938,35 @@ async function pollRealtimeNotifications(respectThrottle: boolean): Promise<void
         logger.warn(`Registry poll skipped: ${(err as Error).message}`);
     }
 
-    // 3. Detect new iMBerio app release (notification-only)
+    // 3. Detect new published iMBerio app release (uses published manifest via Updater so we never alert before CI finishes)
     try {
-        const verSep = CHANNEL.versionCheck.includes("?") ? "&" : "?";
-        const verRes = await fetch(`${CHANNEL.versionCheck}${verSep}_t=${Date.now()}`, { cache: "no-store" });
-        if (verRes.ok) {
-            const remoteVer = (await verRes.text()).trim();
-            const currentVer = BUILD_META.version || "0.0.0";
-            if (remoteVer && compareSemver(remoteVer, currentVer) > 0) {
-                if (
-                    upsertNotif({
-                        id: `app-upd:${remoteVer}`,
-                        tab: "updates",
-                        kind: "app",
-                        name: CHANNEL.appName || "iMBerio",
-                        fromVersion: currentVer,
-                        toVersion: remoteVer,
-                        note: "A new iMBerio update is available.",
-                        ts: Date.now(),
-                        unread: true,
-                    })
-                ) {
-                    changed = true;
-                }
+        const latest = Updater.getLatestClientRelease() ?? (await Updater.fetchLatestClientRelease());
+        const currentVer = BUILD_META.version || "0.0.0";
+        if (latest && latest.version && Updater.isReleaseNewer(latest)) {
+            if (
+                upsertNotif({
+                    id: `app-upd:${latest.version}`,
+                    tab: "updates",
+                    kind: "app",
+                    name: CHANNEL.appName || "iMBerio",
+                    fromVersion: currentVer,
+                    toVersion: latest.version,
+                    note: "A new iMBerio update is available.",
+                    ts: Date.now(),
+                    unread: true,
+                })
+            ) {
+                changed = true;
             }
-            const beforeAppLen = feed.length;
-            feed = feed.filter((item) => {
-                if (item.tab === "updates" && item.kind === "app") {
-                    return compareSemver(item.toVersion, currentVer) > 0;
-                }
-                return true;
-            });
-            if (feed.length !== beforeAppLen) changed = true;
         }
+        const beforeAppLen = feed.length;
+        feed = feed.filter((item) => {
+            if (item.tab === "updates" && item.kind === "app") {
+                return compareSemver(item.toVersion, currentVer) > 0;
+            }
+            return true;
+        });
+        if (feed.length !== beforeAppLen) changed = true;
     } catch (err) {
         logger.warn(`App version poll skipped: ${(err as Error).message}`);
     } finally {
@@ -973,6 +986,8 @@ export function setupNotificationsBell(): void {
 
     feed = loadFeed();
     dismissedIds = loadDismissed();
+
+    window.addEventListener("imberio:plugins-changed", invalidateInstalledPluginsCache);
 
     onNavbarChange(() => {
         mountBellButton();

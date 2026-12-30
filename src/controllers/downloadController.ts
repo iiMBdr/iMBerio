@@ -315,7 +315,7 @@ async function resolveSource(job: DownloadJob, signal: AbortSignal): Promise<{ u
         try {
             res = await fetch(`${server}${hash}/create`, {
                 method: "POST",
-                signal,
+                signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     torrent: { infoHash: hash },

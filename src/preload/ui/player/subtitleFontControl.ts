@@ -10,6 +10,8 @@ const FONT_ATTR = 'data-enhanced-subfont';
 
 let initialized = false;
 let observer: MutationObserver | null = null;
+let videoStyleObserver: MutationObserver | null = null;
+let observedVideoContainer: Element | null = null;
 let applyScheduled = false;
 let currentSubFont: string | null = null;
 let currentSubFontOverrideAss = false;
@@ -99,6 +101,29 @@ function scheduleApplyHtmlSubtitlesFont(): void {
     });
 }
 
+function syncVideoStyleObserver(): void {
+    const vc = document.querySelector('[class*="video-container"]');
+    if (vc === observedVideoContainer && videoStyleObserver) return;
+    if (videoStyleObserver) {
+        videoStyleObserver.disconnect();
+        videoStyleObserver = null;
+        observedVideoContainer = null;
+    }
+    if (vc && currentSubFont && isPlayerRoute()) {
+        observedVideoContainer = vc;
+        videoStyleObserver = new MutationObserver((mutations) => {
+            for (const m of mutations) {
+                const targetEl = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
+                if (targetEl && !isInsideExcludedUi(targetEl)) {
+                    scheduleApplyHtmlSubtitlesFont();
+                    return;
+                }
+            }
+        });
+        videoStyleObserver.observe(vc, { subtree: true, attributes: true, attributeFilter: ['style'] });
+    }
+}
+
 function syncObserver(): void {
     if (currentSubFont && isPlayerRoute()) {
         if (!observer && document.body) {
@@ -108,26 +133,27 @@ function syncObserver(): void {
                     syncObserver();
                     return;
                 }
+                syncVideoStyleObserver();
                 for (const m of mutations) {
                     const targetEl = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
                     if (targetEl && isInsideExcludedUi(targetEl)) continue;
-                    if (m.type === 'childList') {
-                        scheduleApplyHtmlSubtitlesFont();
-                        return;
-                    }
-                    if (m.attributeName === 'style' && targetEl?.closest('[class*="video-container"]')) {
-                        scheduleApplyHtmlSubtitlesFont();
-                        return;
-                    }
+                    scheduleApplyHtmlSubtitlesFont();
+                    return;
                 }
             });
-            observer.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+            observer.observe(target, { childList: true, subtree: true });
         }
+        syncVideoStyleObserver();
         scheduleApplyHtmlSubtitlesFont();
     } else {
         if (observer) {
             observer.disconnect();
             observer = null;
+        }
+        if (videoStyleObserver) {
+            videoStyleObserver.disconnect();
+            videoStyleObserver = null;
+            observedVideoContainer = null;
         }
         if (!currentSubFont) {
             clearHtmlSubtitlesFont();

@@ -857,22 +857,35 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
         }, 120);
     }
 
-    window.addEventListener('hashchange', scheduleEnhance);
-    const observer = new MutationObserver(() => {
+    const isShortcutsRoute = () => {
         const h = window.location.hash || '';
-        if (h.includes('settings') || h.includes('shortcuts')) {
+        return h.includes('settings') || h.includes('shortcuts');
+    };
+
+    const observer = new MutationObserver(() => {
+        if (isShortcutsRoute()) {
             scheduleEnhance();
         }
     });
+    let observing = false;
+    function syncShortcutsObserver() {
+        const shouldObserve = isShortcutsRoute();
+        if (shouldObserve && !observing && document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+            observing = true;
+            scheduleEnhance();
+        } else if (!shouldObserve && observing) {
+            observer.disconnect();
+            observing = false;
+        }
+    }
+
+    window.addEventListener('hashchange', syncShortcutsObserver);
 
     if (document.body) {
-        observer.observe(document.body, { childList: true, subtree: true });
-        scheduleEnhance();
+        syncShortcutsObserver();
     } else {
-        document.addEventListener('DOMContentLoaded', () => {
-            observer.observe(document.body, { childList: true, subtree: true });
-            scheduleEnhance();
-        }, { once: true });
+        document.addEventListener('DOMContentLoaded', syncShortcutsObserver, { once: true });
     }
 })();
 `;

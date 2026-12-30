@@ -161,7 +161,11 @@ function setupMacApplicationMenu(): void {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+let corsBridgeInstalled = false;
+
 function installScopedCorsBridge(ses: Electron.Session): void {
+    if (corsBridgeInstalled) return;
+    corsBridgeInstalled = true;
     ses.webRequest.onHeadersReceived((details, callback) => {
         if (details.resourceType === "mainFrame" || details.resourceType === "subFrame" || details.resourceType === "cspReport") {
             callback({ cancel: false });
@@ -1243,13 +1247,25 @@ app.on('browser-window-created', (_, window) => {
                 event.preventDefault();
                 break;
 
-            // Implements zooming in/out using shortcuts (Ctrl + =, Ctrl + -)
-            case input.control && input.key === '=' && input.type === 'keyDown':
-                if (mainWindow) mainWindow.webContents.zoomFactor += 0.1;
+            // Implements zooming in/out/reset using shortcuts (Ctrl + =, Ctrl + -, Ctrl + 0)
+            case input.control && !input.alt && input.key === '=' && input.type === 'keyDown':
+                if (window === mainWindow && mainWindow && !mainWindow.isDestroyed()) {
+                    const next = Math.min(2.0, Math.round((mainWindow.webContents.zoomFactor + 0.1) * 10) / 10);
+                    mainWindow.webContents.zoomFactor = next;
+                }
                 event.preventDefault();
                 break;
-            case input.control && input.key === '-' && input.type === 'keyDown':
-                if (mainWindow) mainWindow.webContents.zoomFactor -= 0.1;
+            case input.control && !input.alt && input.key === '-' && input.type === 'keyDown':
+                if (window === mainWindow && mainWindow && !mainWindow.isDestroyed()) {
+                    const next = Math.max(0.5, Math.round((mainWindow.webContents.zoomFactor - 0.1) * 10) / 10);
+                    mainWindow.webContents.zoomFactor = next;
+                }
+                event.preventDefault();
+                break;
+            case input.control && !input.alt && !input.shift && input.key === '0' && input.type === 'keyDown':
+                if (window === mainWindow && mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.zoomFactor = 1.0;
+                }
                 event.preventDefault();
                 break;
 

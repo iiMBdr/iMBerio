@@ -343,6 +343,11 @@ function syncBarButton(bar: HTMLElement): void {
 }
 
 function syncAllLibraryBars(): void {
+    const hash = window.location.hash || "";
+    if (!hash.startsWith("#/library")) {
+        if (activeMenuTrigger) closeMenu();
+        return;
+    }
     ensureStyles();
     const bars = Array.from(
         document.querySelectorAll<HTMLElement>('[class*="library-content-"] [class*="selectable-inputs-container-"]')

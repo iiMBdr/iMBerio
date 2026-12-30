@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.0.4
+ * @version 2.0.5
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Fixed custom profile photo reverting/flashing to Stremio's default avatar when switching pages by adding instant frame-zero CSS override, zero-delay microtask sync, and hashchange coverage.
+ * @changelog Reduced idle and playback CPU overhead by throttling player mousemove sync, skipping Watch Party source polling while solo, slowing player presence polling to 1.5s with instant hashchange updates, and filtering avatar src mutations.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -6758,7 +6758,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     }
     let scanning = false;
     setInterval(() => {
-      if (scanning) return;
+      if (scanning || (!inRoom() && !hostBtn && !pick)) return;
       scanning = true;
       scanSources().finally(() => {
         scanning = false;
@@ -6855,13 +6855,13 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       };
     }
 
-    setInterval(async () => {
+    const pollPlayerWatchState = async () => {
       if (!isPlayer()) {
-        const had = !!playerTitle || !!playerKeyNow;
+        if (!playerTitle && !playerKeyNow) return;
         playerTitle = "";
         playerKeyNow = "";
         playerSeriesInfo = null;
-        if (had && typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
+        if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
           Friends.notifyWatchingChanged();
         }
         return;
@@ -6878,7 +6878,9 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           Friends.notifyWatchingChanged();
         }
       }
-    }, 500);
+    };
+    window.addEventListener("hashchange", () => { void pollPlayerWatchState(); });
+    setInterval(pollPlayerWatchState, 1500);
     const mediaTitle = () => playerTitle.slice(0, 120);
     const NOTICE_VIDEOS = /* @__PURE__ */ new Map();
     for (const [bytes, dur] of [[10125, 30], [15357, 120], [14363, 30], [19935, 120], [11975, 30], [17965, 120], [14816, 30], [20125, 120], [16440, 30], [21982, 120], [17692, 30], [23322, 120], [14302, 30], [19856, 120], [20550, 30], [29947, 120], [13755, 30], [19276, 120], [25028, 30], [31449, 120], [14879, 30], [20308, 120], [22680, 30], [28282, 120], [406089, 8], [429636, 10], [417188, 8], [436829, 10], [406404, 8], [431187, 10], [406636, 8], [430778, 10], [410052, 8], [431405, 10], [409851, 8], [434631, 10], [407336, 8], [431680, 10], [422926, 8], [437552, 10], [417231, 8], [432813, 10], [411630, 8], [429427, 10], [416584, 8], [437210, 10], [420256, 8], [439631, 10], [416056, 8], [432944, 10], [429881, 8], [447519, 10], [425199, 8], [438738, 10], [410511, 8], [435090, 10], [409719, 8], [434002, 10], [414378, 8], [436973, 10], [416002, 8], [431172, 10], [400976, 8], [423363, 10], [416182, 8], [435078, 10], [412188, 8], [429961, 10], [407389, 8], [431785, 10], [137472, 10], [405654, 8], [427005, 10], [414436, 8], [431578, 10], [414298, 8], [431657, 10], [433923, 8], [456547, 10], [415943, 8], [437865, 10], [408922, 8], [432012, 10], [416228, 8], [438974, 10], [413778, 8], [434794, 10], [402648, 8], [426254, 10], [403784, 8], [428818, 10], [434596, 8], [455676, 10], [55838, 10], [415159, 8], [433313, 10], [415250, 8], [432035, 10], [419446, 8], [434857, 10], [409183, 8], [433754, 10], [413419, 8], [431406, 10], [419051, 8], [437162, 10], [411119, 8], [431514, 10], [408125, 8], [431808, 10], [302671, 10], [421667, 8], [436264, 10], [416961, 8], [434055, 10], [416790, 8], [436485, 10], [92557, 30], [126277, 30], [155660, 30], [114476, 30], [120032, 30], [44168, 20], [100260, 30], [75761, 30], [111921, 30], [136997, 30], [103926, 30], [119005, 30], [52477, 20], [71602, 30], [119053, 30], [110583, 30], [72786, 30], [68203, 30], [101310, 30], [66340, 20], [101139, 30], [103694, 30], [61751, 30], [108177, 30], [72563, 30], [52312, 20], [71592, 30], [105436, 30], [154751, 30], [49408, 20], [109148, 30], [99802, 30], [74934, 30], [113779, 30], [87705, 30], [107701, 30], [47684, 20], [81867, 30], [73615, 30], [64080, 30], [98862, 30], [68828, 30], [92203, 30], [63669, 20], [73819, 30], [103398, 30], [11992, 30], [18911, 30], [14766, 30], [18677, 30], [23172, 30], [20404, 30], [22722, 30], [18408, 30], [18847, 30], [17361, 30], [27966, 30], [19987, 30], [1302411, 30], [150996, 30], [46250, 6], [1599648, 30.058], [133138, 30], [32080, 4], [1184727, 30.058], [118743, 30], [56139, 7], [2044281, 30.058], [149660, 30], [2119075, 30], [148959, 30], [2850807, 30.058], [174313, 30], [44614, 5], [1996230, 30.058], [148989, 30], [2952485, 30], [134544, 30], [143452, 30], [36189, 4], [1543594, 30.058], [136909, 30], [1328447, 30], [149707, 30]]) NOTICE_VIDEOS.set(bytes, (NOTICE_VIDEOS.get(bytes) || []).concat(dur));
@@ -10953,20 +10955,27 @@ ${SERVERS_CSS}
       let lastMove = Date.now(), lastKeepAwake = 0;
       document.addEventListener("mousemove", () => {
         if (!isPlayer() && !S.open) return;
-        lastMove = Date.now();
+        const now = Date.now();
+        if (now - lastMove < 120) return;
+        lastMove = now;
         syncIdle();
       }, true);
       const syncIdle = () => {
         let hide = false;
+        const playerEl = isPlayer() ? document.querySelector('[class*="player-container"]') : null;
+        const overlayHidden = Boolean(
+          playerEl && (
+            (typeof playerEl.className === "string" && (playerEl.className.includes("overlayHidden") || playerEl.className.includes("immersed"))) ||
+            document.querySelector('[class*="player-container"][class*="overlayHidden"],[class*="player-container"][class*="immersed"]')
+          )
+        );
         if (!S.open && isPlayer()) {
-          hide = document.querySelector('[class*="player-container"]') ? !!document.querySelector('[class*="player-container"][class*="overlayHidden"],[class*="player-container"][class*="immersed"]') : Date.now() - lastMove > 3e3;
+          hide = playerEl ? overlayHidden : Date.now() - lastMove > 3e3;
         }
         pill.classList.toggle("dim", hide);
         pill.classList.toggle("gone", hide && settings.idleLook === "invisible");
-        const overlayHidden = isPlayer() && !!document.querySelector('[class*="player-container"][class*="overlayHidden"],[class*="player-container"][class*="immersed"]');
         panel.classList.toggle("ohide", S.open && inPlayerDock() && overlayHidden);
-        syncDock();
-        const pc = inPlayerDock() ? [...document.querySelectorAll('[class*="player-container-"]')].find((e) => hasClass(e, "player-container-")) : null;
+        const pc = inPlayerDock() ? (playerEl && hasClass(playerEl, "player-container-") ? playerEl : [...document.querySelectorAll('[class*="player-container-"]')].find((e) => hasClass(e, "player-container-"))) : null;
         const home = pc || document.documentElement;
         if (hostEl.parentNode !== home) home.appendChild(hostEl);
         if (pc && S.open && Date.now() - lastKeepAwake > 1e3) {
@@ -12530,8 +12539,19 @@ ${SERVERS_CSS}
           applyCustomAvatarToStremioUI();
         });
       };
-      new MutationObserver(() => {
-        if (validCustomAvatar()) queueImmediateAvatarApply();
+      new MutationObserver((records) => {
+        if (validCustomAvatar()) {
+          let relevant = false;
+          for (let i = 0; i < records.length; i++) {
+            const r = records[i];
+            if (r.type === "childList") { relevant = true; break; }
+            if (r.type === "attributes" && r.target && r.target.nodeName === "IMG") {
+              const src = r.target.getAttribute("src") || "";
+              if (/\/images\/avatars\/avatar-\d|default_avatar/.test(src)) { relevant = true; break; }
+            }
+          }
+          if (relevant) queueImmediateAvatarApply();
+        }
         if (location.hash.startsWith("#/settings")) {
           if (!manageProfilesTimer) {
             manageProfilesTimer = setTimeout(() => { manageProfilesTimer = 0; enhanceManageProfilesPage(); }, 80);

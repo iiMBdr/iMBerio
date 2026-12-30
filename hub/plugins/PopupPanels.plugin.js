@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.5.3
+ * @version 2.5.4
  * @author iiMBdr
  * @default false
- * @changelog Fixed the Settings/Addons/Plugins switcher bar floating on top when opening an inner popup (like Spotlight catalogs, Shortcuts, or Addon dialogs) inside the sheet, and polished inner overlay panels with rounded corners.
+ * @changelog Instant clean unload when disabled in Plugins, coalesced route observer updates, and faster background scroll snapshotting.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -267,7 +267,7 @@
         if (!target) return false;
 
         target.setAttribute(BG_ATTR, "1");
-        const candidates = [target, ...target.querySelectorAll("*")];
+        const candidates = [target, ...target.querySelectorAll("div, main, section, ul")];
         for (let i = 0; i < candidates.length; i++) {
             const el = candidates[i];
             if (el.scrollTop > 0) {
@@ -1181,7 +1181,9 @@
             // we tag MODAL_ATTR, restore stashed #enhanced/Plugins immediately, and restore scroll once!
             const routesRoot = document.querySelector(".routes-container");
             if (routesRoot) {
-                routesObserver = new MutationObserver(() => {
+                let routesSyncQueued = false;
+                const runRoutesSync = () => {
+                    routesSyncQueued = false;
                     if (!active || finishingClose) return;
                     const cur = getModalRouteType(location.hash);
                     if (!cur) return;
@@ -1203,6 +1205,11 @@
                     if (pendingScrollRestoreTab === cur) {
                         restoreTabScroll(cur);
                     }
+                };
+                routesObserver = new MutationObserver(() => {
+                    if (!active || finishingClose || routesSyncQueued) return;
+                    routesSyncQueued = true;
+                    Promise.resolve().then(runRoutesSync);
                 });
                 routesObserver.observe(routesRoot, { childList: true, subtree: true });
             }
@@ -1326,6 +1333,14 @@
         wasModalOpen = true;
     }
 
+    function onPluginsChanged(e) {
+        if (e?.detail?.pluginName === "PopupPanels.plugin.js" && e.detail.loaded === false) {
+            if (typeof window.__imberioPopupPanelsCleanup === "function") {
+                window.__imberioPopupPanelsCleanup();
+            }
+        }
+    }
+
     window.__imberioPopupPanelsEnabled = true;
     window.__imberioPopupPanelsCleanup = function () {
         active = false;
@@ -1346,6 +1361,7 @@
         window.removeEventListener("click", onClick, true);
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("imberio:prepare-modal-switch", onPrepareModalSwitch);
+        window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
         removePersistentShell();
         document.getElementById(STYLE_ID)?.remove();
         document.documentElement.classList.remove(
@@ -1376,5 +1392,6 @@
     window.addEventListener("click", onClick, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("imberio:prepare-modal-switch", onPrepareModalSwitch);
+    window.addEventListener("imberio:plugins-changed", onPluginsChanged);
     window.dispatchEvent(new Event("imberio:popup-panels-changed"));
 })();

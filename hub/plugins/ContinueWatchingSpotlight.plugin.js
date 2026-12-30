@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.6
+ * @version 1.1.7
  * @author iiMBdr
  * @default false
- * @changelog Keep the Continue Watching Spotlight mounted behind Popup Panels when opening Settings or Addons so the Home background never jumps or shifts.
+ * @changelog Pause auto-rotation when the window is hidden and skip redundant synchronous DOM checks while a Spotlight sync is already scheduled.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -763,7 +763,7 @@
     function startAutoRotate() {
         if (rotateTimer) return;
         rotateTimer = setInterval(() => {
-            if (!alive || autoPaused || hovered || !isBoardRoute() || items.length < 2) return;
+            if (!alive || document.hidden || autoPaused || hovered || !isBoardRoute() || items.length < 2) return;
             currentIdx = (currentIdx + 1) % items.length;
             renderSpotlight();
             void enrichItemMeta(items[currentIdx]);
@@ -853,7 +853,7 @@
     }
 
     const observer = new MutationObserver(() => {
-        if (!alive || !isBoardRoute()) return;
+        if (!alive || mountDebounce || !isBoardRoute()) return;
         const board = findActiveBoardContent();
         if (!board) return;
         const host = document.getElementById(HOST_ID);

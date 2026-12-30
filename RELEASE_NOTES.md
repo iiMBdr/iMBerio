@@ -1,2 +1,6 @@
-- [added] Native Stremio-styled purple hover tooltip portal (`[data-imberio-tooltip]`) for injected Detail page buttons including Cast & Info, Trakt Comments, and Trakt Status.
-- [changed] Matched Detail page Cast & Info circular button styling (`3.5rem`, translucent surface, active press scale) seamlessly to Stremio's native action buttons.
+- [fixed] Notification Bell now checks published release manifests with request timeouts (never alerting before a CI build finishes) and caches installed plugin metadata.
+- [fixed] Clamped `Ctrl + =` / `Ctrl + -` zoom to `50%–200%` (plus `Ctrl + 0` reset) and guarded CORS bridge setup against duplicate registration.
+- [fixed] Esc key now closes Trakt Shadow DOM modals/popovers cleanly and yields to PopupPanels' smooth close animation when active.
+- [fixed] Added request timeouts, redirect caps, and socket cleanup across `ModManager`, `StreamingServer`, and torrent `/create` downloads.
+- [improved] Huge scrolling, idle, and playback performance uplift: rAF-coalesced fast-path warning filter, playback-scoped subtitle observers, route-gated shortcut/Library observers, and SHA-256 short-circuiting that cuts background plugin update bandwidth by ~300x.
+- [improved] Updated Hub plugins (`StremioSync v2.0.5`, `PopupPanels v2.5.4`, `AddonToggle v1.0.2`, `ContinueWatchingSpotlight v1.1.7`) for lower playback/idle CPU and instant clean unload on disable.

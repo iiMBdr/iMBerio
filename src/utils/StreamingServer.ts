@@ -286,7 +286,7 @@ class StreamingServer {
             file.on("error", (err) => fail(err));
 
             const request = (downloadUrl: string, redirectsLeft: number) => {
-                https.get(downloadUrl, { headers: { "User-Agent": "Stremio-Enhanced" } }, (res) => {
+                const req = https.get(downloadUrl, { headers: { "User-Agent": "Stremio-Enhanced" }, timeout: 30_000 }, (res) => {
                     // Handle redirects (GitHub releases use redirects)
                     if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
                         res.resume();
@@ -313,7 +313,9 @@ class StreamingServer {
                         file.close(() => resolve());
                     });
                     res.on("error", (err) => fail(err));
-                }).on("error", (err) => fail(err));
+                });
+                req.on("timeout", () => req.destroy(new Error(`Timed out downloading ${url}`)));
+                req.on("error", (err) => fail(err));
             };
 
             request(url, maxRedirects);
@@ -488,24 +490,34 @@ class StreamingServer {
         return true;
     }
 
-    private static async fetchText(url: string): Promise<string> {
+    private static async fetchText(url: string, maxRedirects = 8): Promise<string> {
         return new Promise((resolve, reject) => {
-            const request = (fetchUrl: string) => {
-                https.get(fetchUrl, { headers: { "User-Agent": "Stremio-Enhanced" } }, (res) => {
+            const request = (fetchUrl: string, redirectsLeft: number) => {
+                const req = https.get(fetchUrl, { headers: { "User-Agent": "Stremio-Enhanced" }, timeout: 15_000 }, (res) => {
                     if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                        request(new URL(res.headers.location, fetchUrl).toString());
+                        res.resume();
+                        if (redirectsLeft <= 0) {
+                            reject(new Error(`Too many redirects fetching ${url}`));
+                            return;
+                        }
+                        request(new URL(res.headers.location, fetchUrl).toString(), redirectsLeft - 1);
                         return;
                     }
                     if (res.statusCode !== 200) {
+                        res.resume();
                         reject(new Error(`HTTP ${res.statusCode}`));
                         return;
                     }
                     let data = '';
+                    res.setEncoding('utf8');
                     res.on('data', chunk => data += chunk);
                     res.on('end', () => resolve(data));
-                }).on("error", err => reject(err));
+                    res.on('error', err => reject(err));
+                });
+                req.on("timeout", () => req.destroy(new Error(`Timed out fetching ${url}`)));
+                req.on("error", err => reject(err));
             };
-            request(url);
+            request(url, maxRedirects);
         });
     }
 

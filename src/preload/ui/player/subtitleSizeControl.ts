@@ -20,6 +20,10 @@ export function mpvSubScaleToPercent(scale: number): number {
 
 let initialized = false;
 let observer: MutationObserver | null = null;
+let videoStyleObserver: MutationObserver | null = null;
+let observedVideoContainer: Element | null = null;
+let subMenuAttrObserver: MutationObserver | null = null;
+let observedSubMenu: Element | null = null;
 let enhanceScheduled = false;
 let applyHtmlSubtitlesScheduled = false;
 let currentSubScale: number | null = null;
@@ -485,46 +489,74 @@ function scheduleEnhanceSubtitlesMenu(): void {
     });
 }
 
+function syncScopedAttrObservers(): void {
+    const active = isPlayerRoute();
+    const vc = active ? document.querySelector('[class*="video-container"]') : null;
+    if (vc !== observedVideoContainer) {
+        videoStyleObserver?.disconnect();
+        videoStyleObserver = null;
+        observedVideoContainer = null;
+        if (vc) {
+            observedVideoContainer = vc;
+            videoStyleObserver = new MutationObserver((mutations) => {
+                for (const m of mutations) {
+                    const targetEl = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
+                    if (targetEl && !isInsideExcludedUi(targetEl)) {
+                        scheduleApplyHtmlSubtitlesSize();
+                        return;
+                    }
+                }
+            });
+            videoStyleObserver.observe(vc, { subtree: true, attributes: true, attributeFilter: ['style'] });
+        }
+    }
+
+    const menu = active ? getSubtitlesMenuElement() : null;
+    if (menu !== observedSubMenu) {
+        subMenuAttrObserver?.disconnect();
+        subMenuAttrObserver = null;
+        observedSubMenu = null;
+        if (menu) {
+            observedSubMenu = menu;
+            subMenuAttrObserver = new MutationObserver(() => {
+                scheduleEnhanceSubtitlesMenu();
+            });
+            subMenuAttrObserver.observe(menu, { subtree: true, attributes: true, attributeFilter: ['class', 'disabled'] });
+        }
+    }
+}
+
 function syncObserver(): void {
     if (isPlayerRoute()) {
-        if (observer || !document.body) return;
-        const target = document.getElementById('app') || document.body;
-        observer = new MutationObserver((mutations) => {
-            if (!isPlayerRoute()) {
-                syncObserver();
-                return;
-            }
-            let sawChildChange = false;
-            let sawNonStyleAttr = false;
-            let sawVideoStyle = false;
-            for (const m of mutations) {
-                const targetEl = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
-                if (m.type === 'childList') {
+        if (!observer && document.body) {
+            const target = document.getElementById('app') || document.body;
+            observer = new MutationObserver((mutations) => {
+                if (!isPlayerRoute()) {
+                    syncObserver();
+                    return;
+                }
+                syncScopedAttrObservers();
+                for (const m of mutations) {
+                    const targetEl = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
                     if (targetEl && isInsideExcludedUi(targetEl)) {
                         continue;
                     }
-                    sawChildChange = true;
-                } else if (m.attributeName === 'style') {
-                    if (targetEl && !isInsideExcludedUi(targetEl) && targetEl.closest('[class*="video-container"]')) {
-                        sawVideoStyle = true;
-                    }
-                } else if (targetEl && targetEl.closest('[class*="subtitles-menu"]')) {
-                    sawNonStyleAttr = true;
+                    scheduleApplyHtmlSubtitlesSize();
+                    scheduleEnhanceSubtitlesMenu();
+                    return;
                 }
-            }
-            if (sawChildChange || sawVideoStyle) {
-                scheduleApplyHtmlSubtitlesSize();
-            }
-            if (sawChildChange || sawNonStyleAttr) {
-                scheduleEnhanceSubtitlesMenu();
-            }
-        });
-        observer.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'disabled', 'style'] });
+            });
+            observer.observe(target, { childList: true, subtree: true });
+        }
+        syncScopedAttrObservers();
         scheduleApplyHtmlSubtitlesSize();
         scheduleEnhanceSubtitlesMenu();
-    } else if (observer) {
-        observer.disconnect();
-        observer = null;
+    } else {
+        if (observer) {
+            observer.disconnect();
+            observer = null;
+        }
+        syncScopedAttrObservers();
     }
 }
 

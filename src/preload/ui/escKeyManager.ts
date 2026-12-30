@@ -61,6 +61,15 @@ function handleUnmanagedDomOverlay(): "consumed" | "delegated" | "none" {
         }
     }
 
+    const tvtcStatusHost = document.getElementById("tvtc-status-popover-host");
+    if (tvtcStatusHost && tvtcStatusHost.classList.contains("is-open")) {
+        const sr = tvtcStatusHost.shadowRoot;
+        const backdrop = sr?.querySelector<HTMLElement>(".sp-backdrop, [data-close]");
+        if (backdrop) backdrop.click();
+        else document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        return "consumed";
+    }
+
     const tvtcPop = document.querySelector<HTMLElement>(
         ".tvtc-pop, .tvtc-status-pop, .tvtc-menu, .tvtc-dropdown"
     );
@@ -93,6 +102,14 @@ function handleUnmanagedDomOverlay(): "consumed" | "delegated" | "none" {
     const addProfileOverlay = document.getElementById("imberio-add-profile-overlay");
     if (addProfileOverlay && isElementVisible(addProfileOverlay)) {
         return "delegated";
+    }
+
+    const tvtcModalHost = document.getElementById("tvtc-detail-modal-host");
+    if (tvtcModalHost && tvtcModalHost.classList.contains("is-open")) {
+        const sr = tvtcModalHost.shadowRoot;
+        const closeBtn = sr?.querySelector<HTMLElement>("[data-close], .dm-close, .dm-backdrop");
+        if (closeBtn) closeBtn.click();
+        return "consumed";
     }
 
     const tvtcModal = document.querySelector<HTMLElement>(".tvtc-modal-backdrop, .tvtc-dm-backdrop");
@@ -175,7 +192,10 @@ function onEscBubble(e: KeyboardEvent): void {
         return;
     }
 
-    // Tier 4: Close Settings page cleanly
+    // Tier 4: Close Settings page cleanly (defer to PopupPanels when active so its animated close runs)
+    if (document.documentElement.classList.contains("imberio-route-modal-active")) {
+        return;
+    }
     const hash = window.location.hash || "";
     if (hash.startsWith("#/settings")) {
         e.preventDefault();

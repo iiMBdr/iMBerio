@@ -119,7 +119,11 @@ class ModManager {
                 if (this.cachedCommitEtag) {
                     headers["If-None-Match"] = this.cachedCommitEtag;
                 }
-                const res = await fetch(URLS.HUB_COMMITS_API, { headers, cache: "no-store" });
+                const res = await fetch(URLS.HUB_COMMITS_API, {
+                    headers,
+                    cache: "no-store",
+                    signal: AbortSignal.timeout(12_000),
+                });
                 if (res.status === 304 && this.cachedCommitSha) {
                     this.lastCommitCheckAt = Date.now();
                     return this.cachedCommitSha;
@@ -172,7 +176,7 @@ class ModManager {
             const targetUrl = this.rewriteHubRawUrl(URLS.CUSTOM_HUB_REGISTRY, sha);
             const sep = targetUrl.includes("?") ? "&" : "?";
             const url = sha ? targetUrl : `${targetUrl}${sep}_t=${Date.now()}`;
-            const response = await fetch(url, { cache: "no-store" });
+            const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
             if (!response.ok) return { plugins: [], themes: [] };
             const data = await response.json();
             const rewriteEntry = (entry: Record<string, unknown>) => {
@@ -198,7 +202,7 @@ class ModManager {
     public static async fetchMods(commitSha?: string | null): Promise<{ plugins: unknown[]; themes: unknown[] }> {
         const [hubResult, officialResult] = await Promise.allSettled([
             this.fetchCustomHubMods(commitSha),
-            fetch(URLS.REGISTRY, { cache: "no-store" }).then((r) => {
+            fetch(URLS.REGISTRY, { cache: "no-store", signal: AbortSignal.timeout(12_000) }).then((r) => {
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return r.json();
             }),
@@ -249,7 +253,7 @@ class ModManager {
         const sha = HUB_RAW_REGEX.test(modLink) ? await this.resolveHubCommitSha(false) : null;
         const resolvedUrl = this.rewriteHubRawUrl(modLink, sha);
         this.logger.info(`Downloading ${type} from: ${resolvedUrl}`);
-        const response = await fetch(resolvedUrl, { cache: "no-store" });
+        const response = await fetch(resolvedUrl, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
         if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
 
         const saveDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
@@ -338,13 +342,30 @@ class ModManager {
             return null;
         }
 
+        if (
+            registryEntry?.version &&
+            registryEntry?.sha256 &&
+            /^[0-9a-f]{64}$/i.test(registryEntry.sha256) &&
+            HUB_RAW_REGEX.test(rawUpdateUrl) &&
+            !Helpers.isNewerVersion(registryEntry.version, installedMetaData.version)
+        ) {
+            try {
+                const localHash = this.computeNormalizedSha256(readFileSync(itemPath, "utf8"));
+                if (localHash.toLowerCase() === registryEntry.sha256.toLowerCase()) {
+                    return { hasUpdate: false, installedMetaData };
+                }
+            } catch {
+                // Fall through to remote fetch if local read fails
+            }
+        }
+
         const resolvedUrl = this.rewriteHubRawUrl(rawUpdateUrl, commitSha);
         const fetchUrl = resolvedUrl !== rawUpdateUrl
             ? resolvedUrl
             : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}_t=${Date.now()}`;
 
         try {
-            const request = await fetch(fetchUrl, { cache: "no-store" });
+            const request = await fetch(fetchUrl, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
             if (request.status !== 200) return null;
 
             const responseText = await request.text();
