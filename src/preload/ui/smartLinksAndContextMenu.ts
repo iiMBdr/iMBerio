@@ -49,6 +49,7 @@ let initialized = false;
 let resolveInFlight = false;
 let menuOpenSeq = 0;
 let submenuCloseTimer: number | null = null;
+let ignoreScrollUntil = 0;
 
 function toElement(target: EventTarget | null): Element | null {
     if (target instanceof Element) return target;
@@ -95,7 +96,7 @@ function ensureContextMenuStyles(): void {
             -webkit-backdrop-filter: blur(24px) saturate(180%);
             border: 1px solid rgba(167, 139, 250, 0.3);
             box-shadow: 0 20px 50px rgba(4, 3, 14, 0.74), 0 0 22px rgba(123, 91, 245, 0.16), inset 0 1px 0 rgba(196, 181, 253, 0.16);
-            z-index: 99995;
+            z-index: 2147483642;
             display: flex;
             flex-direction: column;
             gap: 2px;
@@ -217,7 +218,7 @@ function ensureContextMenuStyles(): void {
             -webkit-backdrop-filter: blur(24px) saturate(180%);
             border: 1px solid rgba(167, 139, 250, 0.34);
             box-shadow: 0 22px 54px rgba(4, 3, 14, 0.78), 0 0 22px rgba(123, 91, 245, 0.18), inset 0 1px 0 rgba(196, 181, 253, 0.16);
-            z-index: 99996;
+            z-index: 2147483643;
             display: flex;
             flex-direction: column;
             gap: 2px;
@@ -502,11 +503,31 @@ function detectPosterCard(target: EventTarget | null, event?: MouseEvent): Poste
         return null;
     }
 
-    // Also support right-clicking show/movie cards inside Calendar's My Shows & Tier Lists (open Shadow DOM)
+    // Also support right-clicking show/movie cards inside Calendar's My Shows, Tier Lists, and Tier Picker Modal (open Shadow DOM)
     if (targetEl.id === "tvtc-host" && event && typeof event.composedPath === "function") {
         const path = event.composedPath();
         for (const node of path) {
             if (!(node instanceof Element)) continue;
+            if (node.matches(".picker-card[data-toggle-picker-item]")) {
+                try {
+                    const raw = node.getAttribute("data-toggle-picker-item") || "";
+                    const item = JSON.parse(raw) as { imdb?: string; type?: string; title?: string; poster?: string } | null;
+                    if (!item || !item.imdb) return null;
+                    const mediaType: "movie" | "series" = item.type === "movie" ? "movie" : "series";
+                    const imdbId = /^tt\d{6,9}$/i.test(item.imdb) ? item.imdb.toLowerCase() : null;
+                    return {
+                        type: mediaType,
+                        id: item.imdb,
+                        imdbId,
+                        title: String(item.title || item.imdb).trim(),
+                        poster: String(item.poster || ""),
+                        inContinueWatching: false,
+                        sourceEl: node as HTMLElement,
+                    };
+                } catch {
+                    return null;
+                }
+            }
             if (node.matches(".feed-row, .tvtc-recent-ctx, .modal-backdrop, .picker-modal")) return null;
             if (node.matches(".show-card[data-open-link], .clist-item[data-open-link]")) {
                 const href = node.getAttribute("data-open-link") || "";
@@ -877,6 +898,8 @@ function openTierSubmenu(
         const targetTier = tiers.find((t) => t.id === listId);
         if (!targetTier) return;
 
+        // Ignore programmatic scrollTop restoration triggered when TVTimeCalendar re-renders the picker grid
+        ignoreScrollUntil = Date.now() + 350;
         void evalMainWorld<{ ok: boolean; added?: boolean; listName?: string; count?: number; error?: string }>(
             `(async () => {
                 const tb = window.TVTimeCalendarTierBridge;
@@ -1070,6 +1093,7 @@ export function setupSmartLinksAndPosterMenu(): void {
     document.addEventListener(
         "scroll",
         (e) => {
+            if (Date.now() < ignoreScrollUntil) return;
             const menu = document.getElementById(MENU_ID);
             const sub = document.getElementById(SUBMENU_ID);
             if (e.target instanceof Node && ((sub && sub.contains(e.target)) || (menu && menu.contains(e.target)))) {
