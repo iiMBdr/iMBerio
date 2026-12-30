@@ -1,6 +1,16 @@
+import { webFrame } from "electron";
 import Helpers from "../../utils/Helpers";
 import { extractPosterMetaFromHref, parseSmartLink, type ParsedSmartLink } from "../../utils/SmartLinkParser";
 import { pushEscLayer, removeEscLayer } from "./escKeyManager";
+
+async function evalMainWorld<T>(js: string): Promise<T | null> {
+    if (!webFrame || typeof webFrame.executeJavaScript !== "function") return null;
+    try {
+        return (await webFrame.executeJavaScript(js)) as T;
+    } catch {
+        return null;
+    }
+}
 
 const MENU_ID = "imberio-poster-ctx-menu";
 const STYLE_ID = "imberio-poster-ctx-css";
@@ -19,12 +29,20 @@ interface PosterContextCard {
 
 interface CoreLibraryStatus {
     inLibrary: boolean;
+    existsInCtx: boolean;
     watched: boolean;
     removable: boolean;
 }
 
 let initialized = false;
 let resolveInFlight = false;
+let menuOpenSeq = 0;
+
+function toElement(target: EventTarget | null): Element | null {
+    if (target instanceof Element) return target;
+    if (target instanceof Node) return target.parentElement;
+    return null;
+}
 
 function escapeHtml(text: string): string {
     return String(text || "")
@@ -271,21 +289,23 @@ function onSmartPaste(e: ClipboardEvent): void {
 }
 
 function closePosterContextMenu(): void {
+    menuOpenSeq++;
     document.getElementById(MENU_ID)?.remove();
     removeEscLayer(ESC_LAYER_ID);
 }
 
 function detectPosterCard(target: EventTarget | null): PosterContextCard | null {
-    if (!(target instanceof Element)) return null;
-    if (target.closest(`#${MENU_ID}, #enhanced, [class*="settings-content-"], [class*="player-container"]`)) {
+    const targetEl = toElement(target);
+    if (!targetEl) return null;
+    if (targetEl.closest(`#${MENU_ID}, #enhanced, [class*="settings-content-"], [class*="player-container"]`)) {
         return null;
     }
 
-    const anchor = target.closest<HTMLAnchorElement>('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+    const anchor = targetEl.closest<HTMLAnchorElement>('a[href*="#/detail/"], a[href*="#/metadetails/"]');
     const container =
         anchor?.closest<HTMLElement>('[class*="meta-item-container-"], [class*="poster-container-"]') ||
         anchor ||
-        target.closest<HTMLElement>('[class*="meta-item-container-"]');
+        targetEl.closest<HTMLElement>('[class*="meta-item-container-"]');
 
     const linkEl = anchor || container?.querySelector<HTMLAnchorElement>('a[href*="#/detail/"], a[href*="#/metadetails/"]') || null;
     const href = linkEl?.getAttribute("href") || container?.getAttribute("href") || "";
@@ -318,29 +338,34 @@ function detectPosterCard(target: EventTarget | null): PosterContextCard | null 
 }
 
 async function queryLibraryStatus(id: string, imdbId: string | null, type: "movie" | "series"): Promise<CoreLibraryStatus & { traktConnected: boolean }> {
-    try {
-        const res = (await Helpers._eval(
+    const [coreRes, traktRes] = await Promise.all([
+        Helpers._eval(
             `(async () => {
                 const ctx = await core.getState('ctx');
                 const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[${JSON.stringify(id)}] : null;
+                const existsInCtx = Boolean(item && !item.removed);
                 const inLib = Boolean(item && !item.temp && !item.removed);
-                const stremioWatched = Boolean(item && item.state && (item.state.timesWatched > 0 || item.state.flaggedWatched > 0));
+                const stremioWatched = Boolean(item && !item.removed && item.state && (item.state.timesWatched > 0 || item.state.flaggedWatched > 0));
+                return { inLibrary: inLib, existsInCtx, watched: stremioWatched, removable: inLib };
+            })()`,
+            2500
+        ).catch(() => null) as Promise<Partial<CoreLibraryStatus> | null>,
+        evalMainWorld<{ traktConnected: boolean; traktWatched: boolean }>(
+            `(() => {
                 const tp = window.TVTimeCalendarTraktDatePicker;
                 const traktConnected = Boolean(tp && typeof tp.isConnected === 'function' && tp.isConnected());
                 const traktWatched = Boolean(traktConnected && ${JSON.stringify(imdbId)} && typeof tp.isTitleWatched === 'function' && tp.isTitleWatched(${JSON.stringify(imdbId)}, ${JSON.stringify(type)}));
-                return { inLibrary: inLib, watched: stremioWatched || traktWatched, removable: inLib, traktConnected };
-            })()`,
-            2500
-        )) as Partial<CoreLibraryStatus & { traktConnected: boolean }> | null;
-        return {
-            inLibrary: Boolean(res?.inLibrary),
-            watched: Boolean(res?.watched),
-            removable: Boolean(res?.removable),
-            traktConnected: Boolean(res?.traktConnected),
-        };
-    } catch {
-        return { inLibrary: false, watched: false, removable: false, traktConnected: false };
-    }
+                return { traktConnected, traktWatched };
+            })()`
+        ),
+    ]);
+    return {
+        inLibrary: Boolean(coreRes?.inLibrary),
+        existsInCtx: Boolean(coreRes?.existsInCtx),
+        watched: Boolean(coreRes?.watched || traktRes?.traktWatched),
+        removable: Boolean(coreRes?.removable),
+        traktConnected: Boolean(traktRes?.traktConnected),
+    };
 }
 
 async function dispatchLibraryAction(
@@ -396,13 +421,14 @@ async function dispatchLibraryAction(
 
     if (action === "toggle-watched") {
         const nextWatched = !status.watched;
-        if (nextWatched && status.traktConnected && card.imdbId) {
-            const opened = await Helpers._eval(
+        if (nextWatched) {
+            const opened = await evalMainWorld<boolean>(
                 `(() => {
                     const tp = window.TVTimeCalendarTraktDatePicker;
-                    if (tp && typeof tp.openWatchPicker === 'function') {
+                    if (tp && typeof tp.isConnected === 'function' && tp.isConnected() && typeof tp.openWatchPicker === 'function') {
                         return Boolean(tp.openWatchPicker(${JSON.stringify({
-                            imdb: card.imdbId,
+                            imdb: card.imdbId || "",
+                            rawId: card.id,
                             type: card.type,
                             title: card.title,
                             poster: card.poster,
@@ -411,39 +437,40 @@ async function dispatchLibraryAction(
                         })}));
                     }
                     return false;
-                })()`,
-                2500
-            ).catch(() => false);
+                })()`
+            );
             if (opened === true) return;
         }
-        if (status.inLibrary) {
+        if (status.existsInCtx || status.inLibrary) {
             await Helpers._eval(
                 `(() => {
                     core.dispatch({ action: 'Ctx', args: { action: 'LibraryItemMarkAsWatched', args: { id: ${idJson}, is_watched: ${nextWatched} } } });
+                    if (!${nextWatched}) {
+                        core.dispatch({ action: 'Ctx', args: { action: 'RewindLibraryItem', args: ${idJson} } });
+                    }
                     return true;
                 })()`,
                 3000
             );
-        } else {
+        } else if (nextWatched) {
             await Helpers._eval(
                 `(() => {
-                    core.dispatch({ action: 'Ctx', args: { action: 'MetaItemMarkAsWatched', args: { meta_item: ${metaJson}, is_watched: ${nextWatched} } } });
+                    core.dispatch({ action: 'Ctx', args: { action: 'MetaItemMarkAsWatched', args: { meta_item: ${metaJson}, is_watched: true } } });
                     return true;
                 })()`,
                 3000
             );
         }
-        if (!nextWatched && status.traktConnected && card.imdbId) {
-            await Helpers._eval(
+        if (!nextWatched) {
+            await evalMainWorld<boolean>(
                 `(async () => {
                     const tp = window.TVTimeCalendarTraktDatePicker;
-                    if (tp && typeof tp.unwatchTitle === 'function') {
-                        await tp.unwatchTitle(${JSON.stringify({ imdb: card.imdbId, type: card.type, title: card.title })});
+                    if (tp && typeof tp.isConnected === 'function' && tp.isConnected() && typeof tp.unwatchTitle === 'function') {
+                        await tp.unwatchTitle(${JSON.stringify({ imdb: card.imdbId || "", rawId: card.id, type: card.type, title: card.title })});
                     }
                     return true;
-                })()`,
-                6000
-            ).catch(() => false);
+                })()`
+            );
         }
         void Helpers.createToast(
             "imberioCtxToast",
@@ -489,9 +516,11 @@ const CTX_ICONS = {
 
 async function openPosterContextMenu(card: PosterContextCard, clientX: number, clientY: number): Promise<void> {
     closePosterContextMenu();
+    const seq = ++menuOpenSeq;
     ensureContextMenuStyles();
 
     const status = await queryLibraryStatus(card.id, card.imdbId, card.type);
+    if (seq !== menuOpenSeq) return;
     const hasWatchParty = Boolean(document.querySelector('[data-stremiosync-dock="1"]') || document.getElementById("stremiosync-root"));
 
     const menu = document.createElement("div");
@@ -525,10 +554,12 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
 
     menu.innerHTML = rows.join("");
     menu.addEventListener("click", (ev) => {
-        const btn = (ev.target as Element | null)?.closest<HTMLButtonElement>("[data-ctx-act]");
+        const el = toElement(ev.target);
+        const btn = el?.closest<HTMLButtonElement>("[data-ctx-act]") || null;
         if (!btn) return;
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         const act = btn.getAttribute("data-ctx-act");
         closePosterContextMenu();
 
@@ -581,6 +612,7 @@ export function setupSmartLinksAndPosterMenu(): void {
             }
             e.preventDefault();
             e.stopPropagation();
+            e.stopImmediatePropagation();
             void openPosterContextMenu(card, e.clientX, e.clientY);
         },
         true

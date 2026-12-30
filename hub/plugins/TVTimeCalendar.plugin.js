@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.7
+ * @version 3.3.8
  * @author iiMBdr
  * @default true
- * @changelog Made Trakt Status / Watch Date popover close instantaneously on selection with non-blocking floating toast feedback, removed blocking full-screen backdrop so scrolling is never locked, and added measured viewport clamping so the popup never clips out of frame.
+ * @changelog Unified Stremio's native Mark as Watched eye button (Detail & Discover preview) with Trakt Watch Date Picker so one click picks the watch date and syncs both Trakt and Stremio (including temp items and series episodes), and fixed first-click Trakt bridge resolution.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -2972,13 +2972,13 @@
     }
 
     function getStremioCoreTransport() {
+        if (window.services?.core?.transport && (typeof window.services.core.transport.getState === "function" || typeof window.services.core.transport.dispatch === "function")) {
+            return window.services.core.transport;
+        }
         if (window.core && (typeof window.core.getState === "function" || typeof window.core.dispatch === "function")) {
             return window.core;
         }
-        if (window.services?.core?.transport && typeof window.services.core.transport.getState === "function") {
-            return window.services.core.transport;
-        }
-        if (window.services?.core && typeof window.services.core.getState === "function") {
+        if (window.services?.core && (typeof window.services.core.getState === "function" || typeof window.services.core.dispatch === "function")) {
             return window.services.core;
         }
         if (window.__permanentCore && (typeof window.__permanentCore.getState === "function" || typeof window.__permanentCore.dispatch === "function")) {
@@ -2988,33 +2988,75 @@
     }
 
     async function syncStremioWatchedState(imdb, type, isWatched, metaHint = null) {
-        const id = String(imdb || "").trim();
+        const stremioId = String(metaHint?.rawId || imdb || "").trim();
+        const imdbId = String(imdb || "").trim();
         const stremioCore = getStremioCoreTransport();
-        if (!id || !stremioCore || typeof stremioCore.dispatch !== "function") return false;
+        if (!stremioId || !stremioCore || typeof stremioCore.dispatch !== "function") return false;
         try {
+            // 1. If currently on this title's Detail page, dispatch MetaDetails actions directly
+            //    so Stremio's Eye button AND series episode checkmarks update immediately.
+            const route = parseDetailRoute();
+            if (route && (route.rawId === stremioId || (imdbId && route.imdb === imdbId)) && typeof stremioCore.getState === "function") {
+                const md = await stremioCore.getState("meta_details").catch(() => null);
+                const mdMeta = md?.metaItem?.content?.type === "Ready" ? md.metaItem.content.content : null;
+                if (mdMeta && (mdMeta.id === stremioId || (imdbId && mdMeta.id === imdbId))) {
+                    stremioCore.dispatch({
+                        action: "MetaDetails",
+                        args: { action: "MarkAsWatched", args: Boolean(isWatched) },
+                    });
+                    if (type === "series" && Array.isArray(mdMeta.videos) && mdMeta.videos.length) {
+                        const nowMs = Date.now();
+                        const seasons = new Set();
+                        for (const v of mdMeta.videos) {
+                            const sNum = Number(v?.season ?? 0);
+                            if (sNum <= 0) continue;
+                            if (v.released) {
+                                const relMs = Date.parse(v.released);
+                                if (!Number.isNaN(relMs) && relMs > nowMs) continue;
+                            }
+                            seasons.add(sNum);
+                        }
+                        for (const sNum of seasons) {
+                            stremioCore.dispatch({
+                                action: "MetaDetails",
+                                args: { action: "MarkSeasonAsWatched", args: [sNum, Boolean(isWatched)] },
+                            });
+                        }
+                    }
+                    if (!isWatched) {
+                        stremioCore.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: mdMeta.id } });
+                    }
+                    return true;
+                }
+            }
+
+            // 2. Otherwise update Ctx library (handles permanent AND temp LibraryItems)
             const ctx = typeof stremioCore.getState === "function" ? await stremioCore.getState("ctx").catch(() => null) : null;
-            const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[id] : null;
-            const inLibrary = Boolean(item && !item.temp && !item.removed);
-            if (inLibrary) {
+            const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[stremioId] : null;
+            const existsInCtx = Boolean(item && !item.removed);
+            if (existsInCtx) {
                 stremioCore.dispatch({
                     action: "Ctx",
                     args: {
                         action: "LibraryItemMarkAsWatched",
-                        args: { id, is_watched: Boolean(isWatched) },
+                        args: { id: stremioId, is_watched: Boolean(isWatched) },
                     },
                 });
                 if (!isWatched) {
-                    stremioCore.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: id } });
+                    stremioCore.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: stremioId } });
                 }
                 return true;
             }
             if (isWatched) {
-                const showRef = type === "series" ? state.shows.find((x) => x.imdb === id) : state.movies.find((x) => x.imdb === id);
+                const showRef = type === "series" ? state.shows.find((x) => x.imdb === imdbId) : state.movies.find((x) => x.imdb === imdbId);
+                const posterUrl = String(
+                    metaHint?.poster || showRef?.poster || (imdbId ? `https://images.metahub.space/poster/small/${imdbId}/img` : "")
+                ).trim();
                 const metaItem = {
-                    id,
+                    id: stremioId,
                     type: type === "movie" ? "movie" : "series",
-                    name: String(metaHint?.title || showRef?.name || id),
-                    poster: String(metaHint?.poster || showRef?.poster || `https://images.metahub.space/poster/small/${id}/img`),
+                    name: String(metaHint?.title || showRef?.name || stremioId),
+                    poster: posterUrl || null,
                     posterShape: "poster",
                 };
                 stremioCore.dispatch({
@@ -3151,7 +3193,7 @@
         return totalAired;
     }
 
-    async function traktMarkShowUnwatched(imdb) {
+    async function traktMarkShowUnwatched(imdb, metaHint = null) {
         if (!isTraktConnected()) throw new Error("Connect Trakt first");
         const ids = buildTraktIdsPayload(imdb);
         if (!ids) throw new Error("Missing show ID");
@@ -3177,7 +3219,7 @@
             aired: Number(showObj?.airedEpisodes || 0),
             completed: false,
         });
-        void syncStremioWatchedState(imdb, "series", false);
+        void syncStremioWatchedState(imdb, "series", false, metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
@@ -13178,7 +13220,7 @@
 
     function parseDetailRoute() {
         const hash = location.hash || "";
-        const m = hash.match(/^#\/detail\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
+        const m = hash.match(/^#\/(?:detail|metadetails)\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
         if (!m) return null;
         const type = m[1].toLowerCase();
         const rawId = decodeURIComponent(m[2] || "");
@@ -14287,6 +14329,7 @@
         open: false,
         route: null,
         imdb: "",
+        rawId: "",
         anchorEl: null,
         anchorRect: null,
         anchorPoint: null,
@@ -14312,6 +14355,7 @@
         statusPopState.dateStep = "";
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
+        statusPopState.rawId = "";
         statusPopState.anchorEl = null;
         statusPopState.anchorRect = null;
         statusPopState.anchorPoint = null;
@@ -14416,8 +14460,10 @@
             if (logModeBtn && statusPopState.dateStep && !statusPopState.busy) {
                 e.stopPropagation();
                 const mode = String(logModeBtn.getAttribute("data-sp-log-mode") || "now");
-                const imdb = statusPopState.imdb;
-                if (!imdb) return;
+                let imdb = statusPopState.imdb;
+                const rawId = statusPopState.rawId || imdb;
+                const routeSnap = statusPopState.route;
+                if (!imdb && !rawId) return;
 
                 let watchedAtValue = mode;
                 let suffix =
@@ -14455,20 +14501,37 @@
                 }
 
                 const stepAction = statusPopState.dateStep;
-                const metaHint = statusPopState.posterMeta;
+                const mediaType = stepAction === "complete" ? "series" : "movie";
+                const metaHint = { ...(statusPopState.posterMeta || {}), rawId: rawId || imdb };
                 const titlePrefix = metaHint?.title ? `${metaHint.title} · ` : "";
 
                 // Close popup IMMEDIATELY so scrolling & browsing stay 100% responsive
                 closeDetailStatusPopover();
-                showGlobalTraktToast(`${titlePrefix}Syncing to Trakt (${suffix})…`, "info", 2200);
+                // Sync Stremio right away so Eye icon & checkmarks respond instantaneously
+                void syncStremioWatchedState(rawId || imdb, mediaType, true, metaHint);
+                showGlobalTraktToast(`${titlePrefix}Syncing to Trakt & Stremio (${suffix})…`, "info", 2200);
 
                 try {
+                    if (!imdb) {
+                        const tmdbMatch = String(rawId || "").match(/^tmdb:(\d+)$/i);
+                        imdb = await resolveDetailTraktId({
+                            type: mediaType,
+                            rawId,
+                            imdb: "",
+                            tmdbId: routeSnap?.tmdbId || (tmdbMatch ? tmdbMatch[1] : ""),
+                            title: metaHint.title || "",
+                        }).catch(() => "");
+                    }
+                    if (!imdb) {
+                        showGlobalTraktToast(`${titlePrefix}Marked in Stremio (not matched on Trakt)`, "info", 3200);
+                        return;
+                    }
                     if (stepAction === "complete") {
                         const count = await traktMarkShowCompleted(imdb, watchedAtValue, metaHint);
                         showGlobalTraktToast(`${titlePrefix}Marked ${count} episodes watched (${suffix})`, "success", 3200);
                     } else {
                         await traktToggleMovieWatched(imdb, true, watchedAtValue, metaHint);
-                        showGlobalTraktToast(`${titlePrefix}Marked watched on Trakt (${suffix})`, "success", 2800);
+                        showGlobalTraktToast(`${titlePrefix}Marked watched on Trakt & Stremio (${suffix})`, "success", 2800);
                     }
                 } catch (err) {
                     showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3800);
@@ -14783,6 +14846,7 @@
         statusPopState.open = true;
         statusPopState.route = route;
         statusPopState.imdb = route.imdb || "";
+        statusPopState.rawId = route.rawId || route.imdb || "";
         statusPopState.anchorEl = anchorBtn;
         statusPopState.anchorRect = anchorBtn.getBoundingClientRect();
         statusPopState.busy = "";
@@ -14791,6 +14855,7 @@
         statusPopState.dateStep = "";
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
+        statusPopState.rawId = "";
         statusPopState.anchorEl = null;
         statusPopState.anchorRect = null;
         statusPopState.anchorPoint = null;
@@ -14813,7 +14878,7 @@
         }
     }
 
-    // Bridge for iMBerio Right-Click Poster Menu -> Trakt Watched Date Picker
+    // Bridge for iMBerio Right-Click Poster Menu & Native Eye Button -> Trakt + Stremio Watch Date Picker
     window.TVTimeCalendarTraktDatePicker = {
         isConnected: () => isTraktConnected(),
         isTitleWatched: (imdb, type) => {
@@ -14822,19 +14887,39 @@
             return Boolean(st.watched || st.kind === "done");
         },
         openWatchPicker: (opts) => {
-            if (!opts || !opts.imdb || !isTraktConnected()) return false;
+            if (!opts || (!opts.imdb && !opts.rawId) || !isTraktConnected()) return false;
             const mediaType = opts.type === "movie" ? "movie" : "series";
+            const rawId = String(opts.rawId || opts.imdb || "").trim();
+            const imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim();
+            const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
             ensureStatusPopoverHost();
             statusPopState.open = true;
-            statusPopState.route = { key: `${mediaType}:${opts.imdb}`, type: mediaType, imdb: opts.imdb };
-            statusPopState.imdb = String(opts.imdb);
-            statusPopState.anchorEl = null;
-            statusPopState.anchorRect = null;
-            statusPopState.anchorPoint = {
-                x: Number.isFinite(opts.x) ? opts.x : window.innerWidth / 2 - 157,
-                y: Number.isFinite(opts.y) ? opts.y : window.innerHeight / 2 - 140,
+            statusPopState.route = {
+                key: `${mediaType}:${rawId}`,
+                type: mediaType,
+                rawId,
+                imdb,
+                tmdbId: tmdbMatch ? tmdbMatch[1] : "",
             };
-            statusPopState.posterMeta = { title: String(opts.title || ""), poster: String(opts.poster || "") };
+            statusPopState.imdb = imdb;
+            statusPopState.rawId = rawId;
+            if (opts.anchorEl instanceof HTMLElement && opts.anchorEl.isConnected) {
+                statusPopState.anchorEl = opts.anchorEl;
+                statusPopState.anchorRect = opts.anchorEl.getBoundingClientRect();
+                statusPopState.anchorPoint = null;
+            } else {
+                statusPopState.anchorEl = null;
+                statusPopState.anchorRect = null;
+                statusPopState.anchorPoint = {
+                    x: Number.isFinite(opts.x) ? opts.x : window.innerWidth / 2 - 157,
+                    y: Number.isFinite(opts.y) ? opts.y : window.innerHeight / 2 - 140,
+                };
+            }
+            statusPopState.posterMeta = {
+                title: String(opts.title || ""),
+                poster: String(opts.poster || ""),
+                rawId,
+            };
             statusPopState.standalonePicker = true;
             statusPopState.dateStep = mediaType === "movie" ? "movie-watch" : "complete";
             statusPopState.customDateOpen = false;
@@ -14848,15 +14933,263 @@
             return true;
         },
         unwatchTitle: async (opts) => {
-            if (!opts || !opts.imdb || !isTraktConnected()) return false;
-            if (opts.type === "movie") {
-                await traktToggleMovieWatched(opts.imdb, false);
+            if (!opts || (!opts.imdb && !opts.rawId) || !isTraktConnected()) return false;
+            const mediaType = opts.type === "movie" ? "movie" : "series";
+            const rawId = String(opts.rawId || opts.imdb || "").trim();
+            const metaHint = { title: String(opts.title || ""), poster: String(opts.poster || ""), rawId };
+            void syncStremioWatchedState(rawId, mediaType, false, metaHint);
+            let imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim();
+            if (!imdb) {
+                const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+                imdb = await resolveDetailTraktId({
+                    type: mediaType,
+                    rawId,
+                    imdb: "",
+                    tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+                    title: metaHint.title,
+                }).catch(() => "");
+            }
+            if (!imdb) return true;
+            if (mediaType === "movie") {
+                await traktToggleMovieWatched(imdb, false, "now", metaHint);
             } else {
-                await traktMarkShowUnwatched(opts.imdb);
+                await traktMarkShowUnwatched(imdb, metaHint);
             }
             return true;
         },
     };
+
+    // Unified One-Button Interception for Stremio's Native "Mark as watched" triggers:
+    // 1. Native Eye ToggleButton on Detail pages & Discover MetaPreview pane
+    // 2. Native 3-dot ActionMenu "Mark as watched" / "Mark as unwatched" menuitem on posters
+    let nativeWatchedInterceptBound = false;
+    let lastTouchedMetaCard = null;
+
+    function toElement(target) {
+        if (target instanceof Element) return target;
+        if (target instanceof Node) return target.parentElement;
+        return null;
+    }
+
+    function extractCardInfoFromMetaItem(container) {
+        if (!(container instanceof Element)) return null;
+        const link = container.querySelector('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+        const href = link ? link.getAttribute("href") || "" : "";
+        const hashIdx = href.indexOf("#/");
+        const hashPart = hashIdx >= 0 ? href.slice(hashIdx) : href;
+        const m = hashPart.match(/^#\/(?:detail|metadetails)\/(movie|series)\/([^/?#]+)/i);
+        if (!m || !m[1] || !m[2]) return null;
+        const type = m[1].toLowerCase() === "series" ? "series" : "movie";
+        let rawId = m[2];
+        try { rawId = decodeURIComponent(rawId); } catch {}
+        const imdbMatch = rawId.match(/(tt\d{6,9})/i);
+        const img = container.querySelector("img");
+        const titleEl = container.querySelector('[class*="title-label-"], [class*="title-bar-"], [class*="name-"]');
+        const title = (
+            titleEl?.textContent ||
+            link?.getAttribute("title") ||
+            container.getAttribute("title") ||
+            img?.getAttribute("alt") ||
+            ""
+        ).trim();
+        return {
+            type,
+            rawId,
+            imdb: imdbMatch ? imdbMatch[1].toLowerCase() : "",
+            title,
+            poster: img?.src || "",
+        };
+    }
+
+    function findNativeWatchedToggleButton(target) {
+        const el = toElement(target);
+        if (!el) return null;
+        if (
+            el.closest(
+                "#tvtc-host, #tvtc-status-popover-host, #tvtc-detail-modal-host, #imberio-poster-ctx-menu, #enhanced, .tvtc-detail-pill-group"
+            )
+        ) {
+            return null;
+        }
+        const btn = el.closest('[aria-pressed][class*="toggle-button-"], [role="group"] > [aria-pressed]');
+        if (!(btn instanceof HTMLElement)) return null;
+        const lbl = (
+            btn.getAttribute("aria-label") ||
+            btn.getAttribute("data-orig-title") ||
+            btn.getAttribute("title") ||
+            ""
+        ).trim();
+        if (/^mark\s+as\s+(un)?watched$/i.test(lbl)) return btn;
+        // Locale-independent fallback matching Stremio ToggleButton pair [library, watched]
+        const group = btn.parentElement;
+        if (group && group.getAttribute("role") === "group" && !group.classList.contains("tvtc-detail-pill-group")) {
+            const toggles = Array.from(group.children).filter(
+                (ch) => ch instanceof HTMLElement && ch.matches('[class*="toggle-button-"][aria-pressed]')
+            );
+            if (toggles.length === 2 && toggles[1] === btn) return btn;
+        }
+        return null;
+    }
+
+    function findNativeActionMenuWatchedItem(target) {
+        const el = toElement(target);
+        if (!el) return null;
+        if (el.closest("#tvtc-host, #tvtc-status-popover-host, #tvtc-detail-modal-host, #imberio-poster-ctx-menu, #enhanced")) {
+            return null;
+        }
+        const item = el.closest('[role="menuitem"][data-value="watched"]');
+        if (!(item instanceof HTMLElement)) return null;
+        return item;
+    }
+
+    function extractTargetForNativeWatchedButton(btn) {
+        // 1. Discover / Board MetaPreview panel
+        const preview = btn.closest('[class*="meta-preview-"]');
+        if (preview) {
+            const showLink = preview.querySelector('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+            const href = showLink ? showLink.getAttribute("href") || "" : "";
+            const hashIdx = href.indexOf("#/");
+            const hashPart = hashIdx >= 0 ? href.slice(hashIdx) : href;
+            const m = hashPart.match(/^#\/(?:detail|metadetails)\/(movie|series)\/([^/?#]+)/i);
+            if (m && m[1] && m[2]) {
+                const type = m[1].toLowerCase() === "series" ? "series" : "movie";
+                let rawId = m[2];
+                try { rawId = decodeURIComponent(rawId); } catch {}
+                const imdbMatch = rawId.match(/(tt\d{6,9})/i);
+                const logoEl = preview.querySelector('img[class*="logo-"], [class*="logo-"] img');
+                const titleEl = preview.querySelector('[class*="name-"], [class*="title-"]');
+                const title = (logoEl?.getAttribute("alt") || titleEl?.textContent || "").trim();
+                return { type, rawId, imdb: imdbMatch ? imdbMatch[1].toLowerCase() : "", title, poster: "" };
+            }
+        }
+        // 2. Detail page
+        const route = parseDetailRoute();
+        if (route) {
+            const logoEl = document.querySelector('[class*="hero-"] img[alt], [class*="logo-"] img[alt], img[class*="logo-"][alt]');
+            const docTitle = String(document.title || "").replace(/\s*[-–|·]\s*(Stremio|iMBerio).*$/i, "").trim();
+            const title = (logoEl?.getAttribute("alt") || docTitle || "").trim();
+            return { type: route.type, rawId: route.rawId, imdb: route.imdb, title, poster: "" };
+        }
+        return null;
+    }
+
+    function bindNativeWatchedButtonIntercept() {
+        if (nativeWatchedInterceptBound) return;
+        nativeWatchedInterceptBound = true;
+
+        const trackCard = (e) => {
+            const el = toElement(e.target);
+            const card = el ? el.closest('[class*="meta-item-container-"]') : null;
+            if (card) lastTouchedMetaCard = card;
+        };
+        document.addEventListener("mousedown", trackCard, true);
+        document.addEventListener("contextmenu", trackCard, true);
+
+        const triggerUnwatchBoth = (info) => {
+            closeDetailStatusPopover();
+            const titlePrefix = info.title ? `${info.title} · ` : "";
+            showGlobalTraktToast(`${titlePrefix}Removing from Trakt & Stremio…`, "info", 2000);
+            void window.TVTimeCalendarTraktDatePicker
+                .unwatchTitle({
+                    imdb: info.imdb,
+                    rawId: info.rawId,
+                    type: info.type,
+                    title: info.title,
+                    poster: info.poster,
+                })
+                .then(() => {
+                    showGlobalTraktToast(`${titlePrefix}Marked unwatched on Trakt & Stremio`, "info", 2600);
+                    syncDetailStatusButton();
+                })
+                .catch((err) => {
+                    showGlobalTraktToast(err?.message || "Failed to unmark on Trakt", "error", 3600);
+                });
+        };
+
+        const handleTrigger = (e) => {
+            if (!isTraktConnected()) return;
+
+            // 1. Native Stremio 3-dot ActionMenu "Mark as watched" / "Mark as unwatched"
+            const menuItem = findNativeActionMenuWatchedItem(e.target);
+            if (menuItem) {
+                const activeCard =
+                    document.querySelector('[class*="meta-item-container-"].active') ||
+                    (lastTouchedMetaCard && lastTouchedMetaCard.isConnected ? lastTouchedMetaCard : null);
+                const info = extractCardInfoFromMetaItem(activeCard);
+                if (!info || (!info.rawId && !info.imdb)) return;
+
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+
+                const itemText = `${menuItem.getAttribute("title") || ""} ${menuItem.textContent || ""}`;
+                const isWatched =
+                    /\bunwatched\b/i.test(itemText) ||
+                    Boolean(activeCard && activeCard.querySelector('[class*="watched-icon-layer-"]'));
+
+                // Dismiss Stremio's native ActionMenu popup before opening our picker
+                document.body?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+
+                if (!isWatched) {
+                    const mr = menuItem.getBoundingClientRect();
+                    const px = typeof e.clientX === "number" && e.clientX > 0 ? e.clientX : mr.left;
+                    const py = typeof e.clientY === "number" && e.clientY > 0 ? e.clientY : mr.top;
+                    window.TVTimeCalendarTraktDatePicker.openWatchPicker({
+                        imdb: info.imdb,
+                        rawId: info.rawId,
+                        type: info.type,
+                        title: info.title,
+                        poster: info.poster,
+                        x: px,
+                        y: py,
+                    });
+                } else {
+                    triggerUnwatchBoth(info);
+                }
+                return;
+            }
+
+            // 2. Native Eye ToggleButton on Detail page or Discover MetaPreview
+            const btn = findNativeWatchedToggleButton(e.target);
+            if (!btn) return;
+            const info = extractTargetForNativeWatchedButton(btn);
+            if (!info || (!info.rawId && !info.imdb)) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+            if (typeof window.__imberioHideTooltip === "function") window.__imberioHideTooltip();
+
+            const isWatched = btn.getAttribute("aria-pressed") === "true";
+            if (!isWatched) {
+                if (statusPopState.open && statusPopState.anchorEl === btn) {
+                    closeDetailStatusPopover();
+                    return;
+                }
+                window.TVTimeCalendarTraktDatePicker.openWatchPicker({
+                    imdb: info.imdb,
+                    rawId: info.rawId,
+                    type: info.type,
+                    title: info.title,
+                    poster: info.poster,
+                    anchorEl: btn,
+                });
+                return;
+            }
+
+            triggerUnwatchBoth(info);
+        };
+
+        document.addEventListener("click", handleTrigger, true);
+        document.addEventListener(
+            "keydown",
+            (e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                handleTrigger(e);
+            },
+            true
+        );
+    }
 
     // Strict Anti-Preview Trakt Completion Scrobbler:
     // Only marks an episode/movie watched on Trakt after >= 85% progress AND real accumulated watch time
@@ -15366,6 +15699,7 @@
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
             syncNavbarStreakBadge();
+            bindNativeWatchedButtonIntercept();
         }, 120);
     }
 
@@ -15419,6 +15753,7 @@
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
             syncNavbarStreakBadge();
+            bindNativeWatchedButtonIntercept();
             setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
             setTimeout(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 4000);
             setInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
