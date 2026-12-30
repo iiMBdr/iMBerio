@@ -1,10 +1,10 @@
 /**
  * @name Discover Smart Filters
  * @description Adds native Stremio-styled Status (Ended / Ongoing) and Seasons (1, 2, 3, 4+, or Min–Max) filter dropdowns to Discover for Series, respecting Stremio's selected Year/Genre and automatically sorting results from highest IMDb rating to lowest.
- * @version 1.1.0
+ * @version 1.1.1
  * @author iiMBdr
  * @default false
- * @changelog Redesigned to match official Stremio 5.1 filter pills 1:1 with only Status and Seasons dropdowns, fixed unclipped portal dropdown positioning directly under the clicked button, removed extra Year/Rating/Clear buttons, and always sorts highest IMDb rating to lowest automatically.
+ * @changelog Fixed poster cards squishing vertically on large result lists, fixed spacing between Status and Seasons pills right next to native Stremio pills, removed year text from poster cards, and fixed top summary bar clipping.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/DiscoverSmartFilters.plugin.js
  */
 
@@ -382,7 +382,10 @@
                 display: none !important;
             }
             .imberio-dsf-bar {
-                display: contents;
+                display: inline-flex;
+                align-items: center;
+                gap: var(--dsf-pill-gap, 16px);
+                flex: 0 0 auto;
             }
             .imberio-dsf-pill {
                 display: inline-flex;
@@ -529,15 +532,16 @@
                 cursor: pointer;
             }
 
-            /* Results Grid */
+            /* Results Grid — block scroll container so flex never squishes cards */
             .imberio-dsf-results {
-                display: flex;
-                flex-direction: column;
-                gap: 14px;
-                padding: 6px 24px 36px;
-                overflow-y: auto;
-                flex: 1 1 auto;
-                min-height: 0;
+                display: block !important;
+                padding: 12px 24px 48px !important;
+                overflow-y: auto !important;
+                overflow-x: hidden !important;
+                flex: 1 1 0 !important;
+                min-height: 0 !important;
+                width: 100% !important;
+                box-sizing: border-box !important;
             }
             .imberio-dsf-summary {
                 display: flex;
@@ -545,27 +549,36 @@
                 justify-content: space-between;
                 gap: 12px;
                 flex-wrap: wrap;
+                margin-bottom: 16px;
                 font-size: 13px;
+                line-height: 1.4;
                 color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.62));
             }
             .imberio-dsf-summary strong { color: var(--foreground-color-primary, #ffffff); }
             .imberio-dsf-grid {
-                display: grid;
-                grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-                gap: 18px 16px;
+                display: grid !important;
+                grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)) !important;
+                grid-auto-rows: max-content !important;
+                align-items: start !important;
+                gap: 20px 16px !important;
+                width: 100% !important;
+                height: auto !important;
             }
             .imberio-dsf-card {
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
+                display: flex !important;
+                flex-direction: column !important;
+                gap: 8px !important;
                 text-decoration: none;
                 color: inherit;
                 cursor: pointer;
+                min-width: 0;
             }
             .imberio-dsf-poster {
                 position: relative;
-                width: 100%;
-                aspect-ratio: 2 / 3;
+                width: 100% !important;
+                aspect-ratio: 2 / 3 !important;
+                height: auto !important;
+                flex: 0 0 auto !important;
                 border-radius: var(--border-radius, 12px);
                 overflow: hidden;
                 background: rgba(255, 255, 255, 0.06);
@@ -578,9 +591,11 @@
                 box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
             }
             .imberio-dsf-poster img {
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
+                position: absolute;
+                inset: 0;
+                width: 100% !important;
+                height: 100% !important;
+                object-fit: cover !important;
                 display: block;
             }
             .imberio-dsf-badge-rating {
@@ -595,6 +610,7 @@
                 color: #fde047;
                 font-size: 11.5px;
                 font-weight: 750;
+                z-index: 2;
             }
             .imberio-dsf-badge-meta {
                 position: absolute;
@@ -608,6 +624,7 @@
                 color: #f5f6fa;
                 font-size: 10.5px;
                 font-weight: 700;
+                z-index: 2;
             }
             .imberio-dsf-badge-meta.ended {
                 border-color: rgba(74, 222, 128, 0.42);
@@ -622,10 +639,6 @@
                 -webkit-line-clamp: 2;
                 -webkit-box-orient: vertical;
                 overflow: hidden;
-            }
-            .imberio-dsf-card-sub {
-                font-size: 11.5px;
-                color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.55));
             }
             .imberio-dsf-empty {
                 padding: 48px 20px;
@@ -706,7 +719,6 @@
                           .join(" · ");
                       const poster =
                           item.poster || `https://images.metahub.space/poster/medium/${encodeURIComponent(item.id)}/img`;
-                      const yearText = String(item.releaseInfo || item.year || "").trim();
                       const href = `#/detail/series/${encodeURIComponent(item.id)}`;
 
                       return `
@@ -717,7 +729,6 @@
                                 ${rating > 0 ? `<span class="imberio-dsf-badge-rating">★ ${rating.toFixed(1)}</span>` : ""}
                             </div>
                             <div class="imberio-dsf-card-title">${escapeHtml(item.name)}</div>
-                            ${yearText ? `<div class="imberio-dsf-card-sub">${escapeHtml(yearText)}</div>` : ""}
                         </a>
                     `;
                   })
@@ -877,17 +888,29 @@
             root.querySelector('[class*="selectable-inputs-container-"]');
         if (!inputsRow) return;
 
+        const nativePills = Array.from(inputsRow.querySelectorAll('[class*="select-input-"]:not(.imberio-dsf-pill)'));
+        const lastNative = nativePills.length ? nativePills[nativePills.length - 1] : null;
+        const targetParent = lastNative?.parentElement || inputsRow;
+
         const ctx = parseDiscoverContext();
-        let bar = inputsRow.querySelector(`[${BAR_ATTR}]`);
+        let bar = root.querySelector(`[${BAR_ATTR}]`);
         if (!bar) {
             bar = document.createElement("div");
             bar.className = "imberio-dsf-bar";
             bar.setAttribute(BAR_ATTR, "1");
             bar.addEventListener("click", onBarClick);
-            inputsRow.appendChild(bar);
+            if (lastNative && lastNative.nextSibling) {
+                targetParent.insertBefore(bar, lastNative.nextSibling);
+            } else {
+                targetParent.appendChild(bar);
+            }
             syncNativePillMetrics(inputsRow, bar);
             renderBarButtons(bar, ctx);
         } else {
+            if (bar.parentElement !== targetParent) {
+                if (lastNative && lastNative.nextSibling) targetParent.insertBefore(bar, lastNative.nextSibling);
+                else targetParent.appendChild(bar);
+            }
             syncNativePillMetrics(inputsRow, bar);
         }
 
