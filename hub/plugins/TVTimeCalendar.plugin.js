@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.6
+ * @version 3.3.7
  * @author iiMBdr
  * @default true
- * @changelog Added right-click menu on Recently Logged items to hide a movie, show, or individual episode entry from Recently Logged (display-only, preserving watched counts and plays) with one-click Restore.
+ * @changelog Made Trakt Status / Watch Date popover close instantaneously on selection with non-blocking floating toast feedback, removed blocking full-screen backdrop so scrolling is never locked, and added measured viewport clamping so the popup never clips out of frame.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4618,8 +4618,39 @@
                 z-index: 2147483644;
                 pointer-events: none;
             }
-            #tvtc-status-popover-host.is-open {
-                pointer-events: auto;
+            #tvtc-global-toast {
+                position: fixed;
+                right: 20px;
+                bottom: 22px;
+                z-index: 2147483645;
+                max-width: min(360px, calc(100vw - 40px));
+                padding: 10px 15px;
+                border-radius: 14px;
+                background: rgba(15, 13, 30, 0.88);
+                backdrop-filter: blur(18px) saturate(160%);
+                -webkit-backdrop-filter: blur(18px) saturate(160%);
+                border: 1px solid rgba(164, 128, 242, 0.42);
+                box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+                color: #f4f3fa;
+                font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif;
+                font-size: 12.5px;
+                font-weight: 600;
+                pointer-events: none;
+                opacity: 0;
+                transform: translateY(8px);
+                transition: opacity 0.16s ease, transform 0.16s ease;
+            }
+            #tvtc-global-toast.is-show {
+                opacity: 1;
+                transform: translateY(0);
+            }
+            #tvtc-global-toast.is-success {
+                border-color: rgba(52, 211, 153, 0.55);
+                color: #a7f3d0;
+            }
+            #tvtc-global-toast.is-error {
+                border-color: rgba(251, 113, 133, 0.58);
+                color: #fecdd3;
             }
             #tvtc-detail-modal-host {
                 position: fixed;
@@ -14256,6 +14287,7 @@
         open: false,
         route: null,
         imdb: "",
+        anchorEl: null,
         anchorRect: null,
         anchorPoint: null,
         posterMeta: null,
@@ -14280,10 +14312,31 @@
         statusPopState.dateStep = "";
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
+        statusPopState.anchorEl = null;
+        statusPopState.anchorRect = null;
         statusPopState.anchorPoint = null;
         statusPopState.posterMeta = null;
         if (statusPopHost) statusPopHost.classList.remove("is-open");
         if (statusPopShadow) statusPopShadow.innerHTML = "";
+    }
+
+    let globalToastTimer = null;
+    function showGlobalTraktToast(message, type = "info", durationMs = 2800) {
+        ensureGlobalStyle();
+        let el = document.getElementById("tvtc-global-toast");
+        if (!el && document.body) {
+            el = document.createElement("div");
+            el.id = "tvtc-global-toast";
+            document.body.appendChild(el);
+        }
+        if (!el) return;
+        if (globalToastTimer) clearTimeout(globalToastTimer);
+        el.textContent = String(message || "");
+        el.className = type === "success" ? "is-success" : type === "error" ? "is-error" : "";
+        requestAnimationFrame(() => el.classList.add("is-show"));
+        globalToastTimer = setTimeout(() => {
+            el.classList.remove("is-show");
+        }, durationMs);
     }
 
     function ensureStatusPopoverHost() {
@@ -14293,6 +14346,26 @@
         statusPopHost.id = "tvtc-status-popover-host";
         statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
         document.body.appendChild(statusPopHost);
+
+        document.addEventListener("mousedown", (e) => {
+            if (!statusPopState.open) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+            if (path.includes(statusPopHost)) return;
+            if (statusPopState.anchorEl && path.includes(statusPopState.anchorEl)) return;
+            closeDetailStatusPopover();
+        }, true);
+        window.addEventListener("wheel", (e) => {
+            if (!statusPopState.open) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+            if (path.includes(statusPopHost)) return;
+            closeDetailStatusPopover();
+        }, { passive: true, capture: true });
+        window.addEventListener("resize", () => {
+            if (statusPopState.open) renderDetailStatusPopover();
+        });
+        window.addEventListener("hashchange", () => {
+            if (statusPopState.open) closeDetailStatusPopover();
+        });
 
         statusPopShadow.addEventListener("input", (e) => {
             const t = e.target;
@@ -14304,7 +14377,7 @@
         statusPopShadow.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
-            if (target.classList.contains("sp-backdrop") || target.closest("[data-sp-close]")) {
+            if (target.closest("[data-sp-close]")) {
                 e.stopPropagation();
                 closeDetailStatusPopover();
                 return;
@@ -14382,33 +14455,24 @@
                 }
 
                 const stepAction = statusPopState.dateStep;
-                const isStandalone = statusPopState.standalonePicker;
                 const metaHint = statusPopState.posterMeta;
-                statusPopState.busy = `log:${mode}`;
-                statusPopState.error = "";
-                statusPopState.message = "";
-                renderDetailStatusPopover();
+                const titlePrefix = metaHint?.title ? `${metaHint.title} · ` : "";
+
+                // Close popup IMMEDIATELY so scrolling & browsing stay 100% responsive
+                closeDetailStatusPopover();
+                showGlobalTraktToast(`${titlePrefix}Syncing to Trakt (${suffix})…`, "info", 2200);
+
                 try {
                     if (stepAction === "complete") {
                         const count = await traktMarkShowCompleted(imdb, watchedAtValue, metaHint);
-                        statusPopState.message = `Marked ${count} aired episodes watched (${suffix})`;
+                        showGlobalTraktToast(`${titlePrefix}Marked ${count} episodes watched (${suffix})`, "success", 3200);
                     } else {
                         await traktToggleMovieWatched(imdb, true, watchedAtValue, metaHint);
-                        statusPopState.message = `Marked watched on Trakt (${suffix})`;
-                    }
-                    if (isStandalone) {
-                        setTimeout(() => {
-                            if (statusPopState.open && statusPopState.standalonePicker) closeDetailStatusPopover();
-                        }, 1150);
-                    } else {
-                        statusPopState.dateStep = "";
-                        statusPopState.customDateOpen = false;
+                        showGlobalTraktToast(`${titlePrefix}Marked watched on Trakt (${suffix})`, "success", 2800);
                     }
                 } catch (err) {
-                    statusPopState.error = err?.message || "Trakt action failed";
+                    showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3800);
                 } finally {
-                    statusPopState.busy = "";
-                    renderDetailStatusPopover();
                     syncDetailStatusButton();
                 }
                 return;
@@ -14419,6 +14483,7 @@
             e.stopPropagation();
             const action = actBtn.getAttribute("data-sp-action");
             const imdb = statusPopState.imdb;
+            const mediaType = statusPopState.route?.type || "series";
             if (!imdb) return;
 
             if (action === "movie-watch" || action === "complete") {
@@ -14431,39 +14496,38 @@
                 return;
             }
 
-            statusPopState.busy = action;
-            statusPopState.error = "";
-            statusPopState.message = "";
-            renderDetailStatusPopover();
+            // Close immediately on one-click status actions too so scrolling is never locked
+            closeDetailStatusPopover();
+            showGlobalTraktToast("Updating Trakt…", "info", 1800);
 
             try {
                 if (action === "watchlist-add") {
-                    await traktToggleWatchlist(imdb, statusPopState.route?.type || "series", true);
-                    statusPopState.message =
-                        statusPopState.route?.type === "movie"
-                            ? "Added to Watchlist on Trakt"
-                            : "Added to Watchlist · Upcoming episodes will appear in Calendar";
+                    await traktToggleWatchlist(imdb, mediaType, true);
+                    showGlobalTraktToast(
+                        mediaType === "movie"
+                            ? "Added to Trakt Watchlist"
+                            : "Added to Watchlist · Upcoming episodes synced",
+                        "success"
+                    );
                 } else if (action === "watchlist-remove") {
-                    await traktToggleWatchlist(imdb, statusPopState.route?.type || "series", false);
-                    statusPopState.message = "Removed from Trakt Watchlist";
+                    await traktToggleWatchlist(imdb, mediaType, false);
+                    showGlobalTraktToast("Removed from Trakt Watchlist", "info");
                 } else if (action === "resume") {
                     await traktResumeShow(imdb);
-                    statusPopState.message = "Moved to Continue Watching on Trakt";
+                    showGlobalTraktToast("Moved to Continue Watching on Trakt", "success");
                 } else if (action === "drop") {
                     await traktDropShow(imdb);
-                    statusPopState.message = "Moved to Dropped Shows on Trakt";
+                    showGlobalTraktToast("Moved to Dropped Shows on Trakt", "info");
                 } else if (action === "unwatch") {
                     await traktMarkShowUnwatched(imdb);
-                    statusPopState.message = "Removed from Trakt watch history";
+                    showGlobalTraktToast("Removed from Trakt watch history", "info");
                 } else if (action === "movie-unwatch") {
                     await traktToggleMovieWatched(imdb, false);
-                    statusPopState.message = "Removed movie from Trakt history";
+                    showGlobalTraktToast("Removed movie from Trakt history", "info");
                 }
             } catch (err) {
-                statusPopState.error = err?.message || "Trakt action failed";
+                showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3600);
             } finally {
-                statusPopState.busy = "";
-                renderDetailStatusPopover();
                 syncDetailStatusButton();
             }
         });
@@ -14472,21 +14536,15 @@
     function renderDetailStatusPopover() {
         if (!statusPopShadow || !statusPopState.open || !statusPopState.route) return;
         const r = statusPopState.route;
-        const rect = statusPopState.anchorRect;
+        const rect =
+            statusPopState.anchorEl && statusPopState.anchorEl.isConnected
+                ? statusPopState.anchorEl.getBoundingClientRect()
+                : statusPopState.anchorRect;
         const connected = isTraktConnected();
         const st = getCachedTraktTitleStatus(statusPopState.imdb || r.imdb, r.type);
 
         const popW = statusPopState.dateStep ? 314 : 290;
         const pt = statusPopState.anchorPoint;
-        let left = pt
-            ? pt.x
-            : rect
-              ? rect.left + rect.width / 2 - popW / 2
-              : window.innerWidth / 2 - popW / 2;
-        left = Math.max(16, Math.min(window.innerWidth - popW - 16, left));
-        const posStyle = pt
-            ? `left: ${Math.round(left)}px; top: ${Math.round(Math.max(16, Math.min(pt.y, window.innerHeight - (statusPopState.customDateOpen ? 390 : 310))))}px;`
-            : `left: ${Math.round(left)}px; bottom: ${Math.round(rect ? Math.max(16, window.innerHeight - rect.top + 12) : 90)}px;`;
 
         const pillColor =
             st.kind === "done"
@@ -14600,23 +14658,29 @@
 
         statusPopShadow.innerHTML = `
             <style>
-                :host { all: initial; font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif; color: #f4f4f8; }
+                :host { all: initial; font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif; color: #f4f4f8; pointer-events: none; }
                 *, *::before, *::after { box-sizing: border-box; }
-                .sp-backdrop { position: fixed; inset: 0; background: transparent; }
-                @keyframes spIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+                @keyframes spIn { from { opacity: 0; transform: translateY(4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
                 .sp-card {
                     position: fixed;
-                    ${posStyle}
+                    left: 14px;
+                    top: 14px;
                     width: ${popW}px;
+                    max-width: calc(100vw - 28px);
+                    max-height: calc(100vh - 28px);
+                    overflow-y: auto;
+                    pointer-events: auto;
                     border-radius: 16px;
-                    background: radial-gradient(280px 120px at 0% 0%, rgba(123, 91, 245, 0.16), transparent 70%), #121022;
-                    border: 1px solid rgba(164, 128, 242, 0.32);
+                    background: radial-gradient(280px 120px at 0% 0%, rgba(123, 91, 245, 0.16), transparent 70%), rgba(18, 16, 34, 0.94);
+                    backdrop-filter: blur(22px) saturate(160%);
+                    -webkit-backdrop-filter: blur(22px) saturate(160%);
+                    border: 1px solid rgba(164, 128, 242, 0.34);
                     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
                     padding: 14px;
                     display: flex;
                     flex-direction: column;
                     gap: 10px;
-                    animation: spIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+                    animation: spIn 120ms cubic-bezier(0.16, 1, 0.3, 1);
                 }
                 .sp-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
                 .sp-hd-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -14670,23 +14734,48 @@
                 .sp-msg { font-size: 11.5px; color: #6ee7b7; padding: 6px 9px; border-radius: 8px; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.3); }
                 .sp-err { font-size: 11.5px; color: #fecaca; padding: 6px 9px; border-radius: 8px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); }
             </style>
-            <div class="sp-backdrop">
-                <div class="sp-card">
-                    <div class="sp-hd">
-                        <div class="sp-hd-left">
-                            ${isDateStep && !statusPopState.standalonePicker ? `<button type="button" class="sp-back" data-sp-date-back="1">← Back</button>` : ""}
-                            <span class="sp-title">${isDateStep ? "When did you watch it?" : "Trakt Status"}</span>
-                        </div>
-                        <button type="button" class="sp-x" data-sp-close="1">✕</button>
+            <div class="sp-card">
+                <div class="sp-hd">
+                    <div class="sp-hd-left">
+                        ${isDateStep && !statusPopState.standalonePicker ? `<button type="button" class="sp-back" data-sp-date-back="1">← Back</button>` : ""}
+                        <span class="sp-title">${isDateStep ? "When did you watch it?" : "Trakt Status"}</span>
                     </div>
-                    ${standaloneTitle}
-                    ${isDateStep ? "" : `<div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>`}
-                    ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
-                    ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
-                    <div class="sp-list">${actionsHtml}</div>
+                    <button type="button" class="sp-x" data-sp-close="1" data-close="1">✕</button>
                 </div>
+                ${standaloneTitle}
+                ${isDateStep ? "" : `<div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>`}
+                ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
+                ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
+                <div class="sp-list">${actionsHtml}</div>
             </div>
         `;
+
+        // Measure unscaled layout size and clamp strictly inside the viewport
+        const card = statusPopShadow.querySelector(".sp-card");
+        if (card instanceof HTMLElement) {
+            const cw = card.offsetWidth || card.getBoundingClientRect().width || popW;
+            const ch = card.offsetHeight || card.getBoundingClientRect().height || 240;
+            const pad = 14;
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            let x = pt
+                ? pt.x
+                : rect
+                  ? rect.left + rect.width / 2 - cw / 2
+                  : (vw - cw) / 2;
+            let y;
+            if (pt) {
+                y = pt.y + ch + pad <= vh ? pt.y : pt.y - ch;
+            } else if (rect) {
+                y = rect.top - ch - 10 >= pad ? rect.top - ch - 10 : rect.bottom + 10;
+            } else {
+                y = (vh - ch) / 2;
+            }
+            x = Math.max(pad, Math.min(vw - cw - pad, x));
+            y = Math.max(pad, Math.min(vh - ch - pad, y));
+            card.style.left = `${Math.round(x)}px`;
+            card.style.top = `${Math.round(y)}px`;
+        }
     }
 
     async function openDetailStatusPopover(route, anchorBtn) {
@@ -14694,6 +14783,7 @@
         statusPopState.open = true;
         statusPopState.route = route;
         statusPopState.imdb = route.imdb || "";
+        statusPopState.anchorEl = anchorBtn;
         statusPopState.anchorRect = anchorBtn.getBoundingClientRect();
         statusPopState.busy = "";
         statusPopState.message = "";
@@ -14701,6 +14791,8 @@
         statusPopState.dateStep = "";
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
+        statusPopState.anchorEl = null;
+        statusPopState.anchorRect = null;
         statusPopState.anchorPoint = null;
         statusPopState.posterMeta = null;
         statusPopState.loading = isTraktConnected();
@@ -14736,6 +14828,7 @@
             statusPopState.open = true;
             statusPopState.route = { key: `${mediaType}:${opts.imdb}`, type: mediaType, imdb: opts.imdb };
             statusPopState.imdb = String(opts.imdb);
+            statusPopState.anchorEl = null;
             statusPopState.anchorRect = null;
             statusPopState.anchorPoint = {
                 x: Number.isFinite(opts.x) ? opts.x : window.innerWidth / 2 - 157,

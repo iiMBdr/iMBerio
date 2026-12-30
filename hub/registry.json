@@ -80,11 +80,11 @@
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
-      "version": "3.3.6",
+      "version": "3.3.7",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/tvtime-calendar.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
-      "sha256": "c8556f7cca8d691d04e2e5d35d8e3f326b88efff3ef29a64ef112b1ebe836dfe",
+      "sha256": "90018e036fd28079746332e5996d7018811221646b19d041ece01e4e9c60a659",
       "default": true
     },
     {
