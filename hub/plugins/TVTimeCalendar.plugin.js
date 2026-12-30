@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.9
+ * @version 3.4.0
  * @author iiMBdr
  * @default true
- * @changelog Preserved horizontal scrollLeft on every tier list strip across drag-and-drop and re-renders, and exposed TVTimeCalendarTierBridge for right-click "Add to Tier" poster submenu.
+ * @changelog Added pill-shaped Shows / Movies tabs inside every tier list with automatic type sorting on add or drag-and-drop, persistent per-tier default tab memory (leave a tier on Movies or Shows to make it default), and per-tab scroll preservation.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -192,7 +192,8 @@
                           : `https://images.metahub.space/poster/small/${it.imdb}/img`,
                   }))
                 : [];
-            out.push({ id, name, kind, tier, color, items });
+            const defaultTab = item.defaultTab === "movie" || item.defaultTab === "series" ? item.defaultTab : "";
+            out.push({ id, name, kind, tier, color, defaultTab, items });
         }
         return out;
     }
@@ -294,6 +295,7 @@
         editingStatsLayout: false,
         listModal: null,
         pickerModal: null,
+        friendListTabs: {}, // listId -> "series" | "movie" (read-only friend view tab overrides)
         expandedUpcomingShows: new Set(),
         dragStatId: null,
         heroInsightsExpanded: false,
@@ -7320,6 +7322,57 @@
             align-items: center;
             gap: 10px;
             min-width: 0;
+            flex-wrap: wrap;
+        }
+        .clist-type-tabs {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            padding: 2px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            flex-shrink: 0;
+        }
+        .clist-type-tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            height: 24px;
+            padding: 0 10px;
+            border-radius: 999px;
+            border: 0;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.62);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+            white-space: nowrap;
+        }
+        .clist-type-tab:hover:not(.active) {
+            color: rgba(255, 255, 255, 0.92);
+            background: rgba(255, 255, 255, 0.07);
+        }
+        .clist-type-tab.active {
+            background: linear-gradient(135deg, #7b5bf5, #9f7aea);
+            color: #ffffff;
+            box-shadow: 0 2px 10px rgba(123, 91, 245, 0.36);
+        }
+        .clist-type-tab.is-drop-dest {
+            background: rgba(52, 211, 153, 0.28);
+            color: #a7f3d0;
+            box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.72);
+        }
+        .clist-type-tab-num {
+            font-size: 10px;
+            font-weight: 700;
+            opacity: 0.78;
+            font-variant-numeric: tabular-nums;
+        }
+        .clist-type-tab.active .clist-type-tab-num {
+            opacity: 0.96;
         }
         .clist-tier-badge {
             min-width: 34px;
@@ -9075,6 +9128,25 @@
         return `<span class="hi-code-chip">${escapeHtml(String(code || "").toUpperCase())}</span>`;
     }
 
+    function resolveListActiveTab(list, readOnly = false) {
+        if (readOnly && list?.id && state.friendListTabs[list.id]) {
+            return state.friendListTabs[list.id];
+        }
+        if (list?.defaultTab === "movie" || list?.defaultTab === "series") {
+            return list.defaultTab;
+        }
+        const items = Array.isArray(list?.items) ? list.items : [];
+        let movies = 0;
+        let series = 0;
+        for (const it of items) {
+            if (it?.type === "movie") movies++;
+            else series++;
+        }
+        if (movies > 0 && series === 0) return "movie";
+        if (series > 0 && movies === 0) return "series";
+        return movies > series ? "movie" : "series";
+    }
+
     function renderListsSection(lists = customLists, readOnly = false, username = "", showsRef = state.shows) {
         const safeLists = Array.isArray(lists) ? lists : [];
         const totalItems = safeLists.reduce((sum, l) => sum + (Array.isArray(l.items) ? l.items.length : 0), 0);
@@ -9113,12 +9185,24 @@
                                             ? `<span class="clist-tier-badge" style="background:${escapeHtml(list.color)}">${escapeHtml(list.tier || "S")}</span>`
                                             : `<span class="clist-custom-dot" style="background:${escapeHtml(list.color)}"></span>`;
                                     const items = Array.isArray(list.items) ? list.items : [];
+                                    const seriesItems = items.filter((it) => it.type !== "movie");
+                                    const movieItems = items.filter((it) => it.type === "movie");
+                                    const activeTab = resolveListActiveTab(list, readOnly);
+                                    const visibleItems = activeTab === "movie" ? movieItems : seriesItems;
                                     return `
-                                        <div class="clist-card" data-clist-key="${escapeHtml(list.id)}"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
+                                        <div class="clist-card" data-clist-key="${escapeHtml(list.id)}" data-active-tab="${activeTab}"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
                                             <div class="clist-card-head">
                                                 <div class="clist-card-left">
                                                     ${badge}
                                                     <span class="clist-name">${escapeHtml(list.name)}</span>
+                                                    <div class="clist-type-tabs" role="tablist" aria-label="Shows or Movies">
+                                                        <button type="button" role="tab" aria-selected="${activeTab === "series" ? "true" : "false"}" class="clist-type-tab ${activeTab === "series" ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|series|${readOnly ? "1" : "0"}" data-tab-type="series">
+                                                            <span>Shows</span><span class="clist-type-tab-num">${seriesItems.length}</span>
+                                                        </button>
+                                                        <button type="button" role="tab" aria-selected="${activeTab === "movie" ? "true" : "false"}" class="clist-type-tab ${activeTab === "movie" ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|movie|${readOnly ? "1" : "0"}" data-tab-type="movie">
+                                                            <span>Movies</span><span class="clist-type-tab-num">${movieItems.length}</span>
+                                                        </button>
+                                                    </div>
                                                     <span class="clist-count">${items.length} ${items.length === 1 ? "title" : "titles"}</span>
                                                 </div>
                                                 ${
@@ -9134,9 +9218,9 @@
                                                 }
                                             </div>
                                             ${
-                                                items.length
+                                                visibleItems.length
                                                     ? `<div class="clist-strip">
-                                                        ${items
+                                                        ${visibleItems
                                                             .map((it) => {
                                                                 let progHtml = "";
                                                                 if (it.type === "movie") {
@@ -9194,8 +9278,8 @@
                                                             .join("")}
                                                     </div>`
                                                     : `<div class="clist-empty-row">
-                                                        <span>No titles in this list yet.</span>
-                                                        ${readOnly ? "" : `<button type="button" class="mini-link" style="color:#c4b5fd" data-open-picker="${escapeHtml(list.id)}">+ Add show or movie</button>`}
+                                                        <span>No ${activeTab === "movie" ? "movies" : "shows"} in this ${list.kind === "tier" ? "tier" : "list"} yet.</span>
+                                                        ${readOnly ? "" : `<button type="button" class="mini-link" style="color:#c4b5fd" data-open-picker="${escapeHtml(list.id)}" data-picker-default-type="${activeTab}">+ Add ${activeTab === "movie" ? "movie" : "show"}</button>`}
                                                     </div>`
                                             }
                                         </div>
@@ -10876,8 +10960,9 @@
         shadowRoot.querySelectorAll(".clist-card").forEach((cardEl, idx) => {
             const stripEl = cardEl.querySelector(".clist-strip");
             if (!stripEl || stripEl.scrollLeft <= 0) return;
-            const key = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
-            map.set(key, stripEl.scrollLeft);
+            const idKey = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
+            const tabKey = cardEl.getAttribute("data-active-tab") || "series";
+            map.set(`${idKey}|${tabKey}`, stripEl.scrollLeft);
         });
         return map;
     }
@@ -10885,8 +10970,9 @@
     function restoreStripScrolls(map) {
         if (!shadowRoot || !map || map.size === 0) return;
         shadowRoot.querySelectorAll(".clist-card").forEach((cardEl, idx) => {
-            const key = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
-            const savedLeft = map.get(key);
+            const idKey = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
+            const tabKey = cardEl.getAttribute("data-active-tab") || "series";
+            const savedLeft = map.get(`${idKey}|${tabKey}`);
             if (typeof savedLeft === "number" && savedLeft > 0) {
                 const stripEl = cardEl.querySelector(".clist-strip");
                 if (stripEl) stripEl.scrollLeft = savedLeft;
@@ -11267,6 +11353,13 @@
             const grabOffsetX = startX - itemRect.left;
             const grabOffsetY = startY - itemRect.top;
 
+            const dragMediaType = type === "movie" ? "movie" : "series";
+            const clearDropHighlights = (card) => {
+                if (!card) return;
+                card.classList.remove("is-drop-target");
+                card.querySelectorAll(".clist-type-tab.is-drop-dest").forEach((t) => t.classList.remove("is-drop-dest"));
+            };
+
             const updateDropTarget = (cx, cy) => {
                 const cards = Array.from(shadowRoot.querySelectorAll(".clist-card[data-clist-id]"));
                 let hitCard = null;
@@ -11279,7 +11372,7 @@
                 }
 
                 if (currentTargetCard && currentTargetCard !== hitCard) {
-                    currentTargetCard.classList.remove("is-drop-target");
+                    clearDropHighlights(currentTargetCard);
                 }
                 currentTargetCard = hitCard;
                 if (!hitCard) {
@@ -11290,6 +11383,14 @@
 
                 hitCard.classList.add("is-drop-target");
                 currentTargetListId = hitCard.getAttribute("data-clist-id");
+
+                const dstTab = hitCard.getAttribute("data-active-tab") || "series";
+                if (dstTab !== dragMediaType) {
+                    currentInsertIdx = -1;
+                    if (caretEl) caretEl.style.display = "none";
+                    hitCard.querySelector(`.clist-type-tab[data-tab-type="${dragMediaType}"]`)?.classList.add("is-drop-dest");
+                    return;
+                }
 
                 const strip = hitCard.querySelector(".clist-strip");
                 if (!strip) {
@@ -11400,7 +11501,7 @@
                 window.removeEventListener("pointercancel", onCancel, true);
                 window.removeEventListener("keydown", onEscCancel, true);
                 itemEl.classList.remove("is-drag-source");
-                if (currentTargetCard) currentTargetCard.classList.remove("is-drop-target");
+                clearDropHighlights(currentTargetCard);
                 ghostEl?.remove();
                 caretEl?.remove();
                 if (active) {
@@ -11452,12 +11553,38 @@
                 const fromIdx = srcList.items.findIndex((x) => x.imdb === imdb && x.type === type);
                 if (fromIdx === -1) return;
 
+                const countTypedBefore = (arr, rawIdx, mediaType) => {
+                    let count = 0;
+                    for (let i = 0; i < rawIdx && i < arr.length; i++) {
+                        if ((arr[i].type === "movie" ? "movie" : "series") === mediaType) count++;
+                    }
+                    return count;
+                };
+
+                const insertIntoTypedSlot = (arr, item, slotIdx) => {
+                    const mediaType = item.type === "movie" ? "movie" : "series";
+                    if (slotIdx < 0) {
+                        arr.push(item);
+                        return;
+                    }
+                    let seen = 0;
+                    for (let i = 0; i < arr.length; i++) {
+                        if ((arr[i].type === "movie" ? "movie" : "series") !== mediaType) continue;
+                        if (seen === slotIdx) {
+                            arr.splice(i, 0, item);
+                            return;
+                        }
+                        seen++;
+                    }
+                    arr.push(item);
+                };
+
                 if (srcListId === dstListId) {
-                    const adjustedIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx;
-                    if (adjustedIdx === fromIdx) return;
+                    const fromTypedIdx = countTypedBefore(srcList.items, fromIdx, dragMediaType);
+                    const adjustedSlot = insertIdx > fromTypedIdx ? insertIdx - 1 : insertIdx;
+                    if (insertIdx < 0 || adjustedSlot === fromTypedIdx) return;
                     const [moved] = srcList.items.splice(fromIdx, 1);
-                    const bounded = Math.max(0, Math.min(srcList.items.length, adjustedIdx));
-                    srcList.items.splice(bounded, 0, moved);
+                    insertIntoTypedSlot(srcList.items, moved, Math.max(0, adjustedSlot));
                     saveCustomLists();
                     render();
                     notifySnapshotUpdated();
@@ -11466,17 +11593,18 @@
 
                 const [moved] = srcList.items.splice(fromIdx, 1);
                 const dupIdx = dstList.items.findIndex((x) => x.imdb === moved.imdb && x.type === moved.type);
-                let targetIdx = insertIdx;
+                let targetSlot = insertIdx;
                 if (dupIdx !== -1) {
+                    const dupTypedIdx = countTypedBefore(dstList.items, dupIdx, dragMediaType);
                     dstList.items.splice(dupIdx, 1);
-                    if (dupIdx < targetIdx) targetIdx -= 1;
+                    if (targetSlot >= 0 && dupTypedIdx < targetSlot) targetSlot -= 1;
                 }
-                const bounded = Math.max(0, Math.min(dstList.items.length, targetIdx));
-                dstList.items.splice(bounded, 0, moved);
+                insertIntoTypedSlot(dstList.items, moved, targetSlot);
                 saveCustomLists();
                 render();
                 notifySnapshotUpdated();
-                showToast(`Moved "${moved.title}" → ${dstList.name}`, "info");
+                const tabLabel = dragMediaType === "movie" ? "Movies" : "Shows";
+                showToast(`Moved "${moved.title}" → ${dstList.name} (${tabLabel})`, "info");
             };
 
             window.addEventListener("pointermove", onMove, true);
@@ -11828,10 +11956,31 @@
                 return;
             }
 
+            const clistTabBtn = target.closest("[data-clist-tab]");
+            if (clistTabBtn) {
+                e.stopPropagation();
+                const [listId, nextTab, isRo] = String(clistTabBtn.getAttribute("data-clist-tab") || "").split("|");
+                if (listId && (nextTab === "series" || nextTab === "movie")) {
+                    if (isRo === "1") {
+                        state.friendListTabs[listId] = nextTab;
+                        render();
+                    } else {
+                        const list = customLists.find((l) => l.id === listId);
+                        if (list) {
+                            list.defaultTab = nextTab;
+                            saveCustomLists();
+                            render();
+                        }
+                    }
+                }
+                return;
+            }
+
             const openPickerBtn = target.closest("[data-open-picker]");
             if (openPickerBtn) {
                 e.stopPropagation();
                 const listId = openPickerBtn.getAttribute("data-open-picker");
+                const defaultType = openPickerBtn.getAttribute("data-picker-default-type");
                 state.pickerModal = {
                     listId,
                     source: "public",
@@ -11840,7 +11989,7 @@
                     yearFilter: "",
                     hideRanked: false,
                     query: "",
-                    typeFilter: "all",
+                    typeFilter: defaultType === "movie" || defaultType === "series" ? defaultType : "all",
                     statusFilter: "all",
                     publicItems: [],
                     publicSkip: 0,
