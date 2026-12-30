@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.8
+ * @version 3.3.0
  * @author iiMBdr
  * @default true
- * @changelog Merged Detail page Trakt Comments and Trakt Status into one native pill group matching Library/Watched, eliminated hover-lift compositor ghost shadows on Trailer, and wired Stremio's native purple hover tooltips.
+ * @changelog Added Friend Taste Match % card with shared favorites and unseen picks, Shareable Tier List PNG Export (downloads + copies to clipboard), persistent Offline Trakt Write Queue with auto-flush, and after-9PM Streak Saver pulse.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -25,6 +25,7 @@
         LIKED_COMMENTS: "tvtc_liked_comments_v1",
         DROPPED_SHOWS: "tvtc_dropped_shows_v1",
         STREAK_CACHE: "tvtc_streak_v1",
+        OFFLINE_QUEUE: "tvtc_offline_queue_v1",
     };
 
     const DEFAULT_STATS_ORDER = [
@@ -107,6 +108,8 @@
         star: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
         flame: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>`,
         award: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>`,
+        download: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+        sparkles: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>`,
     };
 
     // -------------------- Storage & State --------------------
@@ -1173,6 +1176,9 @@
             };
             location.hash = "#/calendar";
             render();
+            if (!state.shows.length && !state.loading) {
+                void loadCalendarData(false);
+            }
         },
         cacheSnapshot(pub, snapshot, meta = {}) {
             try {
@@ -1445,27 +1451,163 @@
         }
     }
 
-    async function traktFetchRaw(path, options = {}, retried = false) {
+    // -------------------- Offline Trakt Write Queue --------------------
+    const MAX_OFFLINE_QUEUE = 100;
+    const MAX_QUEUE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+    let offlineTraktQueue = (() => {
+        const raw = readJSON(STORAGE_KEYS.OFFLINE_QUEUE, []);
+        if (!Array.isArray(raw)) return [];
+        const cutoff = Date.now() - MAX_QUEUE_AGE_MS;
+        return raw.filter((item) => item && typeof item.path === "string" && typeof item.method === "string" && Number(item.queuedAt || 0) > cutoff).slice(-MAX_OFFLINE_QUEUE);
+    })();
+    let offlineQueueFlushing = false;
+
+    function saveOfflineTraktQueue() {
+        writeJSON(STORAGE_KEYS.OFFLINE_QUEUE, offlineTraktQueue.slice(-MAX_OFFLINE_QUEUE));
+    }
+
+    function isQueueableTraktWrite(path, method) {
+        const m = String(method || "GET").toUpperCase();
+        if (m !== "POST" && m !== "PUT" && m !== "DELETE") return false;
+        return /^\/(sync|users\/hidden|scrobble)\b/i.test(path) || /^\/comments\/\d+\/like$/i.test(path);
+    }
+
+    function enqueueOfflineTraktWrite(path, options = {}) {
+        const method = String(options.method || "POST").toUpperCase();
+        const body = typeof options.body === "string" ? options.body : null;
+        const sig = `${method}|${path}|${body || ""}`;
+        const existingIdx = offlineTraktQueue.findIndex((it) => `${it.method}|${it.path}|${it.body || ""}` === sig);
+        if (existingIdx !== -1) {
+            offlineTraktQueue[existingIdx].queuedAt = Date.now();
+        } else {
+            offlineTraktQueue.push({
+                id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                path,
+                method,
+                body,
+                queuedAt: Date.now(),
+                attempts: 0,
+            });
+            if (offlineTraktQueue.length > MAX_OFFLINE_QUEUE) {
+                offlineTraktQueue = offlineTraktQueue.slice(-MAX_OFFLINE_QUEUE);
+            }
+        }
+        saveOfflineTraktQueue();
+        if (isCalendarRoute() && shadowRoot) render();
+        return offlineTraktQueue.length;
+    }
+
+    async function flushOfflineTraktQueue(manual = false) {
+        if (offlineQueueFlushing || !offlineTraktQueue.length || !isTraktConnected()) return 0;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            if (manual) showToast("Still offline — Trakt updates will sync automatically when reconnected", "info");
+            return 0;
+        }
+        offlineQueueFlushing = true;
+        let flushed = 0;
+        const cutoff = Date.now() - MAX_QUEUE_AGE_MS;
+        try {
+            const remaining = [];
+            let stopBatch = false;
+            for (const item of offlineTraktQueue) {
+                if (Number(item.queuedAt || 0) < cutoff || Number(item.attempts || 0) >= 12) continue;
+                if (stopBatch) {
+                    remaining.push(item);
+                    continue;
+                }
+                try {
+                    await traktFetchRaw(
+                        item.path,
+                        { method: item.method, body: item.body ?? undefined },
+                        false,
+                        true
+                    );
+                    flushed++;
+                } catch (err) {
+                    const msg = String(err?.message || "");
+                    if (/HTTP 4(00|04|09|22)\b/.test(msg)) {
+                        // Drop permanently invalid requests so they never block newer scrobbles
+                        continue;
+                    }
+                    item.attempts = Number(item.attempts || 0) + 1;
+                    remaining.push(item);
+                    stopBatch = true;
+                }
+            }
+            offlineTraktQueue = remaining;
+            saveOfflineTraktQueue();
+            if (flushed > 0) {
+                showToast(`Synced ${flushed} queued Trakt ${flushed === 1 ? "update" : "updates"}`, "success");
+                void refreshBackgroundStreakFromTrakt();
+                if (isCalendarRoute() && shadowRoot) render();
+            } else if (manual && offlineTraktQueue.length > 0) {
+                showToast("Could not reach Trakt right now — will retry automatically", "error");
+            }
+        } finally {
+            offlineQueueFlushing = false;
+        }
+        return flushed;
+    }
+
+    async function traktFetchRaw(path, options = {}, retried = false, skipQueue = false) {
         if (!isTraktConnected()) throw new Error("Trakt not connected");
+        const canQueue = !skipQueue && !options._skipOfflineQueue && isQueueableTraktWrite(path, options.method);
+        if (canQueue && typeof navigator !== "undefined" && navigator.onLine === false) {
+            const pendingCount = enqueueOfflineTraktWrite(path, options);
+            showToast(`Offline — queued Trakt update (${pendingCount} pending)`, "info");
+            return new Response(JSON.stringify({ queued: true }), {
+                status: 202,
+                headers: { "Content-Type": "application/json" },
+            });
+        }
         await refreshTraktTokenIfNeeded(false);
-        const resp = await fetch(`${TRAKT_API}${path}`, {
-            ...options,
-            headers: {
-                ...traktHeaders(true),
-                ...(options.headers || {}),
-            },
-        });
+        let resp;
+        try {
+            resp = await fetch(`${TRAKT_API}${path}`, {
+                ...options,
+                headers: {
+                    ...traktHeaders(true),
+                    ...(options.headers || {}),
+                },
+            });
+        } catch (netErr) {
+            if (canQueue) {
+                const pendingCount = enqueueOfflineTraktWrite(path, options);
+                showToast(`Network issue — queued Trakt update (${pendingCount} pending)`, "info");
+                return new Response(JSON.stringify({ queued: true }), {
+                    status: 202,
+                    headers: { "Content-Type": "application/json" },
+                });
+            }
+            throw netErr;
+        }
         if (resp.status === 401 && !retried && traktConfig.refreshToken) {
             const ok = await refreshTraktTokenIfNeeded(true);
-            if (ok) return traktFetchRaw(path, options, true);
+            if (ok) return traktFetchRaw(path, options, true, skipQueue);
         }
         if (resp.status === 429) {
             const retryAfterSec = Math.max(1, Number(resp.headers.get("Retry-After") || 5));
             if (!retried && retryAfterSec <= 4) {
                 await new Promise((r) => setTimeout(r, retryAfterSec * 1000 + 250));
-                return traktFetchRaw(path, options, true);
+                return traktFetchRaw(path, options, true, skipQueue);
+            }
+            if (canQueue) {
+                const pendingCount = enqueueOfflineTraktWrite(path, options);
+                showToast(`Trakt rate-limited — queued update (${pendingCount} pending)`, "info");
+                return new Response(JSON.stringify({ queued: true }), {
+                    status: 202,
+                    headers: { "Content-Type": "application/json" },
+                });
             }
             throw new Error(`Trakt rate limit (HTTP 429) — wait ${retryAfterSec}s and click Refresh`);
+        }
+        if (resp.status >= 500 && canQueue) {
+            const pendingCount = enqueueOfflineTraktWrite(path, options);
+            showToast(`Trakt temporarily unavailable — queued update (${pendingCount} pending)`, "info");
+            return new Response(JSON.stringify({ queued: true }), {
+                status: 202,
+                headers: { "Content-Type": "application/json" },
+            });
         }
         if (!resp.ok) {
             let detail = "";
@@ -4273,6 +4415,18 @@
                 height: 20px;
                 display: block;
                 flex: none;
+            }
+            @keyframes tvtcStreakPulse {
+                0%, 100% { filter: drop-shadow(0 0 3px rgba(251, 191, 36, 0.45)); transform: scale(1); }
+                50% { filter: drop-shadow(0 0 9px rgba(245, 158, 11, 0.92)); transform: scale(1.06); }
+            }
+            .tvtc-streak-badge.tvtc-streak-at-risk {
+                color: #fbbf24 !important;
+                opacity: 0.94 !important;
+                animation: tvtcStreakPulse 2.1s ease-in-out infinite;
+            }
+            .tvtc-streak-badge.tvtc-streak-at-risk:hover {
+                opacity: 1 !important;
             }
         `;
         document.head.appendChild(st);
@@ -7376,6 +7530,177 @@
             gap: 10px;
         }
         .show-group-right .ep-banner-date-box { text-align: right; align-items: flex-end; }
+
+        /* Offline Trakt Sync Queue Pill */
+        .btn-queue {
+            border-color: rgba(251, 191, 36, 0.45) !important;
+            background: rgba(251, 191, 36, 0.12) !important;
+            color: #fde68a !important;
+        }
+        .btn-queue:hover {
+            background: rgba(251, 191, 36, 0.22) !important;
+            border-color: rgba(251, 191, 36, 0.72) !important;
+        }
+        .queue-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #fbbf24;
+            box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+            flex: none;
+        }
+
+        /* Friend Taste Match % Card */
+        .tm-card {
+            margin-bottom: 18px;
+            padding: 18px 20px;
+            border-radius: 18px;
+            background: linear-gradient(135deg, rgba(139, 92, 246, 0.14), rgba(32, 30, 55, 0.94) 55%, rgba(25, 23, 44, 0.98));
+            border: 1px solid rgba(164, 128, 242, 0.28);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+        }
+        .tm-top {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            flex-wrap: wrap;
+        }
+        .tm-ring-wrap {
+            position: relative;
+            width: 74px;
+            height: 74px;
+            flex: none;
+            display: grid;
+            place-items: center;
+        }
+        .tm-ring-svg {
+            width: 74px;
+            height: 74px;
+            transform: rotate(-90deg);
+        }
+        .tm-ring-bg {
+            fill: none;
+            stroke: rgba(255, 255, 255, 0.09);
+            stroke-width: 6.5;
+        }
+        .tm-ring-fg {
+            fill: none;
+            stroke: #a78bfa;
+            stroke-width: 6.5;
+            stroke-linecap: round;
+        }
+        .tm-ring-val {
+            position: absolute;
+            font-size: 17px;
+            font-weight: 800;
+            color: #fff;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.02em;
+        }
+        .tm-summary {
+            flex: 1;
+            min-width: 220px;
+        }
+        .tm-kicker {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #c4b5fd;
+        }
+        .tm-headline {
+            margin-top: 4px;
+            font-size: 18px;
+            font-weight: 800;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            flex-wrap: wrap;
+        }
+        .tm-verdict {
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 700;
+            background: rgba(139, 92, 246, 0.24);
+            border: 1px solid rgba(164, 128, 242, 0.42);
+            color: #ede9fe;
+        }
+        .tm-sub {
+            margin-top: 5px;
+            font-size: 12.5px;
+            color: var(--text-3);
+            line-height: 1.45;
+        }
+        .tm-cols {
+            margin-top: 16px;
+            padding-top: 14px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 16px;
+        }
+        .tm-col-title {
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--text-3);
+            margin-bottom: 9px;
+        }
+        .tm-strip {
+            display: flex;
+            gap: 9px;
+            overflow-x: auto;
+            padding-bottom: 3px;
+            scrollbar-width: thin;
+        }
+        .tm-item {
+            width: 72px;
+            flex: none;
+            cursor: pointer;
+            transition: transform 0.14s ease;
+        }
+        .tm-item:hover { transform: translateY(-2px); }
+        .tm-poster-box {
+            position: relative;
+            width: 72px;
+            height: 106px;
+            border-radius: 9px;
+            overflow: hidden;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .tm-poster-box img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .tm-tier-pill {
+            position: absolute;
+            top: 5px;
+            left: 5px;
+            padding: 1px 6px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: 800;
+            color: #111;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+        }
+        .tm-item-name {
+            margin-top: 5px;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-2);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
     `;
 
     // -------------------- Rendering Sections --------------------
@@ -8330,14 +8655,15 @@
                         <div class="panel-title" style="display:inline-flex;align-items:center;gap:8px;">${ICONS.list}<span>${escapeHtml(titleText)}</span></div>
                         <div class="panel-sub" style="margin-top:2px;">${safeLists.length} ${safeLists.length === 1 ? "list" : "lists"} · ${totalItems} titles</div>
                     </div>
-                    ${
-                        readOnly
-                            ? ""
-                            : `<div class="clist-head-acts">
-                                <button type="button" class="btn" data-add-tier-preset="1" title="Create S, A, B, C tier lists">${ICONS.plus}<span>Tier Preset</span></button>
-                                <button type="button" class="btn btn-solid" data-open-list-modal="create">${ICONS.plus}<span>New List</span></button>
-                            </div>`
-                    }
+                    <div class="clist-head-acts">
+                        ${totalItems > 0 ? `<button type="button" class="btn" data-export-tiers-png="${readOnly ? "friend" : "mine"}" title="Download &amp; copy Tier List PNG">${ICONS.download}<span>Export PNG</span></button>` : ""}
+                        ${
+                            readOnly
+                                ? ""
+                                : `<button type="button" class="btn" data-add-tier-preset="1" title="Create S, A, B, C tier lists">${ICONS.plus}<span>Tier Preset</span></button>
+                                   <button type="button" class="btn btn-solid" data-open-list-modal="create">${ICONS.plus}<span>New List</span></button>`
+                        }
+                    </div>
                 </div>
                 ${
                     !safeLists.length
@@ -9476,6 +9802,447 @@
         return `<div class="profile-spotlight-av"><span class="profile-spotlight-fallback">${initial}</span></div>`;
     }
 
+    function computeFriendTasteMatch(friendData) {
+        if (!friendData) return null;
+        const myMap = new Map();
+        const myTopTierSet = new Set();
+        const addTitle = (map, imdb, name, poster, type, weight = 1, tier = "", tierColor = "") => {
+            const id = String(imdb || "").trim();
+            if (!id || !id.startsWith("tt")) return;
+            const prev = map.get(id);
+            const resolvedPoster = poster || `https://images.metahub.space/poster/small/${id}/img`;
+            if (!prev) {
+                map.set(id, { imdb: id, name: name || id, poster: resolvedPoster, type: type === "movie" ? "movie" : "series", weight, tier, tierColor });
+            } else {
+                prev.weight = Math.max(prev.weight, weight);
+                if (tier && !prev.tier) {
+                    prev.tier = tier;
+                    prev.tierColor = tierColor;
+                }
+                if (name && prev.name === prev.imdb) prev.name = name;
+            }
+        };
+
+        for (const s of Array.isArray(state.shows) ? state.shows : []) {
+            if (hiddenShows.has(s.imdb)) continue;
+            addTitle(myMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)));
+        }
+        for (const m of Array.isArray(state.movies) ? state.movies : []) {
+            if (hiddenShows.has(m.imdb)) continue;
+            addTitle(myMap, m.imdb, m.name || m.title, m.poster, "movie", 2);
+        }
+        for (const m of Array.isArray(state.stats?.topMovies) ? state.stats.topMovies : []) {
+            addTitle(myMap, m.imdb, m.name, m.poster, "movie", 3);
+        }
+        for (const list of Array.isArray(customLists) ? customLists : []) {
+            const isTop = list.kind === "tier" && (list.tier === "S" || list.tier === "A");
+            for (const it of Array.isArray(list.items) ? list.items : []) {
+                if (isTop && it.imdb) myTopTierSet.add(it.imdb);
+                addTitle(myMap, it.imdb, it.title, it.poster, it.type, isTop ? 50 : 10, list.kind === "tier" ? list.tier : "", list.color || "");
+            }
+        }
+
+        const friendMap = new Map();
+        const friendTopTierList = [];
+        for (const s of Array.isArray(friendData.shows) ? friendData.shows : []) {
+            addTitle(friendMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)));
+        }
+        for (const m of Array.isArray(friendData.stats?.topMovies) ? friendData.stats.topMovies : []) {
+            addTitle(friendMap, m.imdb, m.name, m.poster, "movie", 3);
+        }
+        for (const list of Array.isArray(friendData.customLists) ? friendData.customLists : []) {
+            const isTop = list.kind === "tier" && (list.tier === "S" || list.tier === "A");
+            for (const it of Array.isArray(list.items) ? list.items : []) {
+                addTitle(friendMap, it.imdb, it.title, it.poster, it.type, isTop ? 50 : 10, list.kind === "tier" ? list.tier : "", list.color || "");
+                if (isTop && it.imdb) friendTopTierList.push(it.imdb);
+            }
+        }
+
+        if (myMap.size === 0 || friendMap.size === 0) return null;
+
+        const shared = [];
+        let sharedTopTiers = 0;
+        for (const [id, fItem] of friendMap.entries()) {
+            const mItem = myMap.get(id);
+            if (mItem) {
+                const bothTop = myTopTierSet.has(id) && (fItem.tier === "S" || fItem.tier === "A");
+                if (bothTop) sharedTopTiers++;
+                shared.push({
+                    ...fItem,
+                    score: (bothTop ? 500 : 0) + (fItem.tier === "S" || mItem.tier === "S" ? 120 : 0) + Math.min(mItem.weight, fItem.weight),
+                });
+            }
+        }
+        shared.sort((a, b) => b.score - a.score);
+
+        // Genre cosine similarity
+        const myGenres = new Map((state.stats?.topGenres || []).map((g) => [String(g.genre || "").toLowerCase(), Number(g.count || 0)]));
+        const frGenres = new Map((friendData.stats?.topGenres || []).map((g) => [String(g.genre || "").toLowerCase(), Number(g.count || 0)]));
+        let dot = 0, normA = 0, normB = 0;
+        const sharedGenreNames = [];
+        for (const [g, va] of myGenres.entries()) {
+            normA += va * va;
+            const vb = frGenres.get(g) || 0;
+            if (vb > 0) {
+                dot += va * vb;
+                sharedGenreNames.push({ name: g, weight: Math.min(va, vb) });
+            }
+        }
+        for (const vb of frGenres.values()) normB += vb * vb;
+        const genreSim = normA > 0 && normB > 0 ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+        sharedGenreNames.sort((a, b) => b.weight - a.weight);
+
+        const minSize = Math.max(1, Math.min(myMap.size, friendMap.size));
+        const unionSize = Math.max(1, myMap.size + friendMap.size - shared.length);
+        const overlapRatio = shared.length / minSize;
+        const jaccardRatio = shared.length / unionSize;
+        const titleSim = Math.min(1, overlapRatio * 0.72 + jaccardRatio * 0.28);
+        const tierBoost = Math.min(1, sharedTopTiers / 3);
+
+        const rawPct = normA > 0 && normB > 0
+            ? titleSim * 58 + genreSim * 34 + tierBoost * 8
+            : titleSim * 86 + tierBoost * 14;
+        const pct = Math.max(8, Math.min(99, Math.round(rawPct)));
+
+        // Unseen recommendations from friend's S/A tiers first, then their topShows
+        const unseen = [];
+        const seenRecIds = new Set();
+        for (const id of friendTopTierList) {
+            if (!myMap.has(id) && !seenRecIds.has(id)) {
+                const it = friendMap.get(id);
+                if (it) {
+                    seenRecIds.add(id);
+                    unseen.push(it);
+                }
+            }
+        }
+        for (const s of Array.isArray(friendData.stats?.topShows) ? friendData.stats.topShows : []) {
+            if (unseen.length >= 6) break;
+            if (s.imdb && !myMap.has(s.imdb) && !seenRecIds.has(s.imdb)) {
+                seenRecIds.add(s.imdb);
+                unseen.push({
+                    imdb: s.imdb,
+                    name: s.name,
+                    poster: s.poster || `https://images.metahub.space/poster/small/${s.imdb}/img`,
+                    type: "series",
+                    tier: "",
+                    tierColor: "",
+                });
+            }
+        }
+
+        const verdict =
+            pct >= 85 ? "Cinema Soulmates" :
+            pct >= 70 ? "Strong Match" :
+            pct >= 50 ? "Shared Vibe" :
+            pct >= 30 ? "Curious Overlap" : "Fresh Perspectives";
+
+        return {
+            pct,
+            verdict,
+            sharedCount: shared.length,
+            sharedTop: shared.slice(0, 6),
+            unseenTop: unseen.slice(0, 6),
+            topSharedGenres: sharedGenreNames.slice(0, 3).map((g) => g.name.replace(/\b\w/g, (c) => c.toUpperCase())),
+        };
+    }
+
+    function renderFriendTasteMatchCard(view) {
+        const tm = computeFriendTasteMatch(view?.data);
+        if (!tm) return "";
+        const r = 30;
+        const circ = 2 * Math.PI * r;
+        const dashOffset = circ * (1 - tm.pct / 100);
+        const renderMiniStrip = (items) =>
+            items
+                .map(
+                    (it) => `
+                    <div class="tm-item" data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
+                        <div class="tm-poster-box">
+                            <img src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                            ${it.tier ? `<span class="tm-tier-pill" style="background:${escapeHtml(it.tierColor || "#fbbf24")}">${escapeHtml(it.tier)}</span>` : ""}
+                        </div>
+                        <div class="tm-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+                    </div>`
+                )
+                .join("");
+
+        return `
+            <div class="tm-card">
+                <div class="tm-top">
+                    <div class="tm-ring-wrap">
+                        <svg class="tm-ring-svg" viewBox="0 0 74 74">
+                            <circle class="tm-ring-bg" cx="37" cy="37" r="${r}"></circle>
+                            <circle class="tm-ring-fg" cx="37" cy="37" r="${r}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
+                        </svg>
+                        <div class="tm-ring-val">${tm.pct}%</div>
+                    </div>
+                    <div class="tm-summary">
+                        <div class="tm-kicker">${ICONS.sparkles}<span>Taste Match with ${escapeHtml(view.name)}</span></div>
+                        <div class="tm-headline"><span>${tm.pct}% Compatibility</span><span class="tm-verdict">${escapeHtml(tm.verdict)}</span></div>
+                        <div class="tm-sub">${tm.sharedCount} shared ${tm.sharedCount === 1 ? "title" : "titles"}${tm.topSharedGenres.length ? ` · Top shared genres: ${escapeHtml(tm.topSharedGenres.join(", "))}` : ""}</div>
+                    </div>
+                </div>
+                ${
+                    tm.sharedTop.length || tm.unseenTop.length
+                        ? `<div class="tm-cols">
+                            ${
+                                tm.sharedTop.length
+                                    ? `<div><div class="tm-col-title">Shared Favorites (${tm.sharedCount})</div><div class="tm-strip">${renderMiniStrip(tm.sharedTop)}</div></div>`
+                                    : ""
+                            }
+                            ${
+                                tm.unseenTop.length
+                                    ? `<div><div class="tm-col-title">${escapeHtml(view.name)}'s Picks You Haven't Seen</div><div class="tm-strip">${renderMiniStrip(tm.unseenTop)}</div></div>`
+                                    : ""
+                            }
+                        </div>`
+                        : ""
+                }
+            </div>
+        `;
+    }
+
+    async function loadBitmapForCanvas(url, timeoutMs = 4500) {
+        if (!url || typeof url !== "string") return null;
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = setTimeout(() => { try { ctrl?.abort(); } catch {} }, timeoutMs);
+        try {
+            const resp = await fetch(url, { mode: "cors", signal: ctrl?.signal });
+            if (!resp.ok) return null;
+            const blob = await resp.blob();
+            if (typeof createImageBitmap === "function") {
+                return await createImageBitmap(blob);
+            }
+            return null;
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function canvasRoundRect(ctx, x, y, w, h, r) {
+        const rad = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rad, y);
+        ctx.arcTo(x + w, y, x + w, y + h, rad);
+        ctx.arcTo(x + w, y + h, x, y + h, rad);
+        ctx.arcTo(x, y + h, x, y, rad);
+        ctx.arcTo(x, y, x + w, y, rad);
+        ctx.closePath();
+    }
+
+    async function exportTierListsToPng(lists, ownerLabel) {
+        const nonEmpty = (Array.isArray(lists) ? lists : []).filter((l) => Array.isArray(l.items) && l.items.length > 0);
+        if (!nonEmpty.length) {
+            showToast("Add at least one title to export your Tier List", "info");
+            return;
+        }
+        showToast("Rendering Tier List PNG…", "info");
+
+        const W = 1280;
+        const PAD_X = 44;
+        const HEADER_H = 104;
+        const FOOTER_H = 54;
+        const CARD_PAD = 20;
+        const CARD_HEAD_H = 44;
+        const POSTER_W = 104;
+        const POSTER_H = 152;
+        const ITEM_GAP_X = 14;
+        const ITEM_LABEL_H = 26;
+        const ROW_STEP_Y = POSTER_H + ITEM_LABEL_H + 14;
+        const INNER_W = W - PAD_X * 2 - CARD_PAD * 2;
+        const PER_ROW = Math.max(1, Math.floor((INNER_W + ITEM_GAP_X) / (POSTER_W + ITEM_GAP_X)));
+
+        let totalH = HEADER_H + FOOTER_H;
+        const cardLayouts = nonEmpty.map((list) => {
+            const rows = Math.max(1, Math.ceil(list.items.length / PER_ROW));
+            const h = CARD_PAD + CARD_HEAD_H + rows * ROW_STEP_Y + CARD_PAD - 8;
+            const y = totalH - FOOTER_H;
+            totalH += h + 18;
+            return { list, y, h, rows };
+        });
+
+        // Preload posters in parallel batches of 10 (never fails if a poster blocks CORS)
+        const allItems = nonEmpty.flatMap((l) => l.items);
+        const bitmapMap = new Map();
+        for (let i = 0; i < allItems.length; i += 10) {
+            const batch = allItems.slice(i, i + 10);
+            const loaded = await Promise.all(
+                batch.map((it) => loadBitmapForCanvas(it.poster || (it.imdb ? `https://images.metahub.space/poster/small/${it.imdb}/img` : "")))
+            );
+            batch.forEach((it, idx) => {
+                if (loaded[idx]) bitmapMap.set(it.imdb + "|" + it.type, loaded[idx]);
+            });
+        }
+
+        const scale = 1.5;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(W * scale);
+        canvas.height = Math.round(totalH * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+            showToast("Canvas export unavailable", "error");
+            return;
+        }
+        ctx.scale(scale, scale);
+
+        // Background gradient
+        const bgGrad = ctx.createLinearGradient(0, 0, W, totalH);
+        bgGrad.addColorStop(0, "#100e20");
+        bgGrad.addColorStop(0.5, "#151228");
+        bgGrad.addColorStop(1, "#0d0b1a");
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, totalH);
+
+        // Ambient top glow
+        const glow = ctx.createRadialGradient(260, 20, 10, 260, 20, 520);
+        glow.addColorStop(0, "rgba(139, 92, 246, 0.24)");
+        glow.addColorStop(1, "rgba(139, 92, 246, 0)");
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, W, 320);
+
+        // Header
+        const totalTitles = allItems.length;
+        ctx.fillStyle = "#ffffff";
+        ctx.font = '800 30px "Segoe UI", system-ui, -apple-system, sans-serif';
+        ctx.fillText(ownerLabel ? `${ownerLabel}'s Tier List` : "My Tier List", PAD_X, 54);
+        ctx.fillStyle = "rgba(216, 204, 255, 0.72)";
+        ctx.font = '600 14px "Segoe UI", system-ui, -apple-system, sans-serif';
+        ctx.fillText(`${nonEmpty.length} ${nonEmpty.length === 1 ? "list" : "lists"} · ${totalTitles} ${totalTitles === 1 ? "title" : "titles"}`, PAD_X, 80);
+
+        // Subtle divider line
+        const divGrad = ctx.createLinearGradient(PAD_X, 94, W - PAD_X, 94);
+        divGrad.addColorStop(0, "rgba(164, 128, 242, 0.6)");
+        divGrad.addColorStop(1, "rgba(164, 128, 242, 0.05)");
+        ctx.fillStyle = divGrad;
+        ctx.fillRect(PAD_X, 94, W - PAD_X * 2, 1.5);
+
+        // Draw each tier / list card
+        for (const { list, y, h } of cardLayouts) {
+            const cardX = PAD_X;
+            const cardW = W - PAD_X * 2;
+            canvasRoundRect(ctx, cardX, y, cardW, h, 18);
+            ctx.fillStyle = "#201E37";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(164, 128, 242, 0.22)";
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+
+            // Tier badge or color dot
+            const headY = y + CARD_PAD;
+            let nameX = cardX + CARD_PAD;
+            if (list.kind === "tier") {
+                canvasRoundRect(ctx, nameX, headY, 34, 30, 8);
+                ctx.fillStyle = list.color || "#fbbf24";
+                ctx.fill();
+                ctx.fillStyle = "#11101d";
+                ctx.font = '900 16px "Segoe UI", system-ui, sans-serif';
+                ctx.textAlign = "center";
+                ctx.fillText(String(list.tier || "S").slice(0, 2), nameX + 17, headY + 21);
+                ctx.textAlign = "left";
+                nameX += 46;
+            } else {
+                ctx.beginPath();
+                ctx.arc(nameX + 7, headY + 15, 6, 0, Math.PI * 2);
+                ctx.fillStyle = list.color || "#a78bfa";
+                ctx.fill();
+                nameX += 24;
+            }
+
+            ctx.fillStyle = "#ffffff";
+            ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+            const listNameText = String(list.name || "List").slice(0, 46);
+            ctx.fillText(listNameText, nameX, headY + 21);
+            const nameW = ctx.measureText(listNameText).width;
+            ctx.fillStyle = "rgba(255, 255, 255, 0.48)";
+            ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText(`${list.items.length} ${list.items.length === 1 ? "title" : "titles"}`, nameX + nameW + 12, headY + 20);
+
+            // Items grid
+            const gridTop = headY + CARD_HEAD_H;
+            list.items.forEach((it, idx) => {
+                const col = idx % PER_ROW;
+                const row = Math.floor(idx / PER_ROW);
+                const ix = cardX + CARD_PAD + col * (POSTER_W + ITEM_GAP_X);
+                const iy = gridTop + row * ROW_STEP_Y;
+
+                const bmp = bitmapMap.get(it.imdb + "|" + it.type) || null;
+                ctx.save();
+                canvasRoundRect(ctx, ix, iy, POSTER_W, POSTER_H, 10);
+                ctx.clip();
+                if (bmp) {
+                    const scaleCover = Math.max(POSTER_W / bmp.width, POSTER_H / bmp.height);
+                    const dw = bmp.width * scaleCover;
+                    const dh = bmp.height * scaleCover;
+                    ctx.drawImage(bmp, ix + (POSTER_W - dw) / 2, iy + (POSTER_H - dh) / 2, dw, dh);
+                } else {
+                    const fg = ctx.createLinearGradient(ix, iy, ix + POSTER_W, iy + POSTER_H);
+                    fg.addColorStop(0, "#2f2a54");
+                    fg.addColorStop(1, "#18152e");
+                    ctx.fillStyle = fg;
+                    ctx.fillRect(ix, iy, POSTER_W, POSTER_H);
+                    ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+                    ctx.font = '700 22px "Segoe UI", system-ui, sans-serif';
+                    ctx.textAlign = "center";
+                    const initials = String(it.title || "?").split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase();
+                    ctx.fillText(initials || "?", ix + POSTER_W / 2, iy + POSTER_H / 2 + 8);
+                    ctx.textAlign = "left";
+                }
+                ctx.restore();
+
+                canvasRoundRect(ctx, ix, iy, POSTER_W, POSTER_H, 10);
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // Truncated title
+                ctx.fillStyle = "rgba(244, 243, 250, 0.88)";
+                ctx.font = '600 11.5px "Segoe UI", system-ui, sans-serif';
+                let title = String(it.title || "");
+                while (title.length > 3 && ctx.measureText(title).width > POSTER_W) {
+                    title = title.slice(0, -2) + "…";
+                }
+                ctx.fillText(title, ix, iy + POSTER_H + 17);
+            });
+        }
+
+        // Release bitmaps
+        bitmapMap.forEach((b) => { try { b.close?.(); } catch {} });
+
+        // Footer
+        ctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+        ctx.font = '600 12.5px "Segoe UI", system-ui, sans-serif';
+        ctx.fillText(`iMBerio · TVTime Calendar · ${new Date().toLocaleDateString()}`, PAD_X, totalH - 20);
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        if (!blob) {
+            showToast("Could not encode PNG image", "error");
+            return;
+        }
+
+        let copied = false;
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof ClipboardItem !== "undefined") {
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+                copied = true;
+            }
+        } catch {}
+
+        const slug = String(ownerLabel || "imberio").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "imberio";
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${slug}-tier-list.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+        showToast(copied ? "Tier List PNG downloaded & copied to clipboard!" : "Tier List PNG downloaded!", "success");
+    }
+
     function renderFriendPage(view) {
         const data = view.data;
         let body = "";
@@ -9496,7 +10263,7 @@
         } else if (data) {
             upcoming = getFilteredEpisodes("upcoming", data.episodes, view.searchQuery, true);
             recent = getFilteredEpisodes("recent", data.episodes, view.searchQuery, true);
-            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder, data.shows);
+            if (view.tab === "stats") body = `${renderFriendTasteMatchCard(view)}${renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder, data.shows)}`;
             else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery);
             else {
                 const list = view.tab === "recent" ? recent : upcoming;
@@ -9640,6 +10407,11 @@
                             </div>
                         </div>
                         <div class="header-right">
+                            ${
+                                offlineTraktQueue.length > 0
+                                    ? `<button class="btn btn-queue" data-flush-queue="1" title="Sync queued offline Trakt updates"><span class="queue-dot"></span><span>Queued · ${offlineTraktQueue.length}</span></button>`
+                                    : ""
+                            }
                             <button class="btn ${connected ? "" : "btn-trakt-off"}" data-open-trakt="1">
                                 ${
                                     connected
@@ -10283,6 +11055,24 @@
                         notifySnapshotUpdated();
                         render();
                     }
+                }
+                return;
+            }
+
+            if (target.closest("[data-flush-queue]")) {
+                e.stopPropagation();
+                void flushOfflineTraktQueue(true);
+                return;
+            }
+
+            const exportPngBtn = target.closest("[data-export-tiers-png]");
+            if (exportPngBtn) {
+                e.stopPropagation();
+                const scope = exportPngBtn.getAttribute("data-export-tiers-png");
+                if (scope === "friend" && state.friendView?.data) {
+                    void exportTierListsToPng(state.friendView.data.customLists || [], state.friendView.name || state.friendView.data.traktUsername || "Friend");
+                } else {
+                    void exportTierListsToPng(customLists, traktConfig.username || readStremioSyncStore()?.username || "");
                 }
                 return;
             }
@@ -13447,7 +14237,10 @@
         const targets = findAllFullscreenNavTargets();
         if (targets.length === 0) return;
 
-        const tip = `${activeCount}-day watch streak${liveStreakData.longest > activeCount ? ` · Best: ${liveStreakData.longest}d` : ""} · Click for watch stats`;
+        const atRisk = activeCount >= 1 && liveStreakData.lastWatchedYmd === yestYmd && now.getHours() >= 21;
+        const tip = atRisk
+            ? `Streak at risk! Watch before midnight to keep your ${activeCount}-day streak`
+            : `${activeCount}-day watch streak${liveStreakData.longest > activeCount ? ` · Best: ${liveStreakData.longest}d` : ""}`;
         const labelText = String(activeCount);
 
         // Keep a persistent streak badge mounted in EVERY stacked route navbar so switching tabs never flickers
@@ -13479,7 +14272,9 @@
                 badge.dataset.count = labelText;
                 badge.innerHTML = `${STREAK_FLAME_SVG}<span>${labelText}</span>`;
             }
+            badge.classList.toggle("tvtc-streak-at-risk", atRisk);
             badge.removeAttribute("title");
+            badge.setAttribute("data-imberio-tooltip", tip);
             badge.setAttribute("aria-label", tip);
         }
     }
@@ -13571,7 +14366,11 @@
             syncEpisodeRowCommentsButtons();
             syncNavbarStreakBadge();
             setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+            setTimeout(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 4000);
             setInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
+            setInterval(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 2 * 60 * 1000);
+            window.addEventListener("online", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
+            window.addEventListener("focus", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
             void syncTraktCloudVault(false).then((restored) => {
                 if (restored) {
                     void refreshBackgroundStreakFromTrakt();

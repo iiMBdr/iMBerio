@@ -1,5 +1,5 @@
 import { dirname, join } from "path";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, promises as fsPromises, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { spawn } from "child_process";
@@ -33,6 +33,12 @@ import { trayController, resolveAppIconPath } from "./controllers/trayController
 import { gamepadController } from "./controllers/gamepadController";
 import { subtitleProxyController } from "./controllers/subtitleProxyController";
 import { testBridgeController } from "./controllers/testBridgeController";
+import {
+    extractJumpRouteFromArgv,
+    initWindowsDesktopIPC,
+    setupWindowsJumpList,
+    syncTaskbarThumbarOnShow,
+} from "./controllers/windowsDesktopController";
 
 // Logs are written to stdout/stderr. When the app was started from a terminal or tool that has
 // since gone away, those writes fail with EPIPE; that must not crash the app.
@@ -56,6 +62,7 @@ const gotLock = app.requestSingleInstanceLock();
 const transparencyFlagPath = join(app.getPath("userData"), "transparency");
 const transparencyEnabled = existsSync(transparencyFlagPath);
 let escExitFullscreenEnabled = true;
+let pendingJumpRoute: string | null = extractJumpRouteFromArgv(process.argv);
 
 app.commandLine.appendSwitch('disable-features', 'BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights,UseChromeOSDirectVideoDecoder');
 app.commandLine.appendSwitch('ignore-connections-limit', 'localhost,127.0.0.1');
@@ -74,6 +81,15 @@ if (!gotLock) {
         // Windows/Linux: protocol URL comes as a command line argument
         const url = argv.find(arg => arg.startsWith('stremio://'));
         if (url) handleStremioURL(url);
+
+        const jumpRoute = extractJumpRouteFromArgv(argv);
+        if (jumpRoute) {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send(IPC_CHANNELS.NAVIGATE_ROUTE, jumpRoute);
+            } else {
+                pendingJumpRoute = jumpRoute;
+            }
+        }
 
         if (mainWindow) {
             if (mainWindow.isMinimized()) mainWindow.restore();
@@ -319,6 +335,17 @@ async function createWindow() {
         });
     }
 
+    mainWindow.webContents.on('did-finish-load', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (pendingJumpRoute) {
+            const route = pendingJumpRoute;
+            pendingJumpRoute = null;
+            mainWindow.webContents.send(IPC_CHANNELS.NAVIGATE_ROUTE, route);
+        }
+    });
+    mainWindow.on('show', () => syncTaskbarThumbarOnShow(mainWindow));
+    mainWindow.on('restore', () => syncTaskbarThumbarOnShow(mainWindow));
+
     // Opens links in external browser instead of opening them in the Electron app.
     mainWindow.webContents.setWindowOpenHandler((edata) => {
         if (typeof edata?.url === 'string' && edata.url.length > 0) {
@@ -533,6 +560,8 @@ app.on("ready", async () => {
     pipController.initIPC();
     testBridgeController.start(() => mainWindow, () => escExitFullscreenEnabled);
     createWindow();
+    setupWindowsJumpList();
+    initWindowsDesktopIPC(() => mainWindow);
     if (transparencyEnabled || process.platform === "win32") initWindowControlsIPC();
     setupWindowTransparency(transparencyFlagPath);
     gpuController.initIPC(userDataPath);
@@ -907,6 +936,126 @@ ipcMain.handle(IPC_CHANNELS.UPDATE_GET_LAST_RESULT, () => {
         try { unlinkSync(resultPath); } catch { /* ignore */ }
         return null;
     }
+});
+
+async function getDirectoryBytesAsync(dirPath: string, maxDepth = 4): Promise<number> {
+    if (maxDepth < 0 || !dirPath || !existsSync(dirPath)) return 0;
+    let total = 0;
+    try {
+        const entries = await fsPromises.readdir(dirPath, { withFileTypes: true });
+        for (const entry of entries) {
+            const full = join(dirPath, entry.name);
+            try {
+                if (entry.isDirectory()) {
+                    total += await getDirectoryBytesAsync(full, maxDepth - 1);
+                } else if (entry.isFile()) {
+                    const st = await fsPromises.stat(full);
+                    total += st.size;
+                }
+            } catch {
+                // skip locked or removed entries
+            }
+        }
+    } catch {
+        // ignore unreadable directories
+    }
+    return total;
+}
+
+function getStaleUpdateTempFiles(excludePath?: string): Array<{ path: string; size: number }> {
+    const out: Array<{ path: string; size: number }> = [];
+    try {
+        const tempRoot = tmpdir();
+        const normalizedExclude = excludePath ? excludePath.toLowerCase() : "";
+        for (const name of readdirSync(tempRoot)) {
+            if (
+                !name.startsWith("imberio-update-") &&
+                !name.startsWith("imberio-apply-update-") &&
+                !name.startsWith("imberio-launch-update-")
+            ) {
+                continue;
+            }
+            const full = join(tempRoot, name);
+            if (normalizedExclude && full.toLowerCase() === normalizedExclude) continue;
+            try {
+                const st = statSync(full);
+                if (st.isFile()) out.push({ path: full, size: st.size });
+            } catch {
+                // ignore locked temp file
+            }
+        }
+    } catch {
+        // ignore temp scan errors
+    }
+    return out;
+}
+
+async function collectCacheInfo(): Promise<{
+    totalBytes: number;
+    httpCacheBytes: number;
+    codeCacheBytes: number;
+    preloadBytes: number;
+    preloadCount: number;
+    tempBytes: number;
+}> {
+    const [httpCacheBytes, codeCacheBytes] = await Promise.all([
+        session.defaultSession.getCacheSize().catch(() => 0),
+        getDirectoryBytesAsync(join(userDataPath, "Code Cache")),
+    ]);
+    const preloadInfo = preloadController.getCacheInfo();
+    const tempFiles = getStaleUpdateTempFiles(stagedUpdateOnQuit?.filePath);
+    const tempBytes = tempFiles.reduce((acc, f) => acc + f.size, 0);
+    return {
+        totalBytes: httpCacheBytes + codeCacheBytes + preloadInfo.totalBytes + tempBytes,
+        httpCacheBytes,
+        codeCacheBytes,
+        preloadBytes: preloadInfo.totalBytes,
+        preloadCount: preloadInfo.count,
+        tempBytes,
+    };
+}
+
+ipcMain.handle(IPC_CHANNELS.CACHE_GET_INFO, async () => {
+    return collectCacheInfo();
+});
+
+ipcMain.handle(IPC_CHANNELS.CACHE_CLEAR, async () => {
+    const before = await collectCacheInfo();
+    try {
+        await session.defaultSession.clearCache();
+    } catch (err) {
+        logger.warn(`HTTP cache clear warning: ${(err as Error).message}`);
+    }
+    try {
+        await session.defaultSession.clearCodeCaches({});
+    } catch (err) {
+        logger.warn(`Code cache clear warning: ${(err as Error).message}`);
+    }
+    const preloadRes = preloadController.clearPreloadCache();
+    let tempFreed = 0;
+    for (const f of getStaleUpdateTempFiles(stagedUpdateOnQuit?.filePath)) {
+        try {
+            unlinkSync(f.path);
+            tempFreed += f.size;
+        } catch {
+            // skip locked temp file
+        }
+    }
+    const after = await collectCacheInfo();
+    const freedBytes = Math.max(
+        0,
+        (before.httpCacheBytes - after.httpCacheBytes) +
+        Math.max(0, before.codeCacheBytes - after.codeCacheBytes) +
+        preloadRes.freedBytes +
+        tempFreed
+    );
+    logger.info(`Cache cleared: reclaimed ${(freedBytes / (1024 * 1024)).toFixed(2)} MB (remaining ${(after.totalBytes / (1024 * 1024)).toFixed(2)} MB)`);
+    return {
+        freedBytes,
+        remainingBytes: after.totalBytes,
+        removedPreloads: preloadRes.removedCount,
+        info: after,
+    };
 });
 
 ipcMain.handle(IPC_CHANNELS.RELOAD_APP_CLEAN, async () => {

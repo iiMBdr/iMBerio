@@ -59,22 +59,22 @@
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
-      "version": "2.0.5",
+      "version": "2.1.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/stremio-sync.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
-      "sha256": "cc3d17546e0ea2c70ca90bbb3425d9329c3b7784858edb4e62ac93307ba5c4f1",
+      "sha256": "e6c6707148c18e0ef773285bcff852890a5d8d4885c34633c3140f36ce0121cf",
       "default": true
     },
     {
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
-      "version": "3.2.8",
+      "version": "3.3.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/tvtime-calendar.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
-      "sha256": "265c8a942ccc2267e8ba601e79f0422bbafadb08cf303aab4e2462a4983b09ea",
+      "sha256": "ed1c4402a412a5aaf8dafe382e9792261c32aad00c9c20c499b7185b03483222",
       "default": true
     },
     {

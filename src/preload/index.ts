@@ -42,6 +42,8 @@ import { setupKeyboardNavigationFix } from "./ui/keyboardNavFix";
 import { setupEscKeyManager } from "./ui/escKeyManager";
 import { setupLibrarySortMenu } from "./ui/librarySortMenu";
 import { setupNativeTooltip } from "./ui/nativeTooltip";
+import { setupMediaSessionBridge } from "./ui/mediaSessionBridge";
+import { setupSmartLinksAndPosterMenu } from "./ui/smartLinksAndContextMenu";
 import { setupCustomShortcuts } from "./ui/customShortcuts";
 import { setupControllerShim, setNativeGamepadSuppressed } from "./ui/controller/controllerShim";
 import { controllerEngine } from "./ui/controller/controllerEngine";
@@ -328,6 +330,14 @@ window.addEventListener("load", () => {
     setupNativeTooltip();
     setupCastXRayControl();
     setupLibrarySortMenu();
+    setupMediaSessionBridge();
+    setupSmartLinksAndPosterMenu();
+
+    ipcRenderer.on(IPC_CHANNELS.NAVIGATE_ROUTE, (_event, route: string) => {
+        if (typeof route === "string" && /^#\/[a-z0-9/_-]*$/i.test(route)) {
+            window.location.hash = route;
+        }
+    });
 
     let isTransparencyEnabled = false;
 

@@ -12,7 +12,39 @@ interface EnhancedSearchEntry {
     label: string;
     crumb: string;
     keywords: string;
+    route?: string;
+    targetSelector?: string;
 }
+
+const STATIC_NATIVE_ENTRIES: readonly EnhancedSearchEntry[] = [
+    {
+        id: "native:window-controls",
+        category: "interface",
+        route: "#/settings/interface",
+        targetSelector: "[data-enhanced-wc-row]",
+        label: "Window Controls",
+        crumb: "Preferences › Interface",
+        keywords: "window controls titlebar buttons close minimize maximize macos traffic lights win11 windows 11 adaptive style",
+    },
+    {
+        id: "native:manage-profiles",
+        category: "account",
+        route: "#/settings/account",
+        targetSelector: "[data-enhanced-account-profiles]",
+        label: "Profiles",
+        crumb: "Account",
+        keywords: "profiles manage switch add edit avatar pin user profiles account",
+    },
+    {
+        id: "native:account-help",
+        category: "account",
+        route: "#/settings/account",
+        targetSelector: "[data-enhanced-account-help]",
+        label: "Help & About",
+        crumb: "Account",
+        keywords: "help about version streaming server feedback support diagnostics",
+    },
+];
 
 const CHEVRON_SVG = `<svg viewBox="0 0 512 512" aria-hidden="true"><path d="M184 112l144 144-144 144" style="fill:none;stroke:currentcolor;stroke-linecap:round;stroke-linejoin:round;stroke-width:48"></path></svg>`;
 
@@ -55,9 +87,32 @@ function collectSearchEntries(): EnhancedSearchEntry[] {
             id: key,
             category: item.id,
             label: item.label,
-            crumb: "Stremio Enhanced",
+            crumb: "iMBerio",
             keywords: `${item.id} ${item.label} ${item.summary ?? ""}`.toLowerCase(),
         });
+    }
+
+    // Index iMBerio rows injected into Stremio's native Settings tabs (Interface, Account)
+    for (const item of STATIC_NATIVE_ENTRIES) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        entries.push(item);
+    }
+
+    // Index plugin-injected UI Customizer tab when enabled
+    if (document.querySelector('[data-imberio-ui-nav], #enhanced > .enhanced-category[data-category="ui"]')) {
+        const uiKey = "cat:ui";
+        if (!seen.has(uiKey)) {
+            seen.add(uiKey);
+            entries.push({
+                id: uiKey,
+                category: "ui",
+                route: "#/settings/enhanced/ui",
+                label: "UI Customizer",
+                crumb: "Preferences › UI",
+                keywords: "ui customizer hide buttons declutter sidepanel topbar player controls detail actions profile dropdown",
+            });
+        }
     }
 
     if (!page) return entries;
@@ -221,13 +276,15 @@ function revealSearchTarget(entry: EnhancedSearchEntry): void {
     document.querySelectorAll(".enhanced-search-hit").forEach((el) => el.classList.remove("enhanced-search-hit"));
 
     const attempt = (retriesLeft: number) => {
-        const target = entry.id.startsWith("cat:")
-            ? document.querySelector<HTMLElement>(`#enhanced > .enhanced-category[data-category="${entry.category}"]`)
-            : document.querySelector<HTMLElement>(`[${SEARCH_ID_ATTR}="${entry.id}"]`);
+        const target = entry.targetSelector
+            ? document.querySelector<HTMLElement>(entry.targetSelector)
+            : entry.id.startsWith("cat:")
+                ? document.querySelector<HTMLElement>(`#enhanced > .enhanced-category[data-category="${entry.category}"]`)
+                : document.querySelector<HTMLElement>(`[${SEARCH_ID_ATTR}="${entry.id}"]`);
 
         if (!target) {
             if (retriesLeft > 0) {
-                window.setTimeout(() => attempt(retriesLeft - 1), 60);
+                window.setTimeout(() => attempt(retriesLeft - 1), 80);
             }
             return;
         }
@@ -257,8 +314,9 @@ function buildResultElement(
     sampleNative: HTMLElement | null,
     content: Element
 ): HTMLAnchorElement {
+    const targetRoute = entry.route ?? `${ENHANCED_ROUTE}/${entry.category}`;
     const link = document.createElement("a");
-    link.href = `${ENHANCED_ROUTE}/${entry.category}`;
+    link.href = targetRoute;
     link.setAttribute(RESULT_ATTR, "true");
     link.setAttribute("data-enhanced-category", entry.category);
     link.setAttribute("tabindex", "0");
@@ -320,7 +378,7 @@ function buildResultElement(
             clearReactSearchInput(searchInput);
         }
         content.classList.remove("enhanced-searching");
-        location.hash = `${ENHANCED_ROUTE}/${entry.category}`;
+        location.hash = targetRoute;
         revealSearchTarget(entry);
     };
 

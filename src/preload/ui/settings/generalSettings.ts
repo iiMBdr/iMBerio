@@ -48,6 +48,29 @@ const BACKUP_STORAGE_KEYS: readonly string[] = [
     "tvtc_liked_comments_v1",
 ];
 
+function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+interface CacheInfoResponse {
+    totalBytes: number;
+    httpCacheBytes: number;
+    codeCacheBytes: number;
+    preloadBytes: number;
+    preloadCount: number;
+    tempBytes: number;
+}
+
+interface CacheClearResponse {
+    freedBytes: number;
+    remainingBytes: number;
+    removedPreloads: number;
+    info?: CacheInfoResponse;
+}
+
 function showToast(id: string, title: string, message: string, status: "success" | "fail" | "info"): void {
     document.getElementById(id)?.remove();
     void Helpers.createToast(id, title, message, status, 4000);
@@ -526,6 +549,80 @@ export function buildGeneralCategoryContent(category: HTMLElement): void {
             }
         });
     }
+
+    // Storage & Cache Cleaner
+    const cacheOption = document.createElement("div");
+    cacheOption.className = CLASSES.OPTION;
+
+    const cacheHeading = document.createElement("div");
+    cacheHeading.className = "enhanced-option-heading";
+    const cacheLabel = document.createElement("div");
+    cacheLabel.className = "enhanced-option-label";
+    cacheLabel.textContent = "Storage & Cache";
+    const cacheDesc = document.createElement("div");
+    cacheDesc.className = "enhanced-option-description";
+    cacheDesc.id = "imberio-cache-size-desc";
+    cacheDesc.textContent = "Clears Chromium HTTP/code cache, temporary episode preloads, and stale update files. Keeps logins, addons, and settings intact.";
+    cacheHeading.appendChild(cacheLabel);
+    cacheHeading.appendChild(cacheDesc);
+
+    const cacheContent = document.createElement("div");
+    cacheContent.className = CLASSES.CONTENT;
+    cacheContent.style.display = "flex";
+    cacheContent.style.alignItems = "center";
+    cacheContent.style.gap = "10px";
+
+    const cacheSizeBadge = document.createElement("span");
+    cacheSizeBadge.id = "imberio-cache-size-badge";
+    cacheSizeBadge.style.cssText = "font-size:12.5px;font-weight:600;color:rgba(255,255,255,0.72);padding:5px 11px;border-radius:999px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.09);white-space:nowrap;";
+    cacheSizeBadge.textContent = "Calculating…";
+
+    const clearCacheBtn = createOptionButton("clearcacheBtn", "Clear Cache");
+    const refreshCacheSize = async (): Promise<void> => {
+        try {
+            const info = await ipcRenderer.invoke(IPC_CHANNELS.CACHE_GET_INFO) as CacheInfoResponse;
+            cacheSizeBadge.textContent = formatBytes(info?.totalBytes ?? 0);
+            const parts: string[] = [];
+            if (info?.httpCacheBytes) parts.push(`HTTP ${formatBytes(info.httpCacheBytes)}`);
+            if (info?.codeCacheBytes) parts.push(`Code ${formatBytes(info.codeCacheBytes)}`);
+            if (info?.preloadBytes) parts.push(`Preloads ${formatBytes(info.preloadBytes)}`);
+            if (info?.tempBytes) parts.push(`Temp ${formatBytes(info.tempBytes)}`);
+            cacheSizeBadge.setAttribute("data-imberio-tooltip", parts.length ? parts.join(" · ") : "Cache is empty");
+        } catch {
+            cacheSizeBadge.textContent = "Unavailable";
+        }
+    };
+    let clearingCache = false;
+    clearCacheBtn.addEventListener("click", async () => {
+        if (clearingCache) return;
+        clearingCache = true;
+        const prevText = clearCacheBtn.textContent;
+        clearCacheBtn.textContent = "Clearing…";
+        try {
+            const res = await ipcRenderer.invoke(IPC_CHANNELS.CACHE_CLEAR) as CacheClearResponse;
+            cacheSizeBadge.textContent = formatBytes(res?.remainingBytes ?? 0);
+            const freed = res?.freedBytes ?? 0;
+            showToast(
+                "cache-cleared",
+                "Cache Cleared",
+                freed > 0 ? `Reclaimed ${formatBytes(freed)} without touching logins or settings.` : "Cache is already clean.",
+                "success"
+            );
+            void refreshCacheSize();
+        } catch (err) {
+            showToast("cache-clear-err", "Clear Cache Failed", (err as Error).message || "Could not clear cache.", "fail");
+        } finally {
+            clearCacheBtn.textContent = prevText || "Clear Cache";
+            clearingCache = false;
+        }
+    });
+
+    cacheContent.appendChild(cacheSizeBadge);
+    cacheContent.appendChild(clearCacheBtn);
+    cacheOption.appendChild(cacheHeading);
+    cacheOption.appendChild(cacheContent);
+    category.appendChild(cacheOption);
+    void refreshCacheSize();
 
     // Backup & Restore (from stremio-shell-ng General section)
     const backupOption = document.createElement("div");

@@ -1,6 +1,5 @@
-- [fixed] Notification Bell now checks published release manifests with request timeouts (never alerting before a CI build finishes) and caches installed plugin metadata.
-- [fixed] Clamped `Ctrl + =` / `Ctrl + -` zoom to `50%–200%` (plus `Ctrl + 0` reset) and guarded CORS bridge setup against duplicate registration.
-- [fixed] Esc key now closes Trakt Shadow DOM modals/popovers cleanly and yields to PopupPanels' smooth close animation when active.
-- [fixed] Added request timeouts, redirect caps, and socket cleanup across `ModManager`, `StreamingServer`, and torrent `/create` downloads.
-- [improved] Huge scrolling, idle, and playback performance uplift: rAF-coalesced fast-path warning filter, playback-scoped subtitle observers, route-gated shortcut/Library observers, and SHA-256 short-circuiting that cuts background plugin update bandwidth by ~300x.
-- [improved] Updated Hub plugins (`StremioSync v2.0.5`, `PopupPanels v2.5.4`, `AddonToggle v1.0.2`, `ContinueWatchingSpotlight v1.1.7`) for lower playback/idle CPU and instant clean unload on disable.
+- [new] Windows 11 native Media Controls (SMTC) flyout with artwork/metadata, Taskbar hover Play/Pause/Seek thumbar buttons, and right-click Taskbar Jump List shortcuts.
+- [new] Smart Link Paste (IMDb, Trakt, Letterboxd, TMDb, magnet URLs) that jumps directly to Details, plus an acrylic Right-Click Poster Menu (Open, Mark Watched, Library toggle, Hide from Continue Watching, Invite to Watch Party, Copy IMDb ID).
+- [new] Settings Search now indexes Window Controls, Profiles, Help & About, Cache Cleaner, and UI Customizer, alongside a One-Click Cache Cleaner in Settings -> General that reclaims HTTP/code/preload cache safely without touching logins or settings.
+- [new] Watch Party (`StremioSync v2.1.0`): In-Player Violet Rim Acrylic slide-in Party Chat (`C` hotkey, unread peek pills) and animated floating emoji reactions over encrypted Nostr and WebSocket rooms.
+- [new] Calendar & Stats (`TVTimeCalendar v3.3.0`): Friend "Taste Match %" compatibility card with shared favorites & unseen picks, Shareable Tier List PNG Export (downloads + copies to clipboard), persistent Offline Trakt Write Queue with auto-flush, and after-9PM Streak Saver pulse on the navbar flame.

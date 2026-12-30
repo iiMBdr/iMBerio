@@ -193,6 +193,11 @@ export const IPC_CHANNELS = {
     UPDATE_CANCEL_STAGED: 'update-cancel-staged',
     RELOAD_APP_CLEAN: 'reload-app-clean',
     OAUTH_AUTHORIZE: 'oauth-authorize',
+    NAVIGATE_ROUTE: 'imberio-navigate-route',
+    MEDIA_SESSION_UPDATE: 'imberio-media-session-update',
+    MEDIA_CONTROL_ACTION: 'imberio-media-control-action',
+    CACHE_GET_INFO: 'imberio-cache-get-info',
+    CACHE_CLEAR: 'imberio-cache-clear',
 } as const;
 
 // File extensions for mods
