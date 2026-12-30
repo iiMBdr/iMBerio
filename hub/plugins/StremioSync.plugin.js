@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 2.1.0
+ * @version 2.1.1
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Added In-Player Watch Party overlay chat (Violet Rim Acrylic drawer, C hotkey, unread peek pills) and floating emoji reactions over encrypted Nostr and WebSocket rooms.
+ * @changelog Removed in-player Watch Party overlay chat and floating reactions to keep playback distraction-free.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -5096,20 +5096,6 @@
               if (typeof m.name === "string" && m.name.trim()) mem.name = cleanName(m.name);
               dirty = true;
               break;
-            case "chat": {
-              const text = typeof m.text === "string" ? clampStr(m.text.trim(), 280) : "";
-              if (!text) break;
-              const cid = typeof m.id === "string" && m.id.trim() ? clampStr(m.id.trim(), 48) : now + "-" + Math.random().toString(36).slice(2, 7);
-              emit(null, { t: "chat", id: cid, by: mem.name, byId: pub, avatar: mem.avatar, text, at: Date.now() });
-              break;
-            }
-            case "react": {
-              const emoji = typeof m.emoji === "string" ? clampStr(m.emoji.trim(), 12) : "";
-              if (!emoji) break;
-              const rid = typeof m.rid === "string" && m.rid.trim() ? clampStr(m.rid.trim(), 48) : now + "-" + Math.random().toString(36).slice(2, 7);
-              emit(null, { t: "react", rid, by: mem.name, byId: pub, emoji, at: Date.now() });
-              break;
-            }
             case "bye":
               if (pub !== self) {
                 R.members.delete(pub);
@@ -5202,7 +5188,6 @@
         const ROUTINE = /^(beat|status|ping)$/;
         const replaces = (payload) => {
           const t = payload.m.t;
-          if (t === "chat" || t === "react") return null;
           if (payload.k === "c") return "c:" + (/^(play|pause|seek|rate|go)$/.test(t) ? "control" : t);
           if (t === "room" && payload.m.delta) return null;
           return "h:" + (payload.to || "") + ":" + t;
@@ -5402,9 +5387,6 @@
           }
           if (p.k === "c") {
             if (ev.pubkey !== hubPub) lastOtherAt = Clock.mono();
-            if (p.m && (p.m.t === "chat" || p.m.t === "react") && welcomed) {
-              deliver(Object.assign({}, p.m, { byId: ev.pubkey }));
-            }
             if (hub && hub.handle(ev.pubkey, p.m, Clock.mono()) === "handoff") stepDown(Clock.mono());
             return;
           }
@@ -5924,7 +5906,6 @@
       S.rtt = -1;
       closeLinks();
       sentKey = null;
-      resetPartyChat();
       if (!silent) render();
     }
     function send(m) {
@@ -6104,12 +6085,6 @@
           restartAt = Clock.mono();
           note("the server is restarting: reconnecting in a moment");
           break;
-        case "chat":
-          handleIncomingChat(m);
-          return;
-        case "react":
-          handleIncomingReact(m);
-          return;
         case "error":
           if (m.code === "password" && S.session && !S.session.nostr) needPassword(S.session, sentProof);
           else if (m.code === "noroom" && S.session && !S.session.nostr && S.room) fail("The room is gone: " + S.session.label + " no longer has it, probably after a restart. Create a new room, or ask for a new invite.");
@@ -9264,46 +9239,6 @@ ${SERVERS_CSS}
 .ss-dd-opt{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.84);font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background-color .13s,color .13s;outline:none}
 .ss-dd-opt:hover{background:rgba(255,255,255,.08);color:#fff}
 .ss-dd-opt.on{background:rgba(123,91,245,.26);color:#ede9fe}
-/* In-Player Watch Party Overlay Chat & Floating Reactions (Violet Rim Acrylic) */
-.wp-reacts{position:fixed;right:26px;bottom:112px;width:220px;height:68vh;pointer-events:none;z-index:2147482995;overflow:visible}
-@keyframes wpFloatUp{0%{opacity:0;transform:translate3d(var(--dx,0px),18px,0) scale(.65)}14%{opacity:1;transform:translate3d(calc(var(--dx,0px) * .4),-22px,0) scale(1.08)}75%{opacity:.95;transform:translate3d(calc(var(--dx,0px) * -0.5),-220px,0) scale(1)}100%{opacity:0;transform:translate3d(var(--dx,0px),-320px,0) scale(.92)}}
-.wp-float{position:absolute;right:8px;bottom:0;display:inline-flex;align-items:center;gap:6px;padding:6px 12px 6px 10px;border-radius:999px;background:rgba(15,13,30,.72);backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%);border:1px solid rgba(164,128,242,.38);box-shadow:0 10px 28px rgba(0,0,0,.45);animation:wpFloatUp 2.65s cubic-bezier(.18,.84,.32,1) forwards;will-change:transform,opacity;white-space:nowrap}
-.wp-float-em{font-size:24px;line-height:1}
-.wp-float-who{font-size:11.5px;font-weight:700;color:#ede9fe;max-width:110px;overflow:hidden;text-overflow:ellipsis}
-.wp-peek{position:fixed;right:20px;bottom:108px;z-index:2147482997;display:flex;flex-direction:column;align-items:flex-end;gap:7px;max-width:min(330px,calc(100vw - 40px));pointer-events:none}
-.wp-peek-item{pointer-events:auto;cursor:pointer;display:flex;align-items:center;gap:8px;padding:8px 13px;border-radius:16px;background:rgba(15,13,30,.76);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(164,128,242,.36);box-shadow:0 12px 32px rgba(0,0,0,.5);color:#f4f3fa;font-size:12.5px;line-height:1.3;max-width:100%;animation:frDdIn 160ms cubic-bezier(.16,1,.3,1)}
-.wp-peek-who{font-weight:700;flex:none}
-.wp-peek-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:rgba(244,243,250,.9)}
-.wp-chat{position:fixed;right:18px;top:76px;bottom:106px;width:min(336px,calc(100vw - 36px));z-index:2147482998;display:flex;flex-direction:column;border-radius:22px;background:rgba(15,13,30,.74);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid rgba(164,128,242,.34);box-shadow:0 22px 58px rgba(0,0,0,.64),inset 0 1px 0 rgba(255,255,255,.1);color:#f4f3fa;overflow:hidden;pointer-events:auto;transform-origin:right center;animation:frDdIn 170ms cubic-bezier(.16,1,.3,1)}
-.wp-chat[hidden]{display:none}
-.wp-chat-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 15px 11px;border-bottom:1px solid rgba(255,255,255,.08);background:linear-gradient(180deg,rgba(139,92,246,.14),transparent)}
-.wp-chat-title-wrap{display:flex;align-items:center;gap:8px;min-width:0}
-.wp-chat-title{font-size:14px;font-weight:800;color:#fff;letter-spacing:-.01em}
-.wp-chat-pill{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(139,92,246,.22);border:1px solid rgba(164,128,242,.32);color:#d8ccff}
-.wp-chat-close{width:28px;height:28px;border-radius:50%;border:0;background:rgba(255,255,255,.08);color:rgba(255,255,255,.78);cursor:pointer;display:grid;place-items:center;font-size:14px;transition:background-color .14s,color .14s}
-.wp-chat-close:hover{background:rgba(255,255,255,.18);color:#fff}
-.wp-chat-log{flex:1;min-height:0;overflow-y:auto;padding:12px 13px;display:flex;flex-direction:column;gap:9px;scrollbar-width:thin;scrollbar-color:rgba(164,128,242,.35) transparent}
-.wp-chat-empty{margin:auto;text-align:center;color:rgba(255,255,255,.46);font-size:12.5px;line-height:1.5;padding:18px 10px}
-.wp-msg{display:flex;flex-direction:column;max-width:88%;align-self:flex-start}
-.wp-msg.mine{align-self:flex-end}
-.wp-msg-meta{display:flex;align-items:center;gap:6px;margin-bottom:3px;padding:0 4px;font-size:11px}
-.wp-msg.mine .wp-msg-meta{justify-content:flex-end}
-.wp-msg-name{font-weight:700}
-.wp-msg-time{color:rgba(255,255,255,.38);font-variant-numeric:tabular-nums}
-.wp-msg-bub{padding:8px 12px;border-radius:16px;border-top-left-radius:5px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.08);color:#f5f4fb;font-size:13px;line-height:1.38;word-break:break-word;white-space:pre-wrap}
-.wp-msg.mine .wp-msg-bub{border-top-left-radius:16px;border-top-right-radius:5px;background:rgba(123,91,245,.34);border-color:rgba(164,128,242,.42);color:#fff}
-.wp-chat-rx{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:8px 12px 6px;border-top:1px solid rgba(255,255,255,.07);background:rgba(10,8,22,.34)}
-.wp-rx-btn{flex:1;height:32px;border-radius:999px;border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.05);font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center;transition:transform .13s,background-color .13s,border-color .13s}
-.wp-rx-btn:hover{transform:translateY(-2px) scale(1.08);background:rgba(139,92,246,.24);border-color:rgba(164,128,242,.45)}
-.wp-rx-btn:active{transform:scale(.94)}
-.wp-chat-form{display:flex;align-items:center;gap:7px;padding:7px 12px 12px;background:rgba(10,8,22,.34)}
-.wp-chat-input{flex:1;min-width:0;height:36px;padding:0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.06);color:#fff;font-size:12.5px;outline:none;transition:border-color .14s,background-color .14s}
-.wp-chat-input::placeholder{color:rgba(255,255,255,.4)}
-.wp-chat-input:focus{border-color:rgba(164,128,242,.72);background:rgba(255,255,255,.09)}
-.wp-chat-send{width:36px;height:36px;flex:none;border-radius:50%;border:0;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;cursor:pointer;display:grid;place-items:center;box-shadow:0 6px 16px rgba(124,58,237,.38);transition:transform .13s,filter .13s}
-.wp-chat-send:hover{filter:brightness(1.12);transform:scale(1.04)}
-.wp-chat-send:active{transform:scale(.95)}
-.wp-chat-send svg{width:15px;height:15px;display:block}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
     const Friends = (function() {
@@ -10813,221 +10748,6 @@ ${SERVERS_CSS}
     })();
     window.StremioSyncCalendarBridge = { request: (pub) => Friends.requestCalendar(pub) };
     window.StremioSyncInviteBridge = { open: () => { if (!S.open) toggle(); } };
-
-    // -------------------- In-Player Watch Party Chat & Reactions --------------------
-    const QUICK_REACTIONS = ["🔥", "😂", "😱", "😭", "❤️", "👏"];
-    const CHAT_ICON = "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12z";
-    const SEND_ICON = "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
-    const MAX_CHAT_HISTORY = 80;
-    let wpChatEl = null, wpChatLogEl = null, wpChatCountEl = null, wpChatInputEl = null, wpReactsEl = null, wpPeekEl = null;
-    let chatOpen = false, chatUnread = 0, lastReactSentAt = 0;
-    let chatMessages = [];
-    const seenChatIds = new Set();
-    const seenReactIds = new Set();
-
-    function myChatDisplayName() {
-      return (settings.name || settings.profileName || Friends.myUsername() || "You").trim();
-    }
-
-    function resolveSenderName(by, byId) {
-      if (byId && S.room && Array.isArray(S.room.members)) {
-        const mem = S.room.members.find((x) => x.id === byId);
-        if (mem && mem.name) return mem.name;
-      }
-      return (typeof by === "string" && by.trim()) ? by.trim() : "Member";
-    }
-
-    function formatChatTime(ts) {
-      try {
-        const d = new Date(ts || Date.now());
-        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      } catch (e) {
-        return "";
-      }
-    }
-
-    function syncChatDockBadge() {
-      const btn = document.querySelector('[data-stremiosync-chat-dock="1"]');
-      if (!btn) return;
-      const showBtn = inRoom() && isPlayer();
-      btn.style.display = showBtn ? "" : "none";
-      const dot = btn.querySelector(".wp-chat-dock-dot");
-      if (dot) {
-        dot.style.display = chatUnread > 0 && !chatOpen ? "flex" : "none";
-        dot.textContent = chatUnread > 9 ? "9+" : String(chatUnread);
-      }
-      btn.style.color = chatOpen ? "#c4b5fd" : "";
-    }
-
-    function renderPartyChatMessages() {
-      if (!wpChatLogEl) return;
-      if (wpChatCountEl) {
-        const n = S.room && Array.isArray(S.room.members) ? S.room.members.length : 1;
-        wpChatCountEl.textContent = n + (n === 1 ? " viewer" : " viewers");
-      }
-      if (!chatMessages.length) {
-        wpChatLogEl.innerHTML = `<div class="wp-chat-empty">No messages yet.<br>Say hi or tap a reaction below!</div>`;
-        return;
-      }
-      const nearBottom = wpChatLogEl.scrollHeight - wpChatLogEl.scrollTop - wpChatLogEl.clientHeight < 64;
-      wpChatLogEl.innerHTML = chatMessages.map((msg) => {
-        const col = colorFor(msg.byId || msg.by);
-        return `<div class="wp-msg${msg.mine ? " mine" : ""}">
-          <div class="wp-msg-meta">
-            ${msg.mine ? "" : `<span class="wp-msg-name" style="color:${col}">${esc(msg.by)}</span>`}
-            <span class="wp-msg-time">${esc(formatChatTime(msg.at))}</span>
-          </div>
-          <div class="wp-msg-bub">${esc(msg.text)}</div>
-        </div>`;
-      }).join("");
-      if (nearBottom || chatMessages.length <= 2) {
-        wpChatLogEl.scrollTop = wpChatLogEl.scrollHeight;
-      }
-    }
-
-    function setChatOpen(next) {
-      const target = Boolean(next) && inRoom() && isPlayer();
-      chatOpen = target;
-      if (wpChatEl) wpChatEl.hidden = !chatOpen;
-      if (chatOpen) {
-        chatUnread = 0;
-        if (wpPeekEl) wpPeekEl.innerHTML = "";
-        renderPartyChatMessages();
-        setTimeout(() => {
-          if (wpChatLogEl) wpChatLogEl.scrollTop = wpChatLogEl.scrollHeight;
-          if (wpChatInputEl) wpChatInputEl.focus();
-        }, 20);
-      }
-      syncChatDockBadge();
-    }
-
-    function pushChatPeek(msg) {
-      if (!wpPeekEl || chatOpen || !isPlayer() || !inRoom()) return;
-      const item = document.createElement("div");
-      item.className = "wp-peek-item";
-      const col = colorFor(msg.byId || msg.by);
-      item.innerHTML = `<span class="wp-peek-who" style="color:${col}">${esc(msg.by)}:</span><span class="wp-peek-txt">${esc(msg.text)}</span>`;
-      item.addEventListener("click", (e) => {
-        e.stopPropagation();
-        setChatOpen(true);
-      });
-      wpPeekEl.appendChild(item);
-      while (wpPeekEl.children.length > 3) wpPeekEl.firstElementChild.remove();
-      setTimeout(() => { if (item.isConnected) item.remove(); }, 4200);
-    }
-
-    function spawnFloatingReaction(emoji, who, mine) {
-      if (!wpReactsEl || !isPlayer() || !inRoom()) return;
-      const el = document.createElement("div");
-      el.className = "wp-float";
-      const dx = Math.round((Math.random() - 0.5) * 44);
-      el.style.setProperty("--dx", dx + "px");
-      el.style.right = Math.round(6 + Math.random() * 26) + "px";
-      el.innerHTML = `<span class="wp-float-em">${esc(emoji)}</span>${!mine && who ? `<span class="wp-float-who">${esc(who.split(/\s+/)[0])}</span>` : ""}`;
-      el.addEventListener("animationend", () => el.remove(), { once: true });
-      wpReactsEl.appendChild(el);
-      while (wpReactsEl.children.length > 14) wpReactsEl.firstElementChild.remove();
-      setTimeout(() => { if (el.isConnected) el.remove(); }, 3000);
-    }
-
-    function handleIncomingChat(m) {
-      if (!m || typeof m.text !== "string") return;
-      const text = m.text.trim().slice(0, 280);
-      if (!text) return;
-      const cid = String(m.id || (m.byId + ":" + m.at + ":" + text.slice(0, 16)));
-      if (seenChatIds.has(cid)) return;
-      seenChatIds.add(cid);
-      if (seenChatIds.size > 240) seenChatIds.delete(seenChatIds.values().next().value);
-      const mine = Boolean(S.you && m.byId === S.you);
-      const entry = {
-        id: cid,
-        by: mine ? myChatDisplayName() : resolveSenderName(m.by, m.byId),
-        byId: m.byId || "",
-        text,
-        at: typeof m.at === "number" ? m.at : Date.now(),
-        mine
-      };
-      chatMessages.push(entry);
-      if (chatMessages.length > MAX_CHAT_HISTORY) chatMessages.splice(0, chatMessages.length - MAX_CHAT_HISTORY);
-      if (chatOpen) {
-        renderPartyChatMessages();
-      } else if (!mine) {
-        chatUnread++;
-        syncChatDockBadge();
-        pushChatPeek(entry);
-      }
-    }
-
-    function handleIncomingReact(m) {
-      if (!m || typeof m.emoji !== "string") return;
-      const emoji = m.emoji.trim().slice(0, 12);
-      if (!emoji) return;
-      const rid = String(m.rid || (m.byId + ":" + m.at + ":" + emoji));
-      if (seenReactIds.has(rid)) return;
-      seenReactIds.add(rid);
-      if (seenReactIds.size > 240) seenReactIds.delete(seenReactIds.values().next().value);
-      const mine = Boolean(S.you && m.byId === S.you);
-      const who = mine ? myChatDisplayName() : resolveSenderName(m.by, m.byId);
-      spawnFloatingReaction(emoji, who, mine);
-    }
-
-    function sendPartyChat(rawText) {
-      if (!inRoom() || S.conn !== "connected") return;
-      const text = String(rawText || "").trim().slice(0, 280);
-      if (!text) return;
-      const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-      const mineEntry = { id, by: myChatDisplayName(), byId: S.you || "me", text, at: Date.now(), mine: true };
-      seenChatIds.add(id);
-      chatMessages.push(mineEntry);
-      if (chatMessages.length > MAX_CHAT_HISTORY) chatMessages.splice(0, chatMessages.length - MAX_CHAT_HISTORY);
-      renderPartyChatMessages();
-      send({ t: "chat", id, by: mineEntry.by, text, at: mineEntry.at });
-    }
-
-    function sendPartyReaction(emoji) {
-      if (!inRoom() || S.conn !== "connected") return;
-      const now = Date.now();
-      if (now - lastReactSentAt < 350) return;
-      lastReactSentAt = now;
-      const clean = String(emoji || "").trim().slice(0, 12);
-      if (!clean) return;
-      const rid = now.toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-      seenReactIds.add(rid);
-      spawnFloatingReaction(clean, myChatDisplayName(), true);
-      send({ t: "react", rid, by: myChatDisplayName(), emoji: clean, at: now });
-    }
-
-    function resetPartyChat() {
-      chatMessages = [];
-      seenChatIds.clear();
-      seenReactIds.clear();
-      chatUnread = 0;
-      chatOpen = false;
-      if (wpChatEl) wpChatEl.hidden = true;
-      if (wpPeekEl) wpPeekEl.innerHTML = "";
-      if (wpReactsEl) wpReactsEl.innerHTML = "";
-      syncChatDockBadge();
-    }
-
-    function makePlayerChatDock(sample) {
-      const el = document.createElement("div");
-      el.dataset.stremiosyncChatDock = "1";
-      el.setAttribute("role", "button");
-      el.setAttribute("data-imberio-tooltip", "Party Chat (C)");
-      el.setAttribute("aria-label", "Party Chat");
-      el.tabIndex = -1;
-      const iconEl = sample && sample.querySelector("svg");
-      const iconCls = iconEl ? iconEl.getAttribute("class") || "" : "";
-      if (sample) el.className = sample.className.split(/\s+/).filter((c) => c && !/^(disabled|active|selected|open)$/.test(c)).join(" ");
-      else el.style.cssText = "display:flex;align-items:center;justify-content:center;width:3rem;height:3rem;cursor:pointer;color:#fff;";
-      el.style.position = "relative";
-      el.innerHTML = `<svg viewBox="0 0 24 24" class="${esc(iconCls)}"${iconCls ? "" : ' style="width:1.45rem;height:1.45rem"'}><path fill="currentColor" d="${CHAT_ICON}"/></svg><span class="wp-chat-dock-dot" style="display:none;position:absolute;top:14%;right:14%;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#8b5cf6;color:#fff;font-size:10px;font-weight:800;align-items:center;justify-content:center;box-shadow:0 0 8px rgba(139,92,246,.8);pointer-events:none"></span>`;
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        setChatOpen(!chatOpen);
-      });
-      return el;
-    }
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const COLORS = ["#7b5bf5", "#3ddc84", "#ff6b9a", "#4cc9f0", "#b388ff", "#2ec4b6", "#a3e635", "#f472b6"];
     const colorFor = (id) => {
@@ -11172,21 +10892,15 @@ ${SERVERS_CSS}
         for (let i = pBoxes.length - 1; i >= 0; i--) {
           const box = pBoxes[i];
           if (!hasClass(box, "control-bar-buttons-menu-container-")) continue;
-          const sample = [...box.children].find((c) => hasClass(c, "control-bar-button-") && !isDockEl(c) && !c.dataset?.stremiosyncChatDock);
           let existing = box.querySelector(':scope > [data-stremiosync-dock="1"]');
           if (!existing) {
+            const sample = [...box.children].find((c) => hasClass(c, "control-bar-button-") && !isDockEl(c));
             existing = makeDock({ box, kind: "player", sample });
             box.insertBefore(existing, box.firstChild);
-          }
-          let chatBtn = box.querySelector(':scope > [data-stremiosync-chat-dock="1"]');
-          if (!chatBtn) {
-            chatBtn = makePlayerChatDock(sample);
-            existing.insertAdjacentElement("afterend", chatBtn);
           }
           if (!activePlayerDock) activePlayerDock = existing;
         }
       }
-      syncChatDockBadge();
 
       const nextActive = activePlayerDock || activeNavDock;
       if (nextActive) {
@@ -11228,57 +10942,9 @@ ${SERVERS_CSS}
       document.documentElement.appendChild(host);
       root = host.attachShadow({ mode: "open" });
       host.addEventListener("mousedown", (e) => e.stopPropagation());
-      root.innerHTML = `<style>${CSS}</style><div class="pill" id="pill" hidden><span class="dot" id="pdot"></span><span id="plabel">Watch together</span><span class="pace" id="ppace" hidden>0.0s</span></div><div class="panel" id="panel" hidden></div><div class="toasts" id="toasts"></div><div class="fr-popups" id="frPopups"></div><div class="wp-reacts" id="wpReacts"></div><div class="wp-peek" id="wpPeek"></div><div class="wp-chat" id="wpChat" hidden><div class="wp-chat-hd"><div class="wp-chat-title-wrap"><span class="wp-chat-title">Party Chat</span><span class="wp-chat-pill" id="wpChatCount">1 viewer</span></div><button type="button" class="wp-chat-close" id="wpChatClose" aria-label="Close chat">✕</button></div><div class="wp-chat-log" id="wpChatLog"></div><div class="wp-chat-rx" id="wpChatRx">${QUICK_REACTIONS.map((em) => `<button type="button" class="wp-rx-btn" data-rx="${em}" aria-label="React ${em}">${em}</button>`).join("")}</div><form class="wp-chat-form" id="wpChatForm"><input type="text" class="wp-chat-input" id="wpChatInput" maxlength="280" placeholder="Send message to room…" autocomplete="off" spellcheck="false"><button type="submit" class="wp-chat-send" aria-label="Send"><svg viewBox="0 0 24 24"><path fill="currentColor" d="${SEND_ICON}"/></svg></button></form></div><div class="wait" id="wait" role="status" aria-live="polite" hidden></div><div class="cover" id="cover" hidden><div class="cover-card" role="status" aria-live="polite"><div class="cover-spin" aria-hidden="true"></div><div class="cover-title"></div><div class="cover-sub"></div><button class="btn ghost" data-a="showsources">Show sources</button></div></div>`;
+      root.innerHTML = `<style>${CSS}</style><div class="pill" id="pill" hidden><span class="dot" id="pdot"></span><span id="plabel">Watch together</span><span class="pace" id="ppace" hidden>0.0s</span></div><div class="panel" id="panel" hidden></div><div class="toasts" id="toasts"></div><div class="fr-popups" id="frPopups"></div><div class="wait" id="wait" role="status" aria-live="polite" hidden></div><div class="cover" id="cover" hidden><div class="cover-card" role="status" aria-live="polite"><div class="cover-spin" aria-hidden="true"></div><div class="cover-title"></div><div class="cover-sub"></div><button class="btn ghost" data-a="showsources">Show sources</button></div></div>`;
       pill = root.getElementById("pill");
       panel = root.getElementById("panel");
-      wpChatEl = root.getElementById("wpChat");
-      wpChatLogEl = root.getElementById("wpChatLog");
-      wpChatCountEl = root.getElementById("wpChatCount");
-      wpChatInputEl = root.getElementById("wpChatInput");
-      wpReactsEl = root.getElementById("wpReacts");
-      wpPeekEl = root.getElementById("wpPeek");
-      root.getElementById("wpChatClose")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        setChatOpen(false);
-      });
-      root.getElementById("wpChatRx")?.addEventListener("click", (e) => {
-        const btn = e.target && e.target.closest ? e.target.closest("[data-rx]") : null;
-        if (!btn) return;
-        e.stopPropagation();
-        sendPartyReaction(btn.getAttribute("data-rx"));
-      });
-      root.getElementById("wpChatForm")?.addEventListener("submit", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!wpChatInputEl) return;
-        const val = wpChatInputEl.value;
-        wpChatInputEl.value = "";
-        sendPartyChat(val);
-      });
-      ["click", "dblclick", "pointerdown"].forEach((ev) => {
-        wpChatEl?.addEventListener(ev, (e) => e.stopPropagation());
-      });
-      window.addEventListener("keydown", (e) => {
-        if (chatOpen && e.key === "Escape") {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          setChatOpen(false);
-          return;
-        }
-        if (
-          inRoom() && isPlayer() &&
-          !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
-          (e.key === "c" || e.key === "C")
-        ) {
-          const ae = document.activeElement;
-          const activeTag = ae ? ae.tagName : "";
-          const shadowActive = ae && ae.shadowRoot && ae.shadowRoot.activeElement ? ae.shadowRoot.activeElement.tagName : "";
-          if (/INPUT|TEXTAREA|SELECT/.test(activeTag) || /INPUT|TEXTAREA|SELECT/.test(shadowActive) || ae?.isContentEditable) return;
-          e.preventDefault();
-          e.stopPropagation();
-          setChatOpen(!chatOpen);
-        }
-      }, true);
       panel.addEventListener("animationend", (e) => {
         if (e.target === panel) panel.classList.remove("opening");
       });
@@ -11600,15 +11266,6 @@ ${SERVERS_CSS}
       lastDockDotState = { color, text };
       for (const el of allDocks()) {
         paintDockEl(el);
-      }
-      if (chatOpen && (!inRoom() || !isPlayer())) {
-        setChatOpen(false);
-      } else {
-        syncChatDockBadge();
-        if (chatOpen && wpChatCountEl && S.room && Array.isArray(S.room.members)) {
-          const n = S.room.members.length;
-          wpChatCountEl.textContent = n + (n === 1 ? " viewer" : " viewers");
-        }
       }
       paintPace();
       placePill();

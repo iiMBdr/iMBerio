@@ -1,5 +1,4 @@
 - [new] Windows 11 native Media Controls (SMTC) flyout with artwork/metadata, Taskbar hover Play/Pause/Seek thumbar buttons, and right-click Taskbar Jump List shortcuts.
 - [new] Smart Link Paste (IMDb, Trakt, Letterboxd, TMDb, magnet URLs) that jumps directly to Details, plus an acrylic Right-Click Poster Menu (Open, Mark Watched, Library toggle, Hide from Continue Watching, Invite to Watch Party, Copy IMDb ID).
 - [new] Settings Search now indexes Window Controls, Profiles, Help & About, Cache Cleaner, and UI Customizer, alongside a One-Click Cache Cleaner in Settings -> General that reclaims HTTP/code/preload cache safely without touching logins or settings.
-- [new] Watch Party (`StremioSync v2.1.0`): In-Player Violet Rim Acrylic slide-in Party Chat (`C` hotkey, unread peek pills) and animated floating emoji reactions over encrypted Nostr and WebSocket rooms.
 - [new] Calendar & Stats (`TVTimeCalendar v3.3.0`): Friend "Taste Match %" compatibility card with shared favorites & unseen picks, Shareable Tier List PNG Export (downloads + copies to clipboard), persistent Offline Trakt Write Queue with auto-flush, and after-9PM Streak Saver pulse on the navbar flame.
