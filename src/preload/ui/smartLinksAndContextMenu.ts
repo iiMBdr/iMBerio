@@ -317,33 +317,37 @@ function detectPosterCard(target: EventTarget | null): PosterContextCard | null 
     };
 }
 
-async function queryLibraryStatus(id: string): Promise<CoreLibraryStatus> {
+async function queryLibraryStatus(id: string, imdbId: string | null, type: "movie" | "series"): Promise<CoreLibraryStatus & { traktConnected: boolean }> {
     try {
         const res = (await Helpers._eval(
             `
             const ctx = await core.getState('ctx');
             const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[${JSON.stringify(id)}] : null;
-            if (!item) return { inLibrary: false, watched: false, removable: false };
-            const inLib = !item.temp && !item.removed;
-            const watched = Boolean(item.state && (item.state.timesWatched > 0 || item.state.flaggedWatched > 0));
-            return { inLibrary: inLib, watched, removable: inLib };
+            const inLib = Boolean(item && !item.temp && !item.removed);
+            const stremioWatched = Boolean(item && item.state && (item.state.timesWatched > 0 || item.state.flaggedWatched > 0));
+            const tp = window.TVTimeCalendarTraktDatePicker;
+            const traktConnected = Boolean(tp && typeof tp.isConnected === 'function' && tp.isConnected());
+            const traktWatched = Boolean(traktConnected && ${JSON.stringify(imdbId)} && typeof tp.isTitleWatched === 'function' && tp.isTitleWatched(${JSON.stringify(imdbId)}, ${JSON.stringify(type)}));
+            return { inLibrary: inLib, watched: stremioWatched || traktWatched, removable: inLib, traktConnected };
             `,
             2500
-        )) as Partial<CoreLibraryStatus> | null;
+        )) as Partial<CoreLibraryStatus & { traktConnected: boolean }> | null;
         return {
             inLibrary: Boolean(res?.inLibrary),
             watched: Boolean(res?.watched),
             removable: Boolean(res?.removable),
+            traktConnected: Boolean(res?.traktConnected),
         };
     } catch {
-        return { inLibrary: false, watched: false, removable: false };
+        return { inLibrary: false, watched: false, removable: false, traktConnected: false };
     }
 }
 
 async function dispatchLibraryAction(
     action: "toggle-library" | "toggle-watched" | "dismiss-cw",
     card: PosterContextCard,
-    status: CoreLibraryStatus
+    status: CoreLibraryStatus & { traktConnected: boolean },
+    anchorPoint?: { x: number; y: number }
 ): Promise<void> {
     const idJson = JSON.stringify(card.id);
     const metaJson = JSON.stringify({
@@ -386,6 +390,26 @@ async function dispatchLibraryAction(
 
     if (action === "toggle-watched") {
         const nextWatched = !status.watched;
+        if (nextWatched && status.traktConnected && card.imdbId) {
+            const opened = await Helpers._eval(
+                `
+                const tp = window.TVTimeCalendarTraktDatePicker;
+                if (tp && typeof tp.openWatchPicker === 'function') {
+                    return Boolean(tp.openWatchPicker(${JSON.stringify({
+                        imdb: card.imdbId,
+                        type: card.type,
+                        title: card.title,
+                        poster: card.poster,
+                        x: anchorPoint?.x,
+                        y: anchorPoint?.y,
+                    })}));
+                }
+                return false;
+                `,
+                2500
+            ).catch(() => false);
+            if (opened) return;
+        }
         if (status.inLibrary) {
             await Helpers._eval(
                 `core.dispatch({ action: 'Ctx', args: { action: 'LibraryItemMarkAsWatched', args: { id: ${idJson}, is_watched: ${nextWatched} } } }); return true;`,
@@ -396,6 +420,18 @@ async function dispatchLibraryAction(
                 `core.dispatch({ action: 'Ctx', args: { action: 'MetaItemMarkAsWatched', args: { meta_item: ${metaJson}, is_watched: ${nextWatched} } } }); return true;`,
                 3000
             );
+        }
+        if (!nextWatched && status.traktConnected && card.imdbId) {
+            await Helpers._eval(
+                `
+                const tp = window.TVTimeCalendarTraktDatePicker;
+                if (tp && typeof tp.unwatchTitle === 'function') {
+                    await tp.unwatchTitle(${JSON.stringify({ imdb: card.imdbId, type: card.type, title: card.title })});
+                }
+                return true;
+                `,
+                6000
+            ).catch(() => false);
         }
         void Helpers.createToast(
             "imberioCtxToast",
@@ -410,12 +446,22 @@ async function dispatchLibraryAction(
 function openWatchPartyForCard(card: PosterContextCard): void {
     window.location.hash = `#/detail/${card.type}/${encodeURIComponent(card.id)}`;
     window.setTimeout(() => {
-        const dock = document.querySelector<HTMLElement>(".stremiosync-dock");
-        if (dock) {
-            dock.click();
-        } else {
-            void Helpers.createToast("imberioCtxToast", "Watch Party", "Open Watch Party from the top bar to invite friends.", "info", 2600);
-        }
+        void Helpers._eval(
+            `
+            if (window.StremioSyncInviteBridge && typeof window.StremioSyncInviteBridge.open === 'function') {
+                window.StremioSyncInviteBridge.open();
+                return true;
+            }
+            const dock = document.querySelector('[data-stremiosync-dock="1"]');
+            if (dock) { dock.click(); return true; }
+            return false;
+            `,
+            2000
+        ).then((ok) => {
+            if (!ok) {
+                void Helpers.createToast("imberioCtxToast", "Watch Party", "Open Watch Party from the top bar to invite friends.", "info", 2600);
+            }
+        }).catch(() => {});
     }, 260);
 }
 
@@ -433,8 +479,8 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
     closePosterContextMenu();
     ensureContextMenuStyles();
 
-    const status = await queryLibraryStatus(card.id);
-    const hasWatchParty = Boolean(document.querySelector(".stremiosync-dock") || document.getElementById("stremiosync-root"));
+    const status = await queryLibraryStatus(card.id, card.imdbId, card.type);
+    const hasWatchParty = Boolean(document.querySelector('[data-stremiosync-dock="1"]') || document.getElementById("stremiosync-root"));
 
     const menu = document.createElement("div");
     menu.id = MENU_ID;
@@ -477,7 +523,7 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
         if (act === "open") {
             window.location.hash = `#/detail/${card.type}/${encodeURIComponent(card.id)}`;
         } else if (act === "toggle-watched" || act === "toggle-library" || act === "dismiss-cw") {
-            void dispatchLibraryAction(act, card, status);
+            void dispatchLibraryAction(act, card, status, { x: clientX, y: clientY });
         } else if (act === "invite-party") {
             openWatchPartyForCard(card);
         } else if (act === "copy-imdb" && card.imdbId) {

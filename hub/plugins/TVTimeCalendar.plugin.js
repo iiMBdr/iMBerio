@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.3
+ * @version 3.3.4
  * @author iiMBdr
  * @default true
- * @changelog Fixed Friend Taste Match to weight S/A/B/C/D/F tier ranks in collective points, award zero points for F-tier titles, exclude D/F titles from Shared Favorites and recommendations, and penalize direct tier clashes (e.g. S vs F).
+ * @changelog Added "When did you watch it?" date picker (Just Now, Release Date, Unknown Date, Specific Date & Time) to Detail Trakt Status and Right-Click Poster Menu, synced Trakt watched/completed status back to Stremio checkmarks, fixed false partial-watch detection on quick previews, and added a strict 85% + real-watch-time Trakt completion scrobbler.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -2929,7 +2929,95 @@
         return true;
     }
 
-    async function traktMarkShowCompleted(imdb) {
+    async function syncStremioWatchedState(imdb, type, isWatched, metaHint = null) {
+        const id = String(imdb || "").trim();
+        if (!id || typeof core === "undefined" || !core || typeof core.dispatch !== "function") return false;
+        try {
+            const ctx = typeof core.getState === "function" ? await core.getState("ctx").catch(() => null) : null;
+            const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[id] : null;
+            const inLibrary = Boolean(item && !item.temp && !item.removed);
+            if (inLibrary) {
+                core.dispatch({
+                    action: "Ctx",
+                    args: {
+                        action: "LibraryItemMarkAsWatched",
+                        args: { id, is_watched: Boolean(isWatched) },
+                    },
+                });
+                if (!isWatched) {
+                    core.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: id } });
+                }
+                return true;
+            }
+            if (isWatched) {
+                const showRef = type === "series" ? state.shows.find((x) => x.imdb === id) : state.movies.find((x) => x.imdb === id);
+                const metaItem = {
+                    id,
+                    type: type === "movie" ? "movie" : "series",
+                    name: String(metaHint?.title || showRef?.name || id),
+                    poster: String(metaHint?.poster || showRef?.poster || `https://images.metahub.space/poster/small/${id}/img`),
+                    posterShape: "poster",
+                };
+                core.dispatch({
+                    action: "Ctx",
+                    args: {
+                        action: "MetaItemMarkAsWatched",
+                        args: { meta_item: metaItem, is_watched: true },
+                    },
+                });
+                return true;
+            }
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Stremio watched sync failed:", err);
+        }
+        return false;
+    }
+
+    let lastReconcileAt = 0;
+    async function reconcileTraktToStremioLibrary() {
+        if (!isTraktConnected()) return;
+        if (Date.now() - lastReconcileAt < 90 * 1000) return;
+        if (typeof core === "undefined" || !core || typeof core.getState !== "function" || typeof core.dispatch !== "function") return;
+        lastReconcileAt = Date.now();
+        try {
+            const ctx = await core.getState("ctx").catch(() => null);
+            const items = ctx && ctx.library && ctx.library.items ? ctx.library.items : null;
+            if (!items || typeof items !== "object") return;
+
+            const completedSeries = new Set();
+            for (const s of state.shows) {
+                if (!s?.imdb || s.dropped || droppedShows.has(s.imdb)) continue;
+                const aired = Number(s.airedEpisodes || 0);
+                const watched = Number(s.watchedEpisodes || 0);
+                if (aired > 0 && watched >= aired) completedSeries.add(s.imdb);
+            }
+
+            let synced = 0;
+            for (const [id, item] of Object.entries(items)) {
+                if (synced >= 25) break;
+                if (!item || item.temp || item.removed || !/^tt\d+$/i.test(id)) continue;
+                const st = item.state || {};
+                const stremioMarked = Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
+                if (item.type === "movie" && state.watchedMoviesSet.has(id) && !stremioMarked) {
+                    core.dispatch({
+                        action: "Ctx",
+                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
+                    });
+                    synced++;
+                } else if (item.type === "series" && completedSeries.has(id) && !stremioMarked) {
+                    core.dispatch({
+                        action: "Ctx",
+                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
+                    });
+                    synced++;
+                }
+            }
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Trakt->Stremio reconcile skipped:", err);
+        }
+    }
+
+    async function traktMarkShowCompleted(imdb, watchedAt = "now", metaHint = null) {
         if (!isTraktConnected()) throw new Error("Connect Trakt first");
         const ids = buildTraktIdsPayload(imdb);
         if (!ids) throw new Error("Missing show ID");
@@ -2947,6 +3035,7 @@
         const nowMs = Date.now();
         const seasonsPayload = [];
         let totalAired = 0;
+        const explicitWatchedAt = watchedAt && watchedAt !== "now" ? watchedAt : null;
         if (Array.isArray(seasonsRaw)) {
             for (const s of seasonsRaw) {
                 const sNum = Number(s?.number ?? 0);
@@ -2959,7 +3048,9 @@
                         const airMs = new Date(ep.first_aired).getTime();
                         if (!Number.isNaN(airMs) && airMs > nowMs) continue;
                     }
-                    airedEps.push({ number: epNum });
+                    const epEntry = { number: epNum };
+                    if (explicitWatchedAt) epEntry.watched_at = explicitWatchedAt;
+                    airedEps.push(epEntry);
                 }
                 if (airedEps.length) {
                     seasonsPayload.push({ number: sNum, episodes: airedEps });
@@ -2993,6 +3084,7 @@
             aired: totalAired,
             completed: true,
         });
+        void syncStremioWatchedState(imdb, "series", true, metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
@@ -3025,20 +3117,25 @@
             aired: Number(showObj?.airedEpisodes || 0),
             completed: false,
         });
+        void syncStremioWatchedState(imdb, "series", false);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
         return true;
     }
 
-    async function traktToggleMovieWatched(imdb, markWatched) {
+    async function traktToggleMovieWatched(imdb, markWatched, watchedAt = "now", metaHint = null) {
         if (!isTraktConnected()) throw new Error("Connect Trakt first");
         const ids = buildTraktIdsPayload(imdb);
         if (!ids) throw new Error("Missing movie ID");
         const endpoint = markWatched ? "/sync/history" : "/sync/history/remove";
+        const movieEntry = { ids };
+        if (markWatched && watchedAt && watchedAt !== "now") {
+            movieEntry.watched_at = watchedAt;
+        }
         await traktFetch(endpoint, {
             method: "POST",
-            body: JSON.stringify({ movies: [{ ids }] }),
+            body: JSON.stringify({ movies: [movieEntry] }),
         });
         if (markWatched) state.watchedMoviesSet.add(imdb);
         else state.watchedMoviesSet.delete(imdb);
@@ -3046,7 +3143,13 @@
         if (existingMv) {
             existingMv.watched = Boolean(markWatched);
             existingMv.plays = markWatched ? Math.max(1, Number(existingMv.plays || 0)) : 0;
-            if (markWatched) existingMv.lastWatchedAt = new Date().toISOString();
+            if (markWatched) {
+                if (!watchedAt || watchedAt === "now") {
+                    existingMv.lastWatchedAt = new Date().toISOString();
+                } else if (/^\d{4}-\d{2}-\d{2}T/.test(watchedAt)) {
+                    existingMv.lastWatchedAt = watchedAt;
+                }
+            }
         }
         const prev = detailLiveStatusCache.get(imdb) || {};
         detailLiveStatusCache.set(imdb, {
@@ -3054,6 +3157,7 @@
             ts: Date.now(),
             movieWatched: Boolean(markWatched),
         });
+        void syncStremioWatchedState(imdb, "movie", Boolean(markWatched), metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(2500);
@@ -3488,20 +3592,20 @@
     function isReallyWatchedStremioItem(it) {
         if (!it || it.removed || it.temp) return false;
         const st = it.state || {};
+        const dur = Number(st.duration || 0);
+        const off = Number(st.timeOffset || 0);
         if (it.type === "series") {
-            // Series: must have completed at least 1 episode
+            // Strictly require real completion (never treat an empty/zeroed state.watched bitfield from a quick preview as watched)
             if (Number(st.timesWatched || 0) >= 1) return true;
             if (Number(st.flaggedWatched || 0) >= 1) return true;
-            if (typeof st.watched === "string" && st.watched.trim().length > 0) return true;
+            if (dur >= 300 && off / dur >= 0.85) return true;
             return false;
         }
         if (it.type === "movie") {
-            // Movie: must be watched fully or >= 75%
+            // Movie: must be explicitly marked watched or >= 85% through a real-length movie (>= 10 min)
             if (Number(st.timesWatched || 0) >= 1) return true;
             if (Number(st.flaggedWatched || 0) >= 1) return true;
-            const dur = Number(st.duration || 0);
-            const off = Number(st.timeOffset || 0);
-            if (dur > 0 && off / dur >= 0.75) return true;
+            if (dur >= 600 && off / dur >= 0.85) return true;
             return false;
         }
         return false;
@@ -3893,6 +3997,7 @@
             state.watchHistoryAt = 0;
             state.lastFetchedAt = Date.now();
             notifySnapshotUpdated();
+            void reconcileTraktToStremioLibrary();
         } catch (err) {
             state.error = err?.message || "Failed to load schedule";
         } finally {
@@ -13900,10 +14005,17 @@
         route: null,
         imdb: "",
         anchorRect: null,
+        anchorPoint: null,
+        posterMeta: null,
+        standalonePicker: false,
         busy: "",
         message: "",
         error: "",
         loading: false,
+        dateStep: "", // "" | "movie-watch" | "complete"
+        customDateOpen: false,
+        customDateVal: "",
+        customTimeVal: "20:00",
     };
 
     const STATUS_BTN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`;
@@ -13913,6 +14025,11 @@
         statusPopState.busy = "";
         statusPopState.error = "";
         statusPopState.message = "";
+        statusPopState.dateStep = "";
+        statusPopState.customDateOpen = false;
+        statusPopState.standalonePicker = false;
+        statusPopState.anchorPoint = null;
+        statusPopState.posterMeta = null;
         if (statusPopHost) statusPopHost.classList.remove("is-open");
         if (statusPopShadow) statusPopShadow.innerHTML = "";
     }
@@ -13923,6 +14040,13 @@
         statusPopHost.id = "tvtc-status-popover-host";
         statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
         document.body.appendChild(statusPopHost);
+
+        statusPopShadow.addEventListener("input", (e) => {
+            const t = e.target;
+            if (!(t instanceof HTMLInputElement)) return;
+            if (t.id === "sp-custom-date") statusPopState.customDateVal = t.value;
+            else if (t.id === "sp-custom-time") statusPopState.customTimeVal = t.value || "20:00";
+        });
 
         statusPopShadow.addEventListener("click", async (e) => {
             const target = e.target;
@@ -13939,12 +14063,120 @@
                 });
                 return;
             }
+            if (target.closest("[data-sp-date-back]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                if (statusPopState.standalonePicker) {
+                    closeDetailStatusPopover();
+                    return;
+                }
+                statusPopState.dateStep = "";
+                statusPopState.customDateOpen = false;
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-toggle-custom-date]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                statusPopState.customDateOpen = !statusPopState.customDateOpen;
+                if (!statusPopState.customDateVal) statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+
+            const logModeBtn = target.closest("[data-sp-log-mode]");
+            if (logModeBtn && statusPopState.dateStep && !statusPopState.busy) {
+                e.stopPropagation();
+                const mode = String(logModeBtn.getAttribute("data-sp-log-mode") || "now");
+                const imdb = statusPopState.imdb;
+                if (!imdb) return;
+
+                let watchedAtValue = mode;
+                let suffix =
+                    mode === "released"
+                        ? (statusPopState.dateStep === "complete" ? "Air dates" : "Release date")
+                        : mode === "unknown"
+                          ? "Unknown date"
+                          : "Just now";
+
+                if (mode === "custom") {
+                    const dateInput = statusPopShadow.getElementById("sp-custom-date");
+                    const timeInput = statusPopShadow.getElementById("sp-custom-time");
+                    const dStr = (dateInput && "value" in dateInput ? dateInput.value : statusPopState.customDateVal || "").trim();
+                    const tStr = (timeInput && "value" in timeInput ? timeInput.value : statusPopState.customTimeVal || "20:00").trim() || "20:00";
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+                        statusPopState.error = "Pick a valid watch date first.";
+                        renderDetailStatusPopover();
+                        return;
+                    }
+                    const [yy, mm, dd] = dStr.split("-").map(Number);
+                    const [hh, min] = tStr.split(":").map((v) => Number(v) || 0);
+                    const dt = new Date(yy, mm - 1, dd, hh, min, 0, 0);
+                    if (Number.isNaN(dt.getTime())) {
+                        statusPopState.error = "Invalid date or time selected.";
+                        renderDetailStatusPopover();
+                        return;
+                    }
+                    if (dt.getTime() > Date.now() + 60 * 1000) {
+                        statusPopState.error = "Watch date cannot be in the future.";
+                        renderDetailStatusPopover();
+                        return;
+                    }
+                    watchedAtValue = dt.toISOString();
+                    suffix = dStr;
+                }
+
+                const stepAction = statusPopState.dateStep;
+                const isStandalone = statusPopState.standalonePicker;
+                const metaHint = statusPopState.posterMeta;
+                statusPopState.busy = `log:${mode}`;
+                statusPopState.error = "";
+                statusPopState.message = "";
+                renderDetailStatusPopover();
+                try {
+                    if (stepAction === "complete") {
+                        const count = await traktMarkShowCompleted(imdb, watchedAtValue, metaHint);
+                        statusPopState.message = `Marked ${count} aired episodes watched (${suffix})`;
+                    } else {
+                        await traktToggleMovieWatched(imdb, true, watchedAtValue, metaHint);
+                        statusPopState.message = `Marked watched on Trakt (${suffix})`;
+                    }
+                    if (isStandalone) {
+                        setTimeout(() => {
+                            if (statusPopState.open && statusPopState.standalonePicker) closeDetailStatusPopover();
+                        }, 1150);
+                    } else {
+                        statusPopState.dateStep = "";
+                        statusPopState.customDateOpen = false;
+                    }
+                } catch (err) {
+                    statusPopState.error = err?.message || "Trakt action failed";
+                } finally {
+                    statusPopState.busy = "";
+                    renderDetailStatusPopover();
+                    syncDetailStatusButton();
+                }
+                return;
+            }
+
             const actBtn = target.closest("[data-sp-action]");
             if (!actBtn || statusPopState.busy) return;
             e.stopPropagation();
             const action = actBtn.getAttribute("data-sp-action");
             const imdb = statusPopState.imdb;
             if (!imdb) return;
+
+            if (action === "movie-watch" || action === "complete") {
+                statusPopState.dateStep = action;
+                statusPopState.customDateOpen = false;
+                statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                statusPopState.message = "";
+                renderDetailStatusPopover();
+                return;
+            }
 
             statusPopState.busy = action;
             statusPopState.error = "";
@@ -13964,18 +14196,12 @@
                 } else if (action === "resume") {
                     await traktResumeShow(imdb);
                     statusPopState.message = "Moved to Continue Watching on Trakt";
-                } else if (action === "complete") {
-                    const count = await traktMarkShowCompleted(imdb);
-                    statusPopState.message = `Marked ${count} aired episodes watched (100%)`;
                 } else if (action === "drop") {
                     await traktDropShow(imdb);
                     statusPopState.message = "Moved to Dropped Shows on Trakt";
                 } else if (action === "unwatch") {
                     await traktMarkShowUnwatched(imdb);
                     statusPopState.message = "Removed from Trakt watch history";
-                } else if (action === "movie-watch") {
-                    await traktToggleMovieWatched(imdb, true);
-                    statusPopState.message = "Marked movie watched on Trakt";
                 } else if (action === "movie-unwatch") {
                     await traktToggleMovieWatched(imdb, false);
                     statusPopState.message = "Removed movie from Trakt history";
@@ -13997,10 +14223,17 @@
         const connected = isTraktConnected();
         const st = getCachedTraktTitleStatus(statusPopState.imdb || r.imdb, r.type);
 
-        const popW = 290;
-        let left = rect ? rect.left + rect.width / 2 - popW / 2 : window.innerWidth / 2 - popW / 2;
+        const popW = statusPopState.dateStep ? 314 : 290;
+        const pt = statusPopState.anchorPoint;
+        let left = pt
+            ? pt.x
+            : rect
+              ? rect.left + rect.width / 2 - popW / 2
+              : window.innerWidth / 2 - popW / 2;
         left = Math.max(16, Math.min(window.innerWidth - popW - 16, left));
-        const bottom = rect ? Math.max(16, window.innerHeight - rect.top + 12) : 90;
+        const posStyle = pt
+            ? `left: ${Math.round(left)}px; top: ${Math.round(Math.max(16, Math.min(pt.y, window.innerHeight - (statusPopState.customDateOpen ? 390 : 310))))}px;`
+            : `left: ${Math.round(left)}px; bottom: ${Math.round(rect ? Math.max(16, window.innerHeight - rect.top + 12) : 90)}px;`;
 
         const pillColor =
             st.kind === "done"
@@ -14014,6 +14247,8 @@
                       : { bg: "rgba(255,255,255,0.06)", bd: "rgba(255,255,255,0.12)", fg: "rgba(255,255,255,0.72)" };
 
         const busy = Boolean(statusPopState.busy);
+        const todayYmd = toLocalYMD(new Date());
+        const isDateStep = Boolean(statusPopState.dateStep && connected);
         const wlAction = st.inWatchlist ? "watchlist-remove" : "watchlist-add";
         const wlLabel =
             statusPopState.busy === "watchlist-add"
@@ -14030,12 +14265,55 @@
                 </button>`;
         const actionsHtml = !connected
             ? `<button type="button" class="sp-act primary" data-sp-connect="1">Connect Trakt Account</button>`
+            : isDateStep
+              ? `
+                <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="now" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#34d399"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">${statusPopState.busy === "log:now" ? "Logging…" : "Just Now"}</span>
+                        <span class="sp-opt-sub">Logs to Recently Logged right now</span>
+                    </span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="released" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#a78bfa"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">${statusPopState.busy === "log:released" ? "Logging…" : "Release Date"}</span>
+                        <span class="sp-opt-sub">${statusPopState.dateStep === "complete" ? "Uses each episode's original air date" : "Uses the movie's release date"}</span>
+                    </span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="unknown" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#fbbf24"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">${statusPopState.busy === "log:unknown" ? "Logging…" : "Unknown Date"}</span>
+                        <span class="sp-opt-sub">Marks watched without adding to recent feed</span>
+                    </span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt ${statusPopState.customDateOpen ? "is-current" : ""}" data-sp-toggle-custom-date="1" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#38bdf8"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">Specific Date…</span>
+                        <span class="sp-opt-sub">Pick an exact past date &amp; time</span>
+                    </span>
+                </button>
+                ${
+                    statusPopState.customDateOpen
+                        ? `<div class="sp-custom-box">
+                            <div class="sp-custom-inputs">
+                                <input id="sp-custom-date" class="sp-date-input" type="date" max="${escapeHtml(todayYmd)}" value="${escapeHtml(statusPopState.customDateVal || todayYmd)}" />
+                                <input id="sp-custom-time" class="sp-date-input sp-time-input" type="time" value="${escapeHtml(statusPopState.customTimeVal || "20:00")}" />
+                            </div>
+                            <button type="button" class="sp-act primary" data-sp-log-mode="custom" ${busy ? "disabled" : ""}>${statusPopState.busy === "log:custom" ? "Logging…" : "Log on Selected Date"}</button>
+                        </div>`
+                        : ""
+                }
+              `
             : r.type === "movie"
               ? `
                 ${wlBtnHtml}
                 <button type="button" class="sp-act ${st.watched ? "is-current" : ""}" data-sp-action="movie-watch" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#34d399"></span>
-                    <span>${statusPopState.busy === "movie-watch" ? "Syncing…" : "Mark Watched on Trakt"}</span>
+                    <span class="sp-act-grow">Mark Watched on Trakt</span>
+                    <span class="sp-chev">›</span>
                 </button>
                 <button type="button" class="sp-act" data-sp-action="movie-unwatch" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#9ca3af"></span>
@@ -14050,7 +14328,8 @@
                 </button>
                 <button type="button" class="sp-act ${st.kind === "done" ? "is-current" : ""}" data-sp-action="complete" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#34d399"></span>
-                    <span>${statusPopState.busy === "complete" ? "Marking 100%…" : "Mark Completed (100%)"}</span>
+                    <span class="sp-act-grow">Mark Completed (100%)</span>
+                    <span class="sp-chev">›</span>
                 </button>
                 <button type="button" class="sp-act ${st.kind === "dropped" ? "is-current" : ""}" data-sp-action="drop" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#fb7185"></span>
@@ -14062,6 +14341,10 @@
                 </button>
               `;
 
+        const standaloneTitle = statusPopState.standalonePicker && statusPopState.posterMeta?.title
+            ? `<div class="sp-sub-title">${escapeHtml(statusPopState.posterMeta.title)}</div>`
+            : "";
+
         statusPopShadow.innerHTML = `
             <style>
                 :host { all: initial; font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif; color: #f4f4f8; }
@@ -14070,12 +14353,11 @@
                 @keyframes spIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
                 .sp-card {
                     position: fixed;
-                    left: ${Math.round(left)}px;
-                    bottom: ${Math.round(bottom)}px;
+                    ${posStyle}
                     width: ${popW}px;
                     border-radius: 16px;
                     background: radial-gradient(280px 120px at 0% 0%, rgba(123, 91, 245, 0.16), transparent 70%), #121022;
-                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    border: 1px solid rgba(164, 128, 242, 0.32);
                     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
                     padding: 14px;
                     display: flex;
@@ -14084,7 +14366,15 @@
                     animation: spIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
                 }
                 .sp-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+                .sp-hd-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+                .sp-back {
+                    height: 24px; padding: 0 8px; border-radius: 999px; border: 0;
+                    background: rgba(255,255,255,0.08); color: #e2e8f0; cursor: pointer;
+                    font-size: 11.5px; font-weight: 700; font-family: inherit;
+                }
+                .sp-back:hover { background: rgba(139,92,246,0.3); color: #fff; }
                 .sp-title { font-size: 13px; font-weight: 700; color: #fff; }
+                .sp-sub-title { font-size: 11.5px; font-weight: 600; color: #c4b5fd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -4px; }
                 .sp-x { width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(255,255,255,0.06); color: #cbd5e1; cursor: pointer; display: grid; place-items: center; font-size: 12px; }
                 .sp-x:hover { background: rgba(255,255,255,0.14); color: #fff; }
                 .sp-pill {
@@ -14094,7 +14384,7 @@
                 }
                 .sp-list { display: flex; flex-direction: column; gap: 6px; }
                 .sp-act {
-                    width: 100%; height: 36px; padding: 0 12px; border-radius: 10px;
+                    width: 100%; min-height: 36px; padding: 7px 12px; border-radius: 10px;
                     border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.04);
                     color: #f3f4f6; font-size: 12.5px; font-weight: 600; font-family: inherit;
                     display: flex; align-items: center; gap: 9px; cursor: pointer; text-align: left;
@@ -14105,6 +14395,24 @@
                 .sp-act.subtle { color: rgba(255,255,255,0.68); }
                 .sp-act.primary { justify-content: center; background: #7b5bf5; border-color: #8b6df7; color: #fff; }
                 .sp-act:disabled { opacity: 0.55; cursor: default; }
+                .sp-act-grow { flex: 1; }
+                .sp-chev { opacity: 0.55; font-size: 15px; line-height: 1; }
+                .sp-date-opt { padding: 8px 12px; }
+                .sp-opt-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+                .sp-opt-main { font-size: 12.5px; font-weight: 700; color: #fff; line-height: 1.25; }
+                .sp-opt-sub { font-size: 11px; font-weight: 500; color: rgba(255,255,255,0.55); line-height: 1.25; }
+                .sp-custom-box {
+                    display: flex; flex-direction: column; gap: 8px; padding: 9px;
+                    border-radius: 11px; background: rgba(255,255,255,0.035); border: 1px solid rgba(167,139,250,0.28);
+                }
+                .sp-custom-inputs { display: flex; gap: 6px; }
+                .sp-date-input {
+                    flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 999px;
+                    border: 1px solid rgba(255,255,255,0.14); background: rgba(10,8,22,0.72);
+                    color: #fff; font-size: 12px; font-family: inherit; outline: none; color-scheme: dark;
+                }
+                .sp-date-input:focus { border-color: #a78bfa; }
+                .sp-time-input { flex: 0 0 98px; }
                 .sp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
                 .sp-msg { font-size: 11.5px; color: #6ee7b7; padding: 6px 9px; border-radius: 8px; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.3); }
                 .sp-err { font-size: 11.5px; color: #fecaca; padding: 6px 9px; border-radius: 8px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); }
@@ -14112,10 +14420,14 @@
             <div class="sp-backdrop">
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <span class="sp-title">Trakt Status</span>
+                        <div class="sp-hd-left">
+                            ${isDateStep && !statusPopState.standalonePicker ? `<button type="button" class="sp-back" data-sp-date-back="1">← Back</button>` : ""}
+                            <span class="sp-title">${isDateStep ? "When did you watch it?" : "Trakt Status"}</span>
+                        </div>
                         <button type="button" class="sp-x" data-sp-close="1">✕</button>
                     </div>
-                    <div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>
+                    ${standaloneTitle}
+                    ${isDateStep ? "" : `<div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>`}
                     ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
                     ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
                     <div class="sp-list">${actionsHtml}</div>
@@ -14133,6 +14445,11 @@
         statusPopState.busy = "";
         statusPopState.message = "";
         statusPopState.error = "";
+        statusPopState.dateStep = "";
+        statusPopState.customDateOpen = false;
+        statusPopState.standalonePicker = false;
+        statusPopState.anchorPoint = null;
+        statusPopState.posterMeta = null;
         statusPopState.loading = isTraktConnected();
         statusPopHost.classList.add("is-open");
         renderDetailStatusPopover();
@@ -14148,6 +14465,156 @@
         if (statusPopState.open) {
             renderDetailStatusPopover();
             syncDetailStatusButton();
+        }
+    }
+
+    // Bridge for iMBerio Right-Click Poster Menu -> Trakt Watched Date Picker
+    window.TVTimeCalendarTraktDatePicker = {
+        isConnected: () => isTraktConnected(),
+        isTitleWatched: (imdb, type) => {
+            if (!imdb || !isTraktConnected()) return false;
+            const st = getCachedTraktTitleStatus(imdb, type === "movie" ? "movie" : "series");
+            return Boolean(st.watched || st.kind === "done");
+        },
+        openWatchPicker: (opts) => {
+            if (!opts || !opts.imdb || !isTraktConnected()) return false;
+            const mediaType = opts.type === "movie" ? "movie" : "series";
+            ensureStatusPopoverHost();
+            statusPopState.open = true;
+            statusPopState.route = { key: `${mediaType}:${opts.imdb}`, type: mediaType, imdb: opts.imdb };
+            statusPopState.imdb = String(opts.imdb);
+            statusPopState.anchorRect = null;
+            statusPopState.anchorPoint = {
+                x: Number.isFinite(opts.x) ? opts.x : window.innerWidth / 2 - 157,
+                y: Number.isFinite(opts.y) ? opts.y : window.innerHeight / 2 - 140,
+            };
+            statusPopState.posterMeta = { title: String(opts.title || ""), poster: String(opts.poster || "") };
+            statusPopState.standalonePicker = true;
+            statusPopState.dateStep = mediaType === "movie" ? "movie-watch" : "complete";
+            statusPopState.customDateOpen = false;
+            statusPopState.customDateVal = toLocalYMD(new Date());
+            statusPopState.busy = "";
+            statusPopState.message = "";
+            statusPopState.error = "";
+            statusPopState.loading = false;
+            statusPopHost.classList.add("is-open");
+            renderDetailStatusPopover();
+            return true;
+        },
+        unwatchTitle: async (opts) => {
+            if (!opts || !opts.imdb || !isTraktConnected()) return false;
+            if (opts.type === "movie") {
+                await traktToggleMovieWatched(opts.imdb, false);
+            } else {
+                await traktMarkShowUnwatched(opts.imdb);
+            }
+            return true;
+        },
+    };
+
+    // Strict Anti-Preview Trakt Completion Scrobbler:
+    // Only marks an episode/movie watched on Trakt after >= 85% progress AND real accumulated watch time
+    // (at least 4 minutes or 40% of duration), preventing brief stream checks or seeks from falsely tracking.
+    const strictScrobble = {
+        key: "",
+        imdb: "",
+        type: "",
+        season: 0,
+        episode: 0,
+        lastTime: -1,
+        actualPlayedSec: 0,
+        scrobbled: false,
+        inFlight: false,
+    };
+
+    async function tickStrictTraktScrobbler() {
+        const onPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        if (!onPlayer || !isTraktConnected()) {
+            strictScrobble.key = "";
+            strictScrobble.lastTime = -1;
+            strictScrobble.actualPlayedSec = 0;
+            strictScrobble.scrobbled = false;
+            return;
+        }
+        if (strictScrobble.inFlight) return;
+        const vid = document.querySelector("video");
+        if (!vid) return;
+        const dur = Number(vid.duration || 0);
+        const cur = Number(vid.currentTime || 0);
+        if (!Number.isFinite(dur) || dur < 180 || !Number.isFinite(cur) || cur < 0) return;
+
+        let imdb = "";
+        let type = "";
+        let season = 0;
+        let episode = 0;
+        try {
+            if (typeof core !== "undefined" && core && typeof core.getState === "function") {
+                const p = await core.getState("player").catch(() => null);
+                const meta = p?.metaItem?.type === "Ready" ? p.metaItem.content : null;
+                const req = p?.selected?.metaRequest?.path || null;
+                const rawId = String(meta?.id || req?.id || "");
+                if (/^tt\d+$/i.test(rawId)) imdb = rawId;
+                type = String(meta?.type || req?.type || "");
+                const vidId = String(p?.selected?.streamRequest?.path?.id || "");
+                const m = vidId.match(/^(tt\d+):(\d+):(\d+)$/i);
+                if (m) {
+                    imdb = m[1];
+                    type = "series";
+                    season = Number(m[2]);
+                    episode = Number(m[3]);
+                }
+            }
+        } catch {}
+        if (!imdb || (type !== "movie" && type !== "series")) return;
+        if (type === "series" && (season <= 0 || episode <= 0)) return;
+
+        const key = type === "series" ? `${imdb}:${season}:${episode}` : `movie:${imdb}`;
+        if (strictScrobble.key !== key) {
+            strictScrobble.key = key;
+            strictScrobble.imdb = imdb;
+            strictScrobble.type = type;
+            strictScrobble.season = season;
+            strictScrobble.episode = episode;
+            strictScrobble.lastTime = cur;
+            strictScrobble.actualPlayedSec = 0;
+            strictScrobble.scrobbled = false;
+            return;
+        }
+
+        if (!vid.paused && strictScrobble.lastTime >= 0) {
+            const delta = cur - strictScrobble.lastTime;
+            // Count only genuine contiguous playback (ignore seeks/scrubs jumping > 4s)
+            if (delta > 0 && delta <= 4.5) {
+                strictScrobble.actualPlayedSec += delta;
+            }
+        }
+        strictScrobble.lastTime = cur;
+
+        if (strictScrobble.scrobbled) return;
+        const progress = (cur / dur) * 100;
+        const minRealWatchSec = Math.min(240, dur * 0.4);
+        if (progress < 85 || strictScrobble.actualPlayedSec < minRealWatchSec) return;
+
+        strictScrobble.scrobbled = true;
+        strictScrobble.inFlight = true;
+        try {
+            const payload =
+                type === "movie"
+                    ? { movie: { ids: { imdb } }, progress: Math.min(100, Math.round(progress)) }
+                    : { show: { ids: { imdb } }, episode: { season, number: episode }, progress: Math.min(100, Math.round(progress)) };
+            await traktFetch("/scrobble/stop", { method: "POST", body: JSON.stringify(payload) });
+            if (type === "movie") {
+                state.watchedMoviesSet.add(imdb);
+                void syncStremioWatchedState(imdb, "movie", true);
+            } else {
+                state.traktWatchedSet.add(`${imdb}:${season}:${episode}`);
+            }
+            setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+        } catch (err) {
+            strictScrobble.scrobbled = false;
+            console.warn("[TVTimeCalendar] Strict Trakt scrobble failed:", err);
+        } finally {
+            strictScrobble.inFlight = false;
         }
     }
 
@@ -14609,6 +15076,7 @@
             setTimeout(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 4000);
             setInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
             setInterval(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 2 * 60 * 1000);
+            setInterval(() => { if (/^#\/player(\/|$)/i.test(location.hash || "")) void tickStrictTraktScrobbler(); }, 2000);
             window.addEventListener("online", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
             window.addEventListener("focus", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
             void syncTraktCloudVault(false).then((restored) => {
