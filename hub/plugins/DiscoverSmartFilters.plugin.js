@@ -1,10 +1,10 @@
 /**
  * @name Discover Smart Filters
- * @description Adds modern smart filter pills right into Stremio Discover: filter Series by Status (Ended / Ongoing), Era or Custom Year Range (New / Classic), Exact Seasons Count (1 Season mini-series up to custom Min–Max), and Min IMDb Rating — always sorted from highest rating to lowest. Adapts automatically for Movies.
- * @version 1.0.0
+ * @description Adds native Stremio-styled Status (Ended / Ongoing) and Seasons (1, 2, 3, 4+, or Min–Max) filter dropdowns to Discover for Series, respecting Stremio's selected Year/Genre and automatically sorting results from highest IMDb rating to lowest.
+ * @version 1.1.0
  * @author iiMBdr
  * @default false
- * @changelog Initial release of Discover Smart Filters with Status (Ended/Ongoing), Era/Year Range, Seasons Range (with cached Cinemeta meta lookup), Min Rating, and automatic Highest-to-Lowest IMDb sorting.
+ * @changelog Redesigned to match official Stremio 5.1 filter pills 1:1 with only Status and Seasons dropdowns, fixed unclipped portal dropdown positioning directly under the clicked button, removed extra Year/Rating/Clear buttons, and always sorts highest IMDb rating to lowest automatically.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSmartFilters.plugin.js
  */
 
@@ -19,6 +19,7 @@
 
     const STYLE_ID = "imberio-dsf-css";
     const BAR_ATTR = "data-imberio-dsf-bar";
+    const PORTAL_ID = "imberio-dsf-portal";
     const GRID_ATTR = "data-imberio-dsf-grid";
     const HIDDEN_ORIG_ATTR = "data-imberio-dsf-orig-hidden";
     const META_CACHE_KEY = "imberio_dsf_meta_cache_v1";
@@ -30,27 +31,18 @@
     let syncTimer = null;
     let activeSearchSeq = 0;
 
-    // Session catalog cache (key -> { ts, metas })
     const catalogCache = new Map();
-    // Persistent series meta cache (ttId -> { ts, seasons, status, rating, startYear, endYear })
     let metaCache = loadMetaCache();
 
-    // Active filter state
     const filters = {
         status: "all", // "all" | "ended" | "ongoing"
-        era: "all", // "all" | "new" | "recent" | "mid" | "classic" | "custom"
-        yearFrom: "",
-        yearTo: "",
-        seasons: "any", // "any" | "1" | "1-2" | "2-3" | "4+" | "custom"
+        seasons: "any", // "any" | "1" | "2" | "3" | "4+" | "custom"
         seasonsMin: "",
         seasonsMax: "",
-        minRating: 0, // 0 | 7 | 7.5 | 8 | 8.5
-        sort: "rating", // "rating" | "newest"
     };
 
-    let openPopover = null; // "status" | "era" | "seasons" | "rating" | null
+    let openMenuKey = null; // "status" | "seasons" | null
     let lastContextKey = "";
-    let lastRenderedResults = [];
     let progressText = "";
 
     // =========================================================================
@@ -72,11 +64,10 @@
         metaCacheSaveTimer = setTimeout(() => {
             metaCacheSaveTimer = null;
             try {
-                // Keep cache bounded to 1200 most recent entries
                 const entries = Object.entries(metaCache);
-                if (entries.length > 1200) {
+                if (entries.length > 1400) {
                     entries.sort((a, b) => (b[1]?.ts || 0) - (a[1]?.ts || 0));
-                    metaCache = Object.fromEntries(entries.slice(0, 1200));
+                    metaCache = Object.fromEntries(entries.slice(0, 1400));
                 }
                 localStorage.setItem(META_CACHE_KEY, JSON.stringify(metaCache));
             } catch {}
@@ -106,6 +97,7 @@
         let type = "series";
         let catalogId = "";
         let genre = "";
+        let year = "";
 
         if (parts.length >= 2) {
             const maybeType = decodeURIComponent(parts[1] || "").toLowerCase();
@@ -116,36 +108,18 @@
         }
         if (queryPart) {
             const params = new URLSearchParams(queryPart);
-            const g = params.get("genre") || "";
-            // Ignore pure year values (e.g. "2026" from New catalog) as a genre filter
-            if (g && !/^\d{4}$/.test(g.trim())) {
-                genre = g.trim();
+            const g = (params.get("genre") || "").trim();
+            if (g) {
+                if (/^\d{4}$/.test(g)) year = g;
+                else genre = g;
             }
         }
-        return { type, catalogId, genre };
+        return { type, catalogId, genre, year };
     }
 
     function hasActiveFilters(type) {
-        if (filters.era !== "all") return true;
-        if (filters.minRating > 0) return true;
-        if (type === "series") {
-            if (filters.status !== "all") return true;
-            if (filters.seasons !== "any") return true;
-        }
-        return false;
-    }
-
-    function resetFilters() {
-        filters.status = "all";
-        filters.era = "all";
-        filters.yearFrom = "";
-        filters.yearTo = "";
-        filters.seasons = "any";
-        filters.seasonsMin = "";
-        filters.seasonsMax = "";
-        filters.minRating = 0;
-        filters.sort = "rating";
-        openPopover = null;
+        if (type !== "series") return false;
+        return filters.status !== "all" || filters.seasons !== "any";
     }
 
     function parseYears(releaseInfo) {
@@ -170,23 +144,10 @@
         return "unknown";
     }
 
-    function getEffectiveYearRange() {
-        if (filters.era === "new") return [CURRENT_YEAR - 2, CURRENT_YEAR + 1];
-        if (filters.era === "recent") return [2020, CURRENT_YEAR + 1];
-        if (filters.era === "mid") return [2015, 2019];
-        if (filters.era === "classic") return [1900, 2014];
-        if (filters.era === "custom") {
-            const from = Number(filters.yearFrom) || 1900;
-            const to = Number(filters.yearTo) || CURRENT_YEAR + 1;
-            return [Math.min(from, to), Math.max(from, to)];
-        }
-        return null;
-    }
-
     function getEffectiveSeasonRange() {
         if (filters.seasons === "1") return [1, 1];
-        if (filters.seasons === "1-2") return [1, 2];
-        if (filters.seasons === "2-3") return [2, 3];
+        if (filters.seasons === "2") return [2, 2];
+        if (filters.seasons === "3") return [3, 3];
         if (filters.seasons === "4+") return [4, 999];
         if (filters.seasons === "custom") {
             const min = Math.max(1, Number(filters.seasonsMin) || 1);
@@ -219,30 +180,27 @@
         }
     }
 
-    async function fetchCandidatePool(type, genre) {
+    async function fetchCandidatePool(ctx) {
         const urls = [];
-        const gEnc = genre ? `genre=${encodeURIComponent(genre)}` : "";
 
-        // 1. Highest rated (imdbRating) + Popular (top)
-        const baseCatalogs = ["imdbRating", "top"];
-        for (const catId of baseCatalogs) {
-            for (const skip of [0, 50, 100, 150]) {
-                const extras = [];
-                if (gEnc) extras.push(gEnc);
-                if (skip > 0) extras.push(`skip=${skip}`);
-                const extraPath = extras.length ? `/${extras.join("&")}` : "";
-                urls.push(`${CINEMETA_BASE}/catalog/${type}/${catId}${extraPath}.json`);
+        if (ctx.year) {
+            // Pull multiple pages from Stremio's selected Year catalog
+            for (const skip of [0, 50, 100, 150, 200]) {
+                const extra = skip > 0 ? `genre=${ctx.year}&skip=${skip}` : `genre=${ctx.year}`;
+                urls.push(`${CINEMETA_BASE}/catalog/series/year/${extra}.json`);
             }
-        }
-
-        // 2. Also pull recent year catalogs when looking for New / Recent / Custom recent years
-        const yrRange = getEffectiveYearRange();
-        if (!genre && (!yrRange || yrRange[1] >= CURRENT_YEAR - 3)) {
-            const yearsToPull = [CURRENT_YEAR, CURRENT_YEAR - 1, CURRENT_YEAR - 2];
-            for (const y of yearsToPull) {
-                if (!yrRange || (y >= yrRange[0] && y <= yrRange[1])) {
-                    urls.push(`${CINEMETA_BASE}/catalog/${type}/year/genre=${y}.json`);
-                    urls.push(`${CINEMETA_BASE}/catalog/${type}/year/genre=${y}&skip=50.json`);
+            // Also cross-pull top/imdbRating so top-rated shows of that year are never missed
+            urls.push(`${CINEMETA_BASE}/catalog/series/imdbRating.json`);
+            urls.push(`${CINEMETA_BASE}/catalog/series/top.json`);
+        } else {
+            const gEnc = ctx.genre ? `genre=${encodeURIComponent(ctx.genre)}` : "";
+            for (const catId of ["imdbRating", "top"]) {
+                for (const skip of [0, 50, 100, 150]) {
+                    const extras = [];
+                    if (gEnc) extras.push(gEnc);
+                    if (skip > 0) extras.push(`skip=${skip}`);
+                    const extraPath = extras.length ? `/${extras.join("&")}` : "";
+                    urls.push(`${CINEMETA_BASE}/catalog/series/${catId}${extraPath}.json`);
                 }
             }
         }
@@ -298,27 +256,22 @@
         }
     }
 
-    function matchesQuickFilters(item, type, genre) {
-        const cached = type === "series" ? getCachedMeta(item.id) : null;
-        const rating = Math.max(parseRating(item.imdbRating), cached?.rating || 0);
-        if (filters.minRating > 0 && rating < filters.minRating) return false;
+    function matchesQuickFilters(item, ctx) {
+        const cached = getCachedMeta(item.id);
 
-        // Genre match (if native Genre pill is set)
-        if (genre) {
-            const genres = Array.isArray(item.genres) ? item.genres.map((g) => String(g).toLowerCase()) : [];
-            if (genres.length && !genres.includes(genre.toLowerCase())) return false;
-        }
-
-        // Era / Year range match
-        const yrRange = getEffectiveYearRange();
-        if (yrRange) {
+        if (ctx.year) {
+            const targetY = Number(ctx.year);
             const { startYear } = parseYears(item.releaseInfo || item.year);
             const yr = startYear || cached?.startYear || 0;
-            if (!yr || yr < yrRange[0] || yr > yrRange[1]) return false;
+            if (yr !== targetY) return false;
         }
 
-        // Series status match
-        if (type === "series" && filters.status !== "all") {
+        if (ctx.genre) {
+            const genres = Array.isArray(item.genres) ? item.genres.map((g) => String(g).toLowerCase()) : [];
+            if (genres.length && !genres.includes(ctx.genre.toLowerCase())) return false;
+        }
+
+        if (filters.status !== "all") {
             const st = resolveItemStatus(item, cached);
             if (st !== filters.status) return false;
         }
@@ -326,13 +279,8 @@
         return true;
     }
 
-    function sortItems(items) {
+    function sortByHighestRating(items) {
         return items.sort((a, b) => {
-            if (filters.sort === "newest") {
-                const ya = parseYears(a.releaseInfo || a.year).startYear;
-                const yb = parseYears(b.releaseInfo || b.year).startYear;
-                if (yb !== ya) return yb - ya;
-            }
             const ra = Math.max(parseRating(a.imdbRating), a.__meta?.rating || 0);
             const rb = Math.max(parseRating(b.imdbRating), b.__meta?.rating || 0);
             if (rb !== ra) return rb - ra;
@@ -344,41 +292,33 @@
 
     async function runSmartQuery(root) {
         const ctx = parseDiscoverContext();
-        const active = hasActiveFilters(ctx.type);
         const origGrid = findNativeGrid(root);
 
-        if (!active) {
+        if (!hasActiveFilters(ctx.type)) {
             restoreNativeGrid(root, origGrid);
             return;
         }
 
         const seq = ++activeSearchSeq;
-        progressText = "Loading top rated titles...";
-        lastRenderedResults = [];
+        progressText = "Loading top rated series...";
         renderSmartGrid(root, origGrid, ctx, [], true);
 
-        const pool = await fetchCandidatePool(ctx.type, ctx.genre);
+        const pool = await fetchCandidatePool(ctx);
         if (!alive || seq !== activeSearchSeq) return;
 
-        // First-pass quick filter & Highest-to-Lowest Rating sort
         const quickMatches = pool
-            .filter((item) => matchesQuickFilters(item, ctx.type, ctx.genre))
-            .map((item) => ({
-                ...item,
-                __meta: ctx.type === "series" ? getCachedMeta(item.id) : null,
-            }));
+            .filter((item) => matchesQuickFilters(item, ctx))
+            .map((item) => ({ ...item, __meta: getCachedMeta(item.id) }));
 
-        sortItems(quickMatches);
+        sortByHighestRating(quickMatches);
 
-        const seasonRange = ctx.type === "series" ? getEffectiveSeasonRange() : null;
+        const seasonRange = getEffectiveSeasonRange();
         if (!seasonRange) {
             progressText = "";
-            lastRenderedResults = quickMatches;
             renderSmartGrid(root, origGrid, ctx, quickMatches, false);
             return;
         }
 
-        // Seasons filter is active: check top 120 highest-rated candidates with 6 concurrent workers
         const [minS, maxS] = seasonRange;
         const candidates = quickMatches.slice(0, 120);
         const matched = [];
@@ -386,14 +326,13 @@
         let nextIdx = 0;
         let lastPaint = 0;
 
-        const paintProgress = (force = false) => {
+        const paint = (force = false) => {
             const now = Date.now();
             if (!force && now - lastPaint < 160) return;
             lastPaint = now;
-            sortItems(matched);
+            sortByHighestRating(matched);
             progressText = checked < candidates.length ? `Checking seasons ${checked}/${candidates.length}...` : "";
-            lastRenderedResults = [...matched];
-            renderSmartGrid(root, origGrid, ctx, lastRenderedResults, checked < candidates.length);
+            renderSmartGrid(root, origGrid, ctx, [...matched], checked < candidates.length);
         };
 
         async function worker() {
@@ -403,12 +342,11 @@
                 const meta = await fetchSeriesMetaInfo(item.id);
                 checked++;
                 if (meta && meta.seasons >= minS && meta.seasons <= maxS) {
-                    // Re-verify status against exact meta status if status filter is active
                     if (filters.status === "all" || meta.status === filters.status || meta.status === "unknown") {
                         matched.push({ ...item, __meta: meta });
                     }
                 }
-                paintProgress(false);
+                paint(false);
             }
         }
 
@@ -417,11 +355,11 @@
 
         if (!alive || seq !== activeSearchSeq) return;
         progressText = "";
-        paintProgress(true);
+        paint(true);
     }
 
     // =========================================================================
-    // DOM & STYLING (STREMIO 5.1 HASH-SAFE, THEME-AWARE)
+    // STYLES & 1:1 NATIVE PILL MATCHING
     // =========================================================================
     function escapeHtml(str) {
         return String(str ?? "")
@@ -444,166 +382,154 @@
                 display: none !important;
             }
             .imberio-dsf-bar {
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
-                flex-wrap: wrap;
-                position: relative;
-                margin-left: 6px;
-                z-index: 40;
-            }
-            .imberio-dsf-pill-wrap {
-                position: relative;
-                display: inline-flex;
+                display: contents;
             }
             .imberio-dsf-pill {
                 display: inline-flex;
                 align-items: center;
-                gap: 7px;
-                height: 40px;
-                padding: 0 15px;
-                border-radius: 999px;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                background: var(--surface-background-color, rgba(255, 255, 255, 0.06));
-                color: var(--foreground-color-primary, #f5f6fa);
-                font-size: 13.5px;
-                font-weight: 600;
+                justify-content: space-between;
+                gap: 16px;
+                height: var(--dsf-pill-h, 48px);
+                min-width: var(--dsf-pill-w, 180px);
+                padding: 0 var(--dsf-pill-px, 20px);
+                border-radius: var(--dsf-pill-r, 999px);
+                border: none;
+                background: var(--dsf-pill-bg, var(--surface-background-color, rgba(255, 255, 255, 0.08)));
+                color: var(--dsf-pill-fg, var(--foreground-color-primary, rgba(255, 255, 255, 0.88)));
+                font-size: var(--dsf-pill-fs, 15px);
+                font-weight: var(--dsf-pill-fw, 500);
                 font-family: inherit;
                 cursor: pointer;
                 white-space: nowrap;
+                flex: 0 0 auto;
                 outline: none;
-                transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+                transition: background-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
             }
             .imberio-dsf-pill:hover {
-                background: color-mix(in oklab, var(--surface-background-color, rgba(255, 255, 255, 0.1)) 80%, #ffffff 10%);
-                border-color: rgba(255, 255, 255, 0.18);
-            }
-            .imberio-dsf-pill.active {
-                background: color-mix(in oklab, var(--accent-background-color, #7b5bf5) 24%, rgba(255, 255, 255, 0.06));
-                border-color: color-mix(in oklab, var(--accent-background-color, #7b5bf5) 62%, transparent);
+                filter: brightness(1.12);
                 color: #ffffff;
             }
-            .imberio-dsf-pill svg {
+            .imberio-dsf-pill.active {
+                background: color-mix(in oklab, var(--accent-background-color, #7b5bf5) 26%, var(--dsf-pill-bg, #201e33));
+                box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-background-color, #7b5bf5) 58%, transparent);
+                color: #ffffff;
+            }
+            .imberio-dsf-caret {
                 width: 12px;
                 height: 12px;
+                fill: currentColor;
                 opacity: 0.7;
                 flex: none;
+                transition: transform 150ms ease;
             }
-            .imberio-dsf-clear {
-                height: 36px;
-                padding: 0 13px;
-                border-radius: 999px;
-                border: 1px solid color-mix(in oklab, var(--danger-color, #ef4444) 40%, transparent);
-                background: color-mix(in oklab, var(--danger-color, #ef4444) 14%, transparent);
-                color: #fca5a5;
-                font-size: 12.5px;
-                font-weight: 650;
-                font-family: inherit;
-                cursor: pointer;
-                transition: background-color 140ms ease;
-            }
-            .imberio-dsf-clear:hover {
-                background: color-mix(in oklab, var(--danger-color, #ef4444) 26%, transparent);
+            .imberio-dsf-pill.open .imberio-dsf-caret {
+                transform: rotate(180deg);
             }
 
-            /* Dropdown Popover */
-            .imberio-dsf-pop {
-                position: absolute;
-                top: calc(100% + 8px);
-                left: 0;
-                min-width: 230px;
+            /* Fixed Portal Dropdown (Never clipped by overflow:hidden) */
+            #${PORTAL_ID} {
+                position: fixed;
+                min-width: 210px;
                 padding: 8px;
                 border-radius: 16px;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                background: color-mix(in oklab, var(--modal-background-color, #141521) 96%, #000000);
-                box-shadow: 0 8px 28px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-                backdrop-filter: blur(16px);
-                z-index: 9999;
+                background: color-mix(in oklab, var(--modal-background-color, #181629) 96%, #000000);
+                border: 1px solid rgba(255, 255, 255, 0.09);
+                box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+                backdrop-filter: blur(18px);
+                z-index: 2147483000;
                 display: flex;
                 flex-direction: column;
-                gap: 4px;
+                gap: 3px;
+                font-family: inherit;
+                animation: imberioDsfPop 130ms cubic-bezier(0.16, 1, 0.3, 1);
             }
-            .imberio-dsf-opt {
+            @keyframes imberioDsfPop {
+                from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+                to { opacity: 1; transform: translateY(0) scale(1); }
+            }
+            #${PORTAL_ID} .imberio-dsf-opt {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 10px;
+                gap: 12px;
                 width: 100%;
-                padding: 9px 12px;
-                border-radius: 10px;
+                padding: 10px 14px;
+                border-radius: 11px;
                 border: 0;
                 background: transparent;
-                color: var(--foreground-color-primary, #f5f6fa);
-                font-size: 13px;
-                font-weight: 600;
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.88));
+                font-size: 14px;
+                font-weight: 500;
                 font-family: inherit;
                 text-align: left;
                 cursor: pointer;
                 transition: background-color 120ms ease;
             }
-            .imberio-dsf-opt:hover { background: rgba(255, 255, 255, 0.08); }
-            .imberio-dsf-opt.selected {
-                background: color-mix(in oklab, var(--accent-background-color, #7b5bf5) 26%, transparent);
+            #${PORTAL_ID} .imberio-dsf-opt:hover {
+                background: rgba(255, 255, 255, 0.08);
                 color: #ffffff;
             }
-            .imberio-dsf-opt small {
-                font-size: 11px;
-                font-weight: 500;
-                opacity: 0.6;
+            #${PORTAL_ID} .imberio-dsf-opt.selected {
+                background: color-mix(in oklab, var(--accent-background-color, #7b5bf5) 28%, transparent);
+                color: #ffffff;
+                font-weight: 600;
             }
-            .imberio-dsf-divider {
+            #${PORTAL_ID} .imberio-dsf-opt small {
+                font-size: 11.5px;
+                opacity: 0.5;
+            }
+            #${PORTAL_ID} .imberio-dsf-sep {
                 height: 1px;
                 background: rgba(255, 255, 255, 0.08);
-                margin: 4px 2px;
+                margin: 5px 6px;
             }
-            .imberio-dsf-custom {
+            #${PORTAL_ID} .imberio-dsf-custom {
+                padding: 6px 8px 4px;
                 display: flex;
                 flex-direction: column;
-                gap: 6px;
-                padding: 6px 4px 2px;
+                gap: 7px;
             }
-            .imberio-dsf-custom-label {
+            #${PORTAL_ID} .imberio-dsf-custom-label {
                 font-size: 11px;
                 font-weight: 700;
-                text-transform: uppercase;
                 letter-spacing: 0.05em;
-                color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.55));
-                padding: 0 4px;
+                text-transform: uppercase;
+                color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.48));
             }
-            .imberio-dsf-range-row {
+            #${PORTAL_ID} .imberio-dsf-range-row {
                 display: flex;
                 align-items: center;
                 gap: 6px;
             }
-            .imberio-dsf-num {
-                width: 78px;
-                height: 32px;
-                padding: 0 9px;
+            #${PORTAL_ID} .imberio-dsf-num {
+                width: 66px;
+                height: 34px;
+                padding: 0 10px;
                 border-radius: 9px;
                 border: 1px solid rgba(255, 255, 255, 0.14);
                 background: rgba(0, 0, 0, 0.32);
                 color: #ffffff;
-                font-size: 12.5px;
+                font-size: 13px;
                 font-family: inherit;
                 outline: none;
             }
-            .imberio-dsf-num:focus {
+            #${PORTAL_ID} .imberio-dsf-num:focus {
                 border-color: var(--accent-background-color, #7b5bf5);
             }
-            .imberio-dsf-apply {
-                height: 32px;
-                padding: 0 12px;
+            #${PORTAL_ID} .imberio-dsf-apply {
+                height: 34px;
+                padding: 0 14px;
                 border-radius: 9px;
                 border: 0;
                 background: var(--accent-background-color, #7b5bf5);
                 color: #ffffff;
-                font-size: 12px;
+                font-size: 12.5px;
                 font-weight: 700;
                 font-family: inherit;
                 cursor: pointer;
             }
 
-            /* Smart Results Container */
+            /* Results Grid */
             .imberio-dsf-results {
                 display: flex;
                 flex-direction: column;
@@ -620,12 +546,9 @@
                 gap: 12px;
                 flex-wrap: wrap;
                 font-size: 13px;
-                color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.65));
+                color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.62));
             }
-            .imberio-dsf-summary strong {
-                color: var(--foreground-color-primary, #ffffff);
-                font-weight: 700;
-            }
+            .imberio-dsf-summary strong { color: var(--foreground-color-primary, #ffffff); }
             .imberio-dsf-grid {
                 display: grid;
                 grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
@@ -638,7 +561,6 @@
                 text-decoration: none;
                 color: inherit;
                 cursor: pointer;
-                outline: none;
             }
             .imberio-dsf-poster {
                 position: relative;
@@ -673,7 +595,6 @@
                 color: #fde047;
                 font-size: 11.5px;
                 font-weight: 750;
-                line-height: 1.1;
             }
             .imberio-dsf-badge-meta {
                 position: absolute;
@@ -687,15 +608,14 @@
                 color: #f5f6fa;
                 font-size: 10.5px;
                 font-weight: 700;
-                line-height: 1.1;
             }
             .imberio-dsf-badge-meta.ended {
-                border-color: rgba(74, 222, 128, 0.4);
+                border-color: rgba(74, 222, 128, 0.42);
                 color: #86efac;
             }
             .imberio-dsf-card-title {
                 font-size: 13.5px;
-                font-weight: 650;
+                font-weight: 600;
                 line-height: 1.3;
                 color: var(--foreground-color-primary, #f5f6fa);
                 display: -webkit-box;
@@ -714,6 +634,23 @@
                 font-size: 14px;
             }
         `;
+    }
+
+    function syncNativePillMetrics(inputsRow, bar) {
+        const nativePill = inputsRow.querySelector('[class*="select-input-"]:not(.imberio-dsf-pill)');
+        if (!nativePill) return;
+        const cs = window.getComputedStyle(nativePill);
+        const rect = nativePill.getBoundingClientRect();
+        if (rect.height >= 32) bar.style.setProperty("--dsf-pill-h", `${Math.round(rect.height)}px`);
+        if (rect.width >= 100) bar.style.setProperty("--dsf-pill-w", `${Math.min(200, Math.round(rect.width))}px`);
+        if (cs.borderRadius) bar.style.setProperty("--dsf-pill-r", cs.borderRadius);
+        if (cs.backgroundColor && cs.backgroundColor !== "rgba(0, 0, 0, 0)") {
+            bar.style.setProperty("--dsf-pill-bg", cs.backgroundColor);
+        }
+        if (cs.color) bar.style.setProperty("--dsf-pill-fg", cs.color);
+        if (cs.fontSize) bar.style.setProperty("--dsf-pill-fs", cs.fontSize);
+        if (cs.fontWeight) bar.style.setProperty("--dsf-pill-fw", cs.fontWeight);
+        if (cs.paddingLeft && cs.paddingLeft !== "0px") bar.style.setProperty("--dsf-pill-px", cs.paddingLeft);
     }
 
     function findActiveDiscoverRoot() {
@@ -735,9 +672,7 @@
     }
 
     function renderSmartGrid(root, origGrid, ctx, items, isLoading) {
-        const catalogContainer =
-            root.querySelector('[class*="catalog-container-"]') ||
-            origGrid?.parentElement;
+        const catalogContainer = root.querySelector('[class*="catalog-container-"]') || origGrid?.parentElement;
         if (!catalogContainer) return;
 
         if (origGrid) origGrid.setAttribute(HIDDEN_ORIG_ATTR, "1");
@@ -750,35 +685,29 @@
             catalogContainer.appendChild(wrap);
         }
 
-        const activeTags = [];
-        if (ctx.type === "series" && filters.status !== "all") {
-            activeTags.push(filters.status === "ended" ? "Ended" : "Ongoing");
-        }
-        if (filters.era !== "all") activeTags.push(getEraLabel());
-        if (ctx.type === "series" && filters.seasons !== "any") activeTags.push(getSeasonsLabel());
-        if (filters.minRating > 0) activeTags.push(`IMDb ${filters.minRating}+`);
-        if (ctx.genre) activeTags.push(ctx.genre);
-        activeTags.push(filters.sort === "rating" ? "Highest Rated ↓" : "Newest ↓");
+        const tags = [];
+        if (ctx.year) tags.push(ctx.year);
+        if (ctx.genre) tags.push(ctx.genre);
+        if (filters.status !== "all") tags.push(filters.status === "ended" ? "Ended" : "Ongoing");
+        if (filters.seasons !== "any") tags.push(getSeasonsLabel());
+        tags.push("IMDb Rating ↓");
 
         const cardsHtml = items.length
             ? items
                   .map((item) => {
                       const rating = Math.max(parseRating(item.imdbRating), item.__meta?.rating || 0);
-                      const status = ctx.type === "series" ? resolveItemStatus(item, item.__meta) : "";
+                      const status = resolveItemStatus(item, item.__meta);
                       const seasons = item.__meta?.seasons || 0;
-                      const metaBadge =
-                          ctx.type === "series"
-                              ? [
-                                    status === "ended" ? "Ended" : status === "ongoing" ? "Ongoing" : "",
-                                    seasons > 0 ? `${seasons}S` : "",
-                                ]
-                                    .filter(Boolean)
-                                    .join(" · ")
-                              : "";
+                      const metaBadge = [
+                          status === "ended" ? "Ended" : status === "ongoing" ? "Ongoing" : "",
+                          seasons > 0 ? `${seasons}S` : "",
+                      ]
+                          .filter(Boolean)
+                          .join(" · ");
                       const poster =
                           item.poster || `https://images.metahub.space/poster/medium/${encodeURIComponent(item.id)}/img`;
                       const yearText = String(item.releaseInfo || item.year || "").trim();
-                      const href = `#/detail/${encodeURIComponent(ctx.type)}/${encodeURIComponent(item.id)}`;
+                      const href = `#/detail/series/${encodeURIComponent(item.id)}`;
 
                       return `
                         <a class="imberio-dsf-card" href="${escapeHtml(href)}">
@@ -793,11 +722,11 @@
                     `;
                   })
                   .join("")
-            : `<div class="imberio-dsf-empty">${isLoading ? escapeHtml(progressText || "Searching Cinemeta...") : "No titles match these exact filters. Try widening the year or seasons range."}</div>`;
+            : `<div class="imberio-dsf-empty">${isLoading ? escapeHtml(progressText || "Searching Cinemeta...") : "No series match these filters."}</div>`;
 
         wrap.innerHTML = `
             <div class="imberio-dsf-summary">
-                <span><strong>${items.length}</strong> ${ctx.type === "series" ? "series" : "movies"} · ${escapeHtml(activeTags.join(" · "))}</span>
+                <span><strong>${items.length}</strong> series · ${escapeHtml(tags.join(" · "))}</span>
                 ${progressText ? `<span>${escapeHtml(progressText)}</span>` : ""}
             </div>
             ${items.length ? `<div class="imberio-dsf-grid">${cardsHtml}</div>` : cardsHtml}
@@ -805,221 +734,140 @@
     }
 
     // =========================================================================
-    // FILTER PILLS BAR UI
+    // PILLS & FIXED PORTAL DROPDOWN
     // =========================================================================
-    const CHEV_DOWN = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>`;
+    const CARET = `<svg class="imberio-dsf-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>`;
 
     function getStatusLabel() {
-        if (filters.status === "ended") return "Ended";
-        if (filters.status === "ongoing") return "Ongoing";
-        return "Status";
-    }
-
-    function getEraLabel() {
-        if (filters.era === "new") return `New (${CURRENT_YEAR - 2}–${CURRENT_YEAR})`;
-        if (filters.era === "recent") return "2020–Now";
-        if (filters.era === "mid") return "2015–2019";
-        if (filters.era === "classic") return "Classic (<2015)";
-        if (filters.era === "custom") return `${filters.yearFrom || "..."}–${filters.yearTo || "..."}`;
-        return "Year";
+        return filters.status === "ended" ? "Ended" : filters.status === "ongoing" ? "Ongoing" : "Status";
     }
 
     function getSeasonsLabel() {
         if (filters.seasons === "1") return "1 Season";
-        if (filters.seasons === "1-2") return "1–2 Seasons";
-        if (filters.seasons === "2-3") return "2–3 Seasons";
+        if (filters.seasons === "2") return "2 Seasons";
+        if (filters.seasons === "3") return "3 Seasons";
         if (filters.seasons === "4+") return "4+ Seasons";
-        if (filters.seasons === "custom") return `${filters.seasonsMin || "1"}–${filters.seasonsMax || "+"} Seasons`;
+        if (filters.seasons === "custom") return `${filters.seasonsMin || 1}–${filters.seasonsMax || "+"} Seasons`;
         return "Seasons";
     }
 
-    function getRatingLabel() {
-        const base = filters.minRating > 0 ? `★ ${filters.minRating}+` : "Top Rated";
-        return filters.sort === "newest" ? `${base} · Newest` : `${base} ↓`;
+    function closePortal() {
+        document.getElementById(PORTAL_ID)?.remove();
+        openMenuKey = null;
+        const root = findActiveDiscoverRoot();
+        const bar = root?.querySelector(`[${BAR_ATTR}]`);
+        if (bar) renderBarButtons(bar, parseDiscoverContext());
     }
 
-    function buildPopoverHtml(which) {
-        if (which === "status") {
-            return `
-                <div class="imberio-dsf-pop" data-pop="status">
-                    <button type="button" class="imberio-dsf-opt ${filters.status === "all" ? "selected" : ""}" data-set="status:all">All Statuses</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.status === "ended" ? "selected" : ""}" data-set="status:ended">Ended / Finished <small>Complete</small></button>
-                    <button type="button" class="imberio-dsf-opt ${filters.status === "ongoing" ? "selected" : ""}" data-set="status:ongoing">Ongoing <small>Airing</small></button>
-                </div>
-            `;
+    function renderBarButtons(bar, ctx) {
+        if (ctx.type !== "series") {
+            bar.innerHTML = "";
+            return;
         }
-        if (which === "era") {
-            return `
-                <div class="imberio-dsf-pop" data-pop="era">
-                    <button type="button" class="imberio-dsf-opt ${filters.era === "all" ? "selected" : ""}" data-set="era:all">All Years</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.era === "new" ? "selected" : ""}" data-set="era:new">New <small>${CURRENT_YEAR - 2}–${CURRENT_YEAR}</small></button>
-                    <button type="button" class="imberio-dsf-opt ${filters.era === "recent" ? "selected" : ""}" data-set="era:recent">Recent <small>2020–${CURRENT_YEAR}</small></button>
-                    <button type="button" class="imberio-dsf-opt ${filters.era === "mid" ? "selected" : ""}" data-set="era:mid">2015–2019</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.era === "classic" ? "selected" : ""}" data-set="era:classic">Classic <small>Before 2015</small></button>
-                    <div class="imberio-dsf-divider"></div>
-                    <div class="imberio-dsf-custom">
-                        <span class="imberio-dsf-custom-label">Custom Year Range</span>
-                        <div class="imberio-dsf-range-row">
-                            <input type="number" class="imberio-dsf-num" id="dsf-yr-from" placeholder="From" min="1950" max="${CURRENT_YEAR + 1}" value="${escapeHtml(filters.yearFrom)}">
-                            <span>–</span>
-                            <input type="number" class="imberio-dsf-num" id="dsf-yr-to" placeholder="To" min="1950" max="${CURRENT_YEAR + 1}" value="${escapeHtml(filters.yearTo)}">
-                            <button type="button" class="imberio-dsf-apply" data-apply-custom="era">Go</button>
-                        </div>
-                    </div>
-                </div>
-            `;
-        }
-        if (which === "seasons") {
-            return `
-                <div class="imberio-dsf-pop" data-pop="seasons">
-                    <button type="button" class="imberio-dsf-opt ${filters.seasons === "any" ? "selected" : ""}" data-set="seasons:any">Any Seasons</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.seasons === "1" ? "selected" : ""}" data-set="seasons:1">1 Season <small>Mini-Series</small></button>
-                    <button type="button" class="imberio-dsf-opt ${filters.seasons === "1-2" ? "selected" : ""}" data-set="seasons:1-2">1–2 Seasons <small>Short</small></button>
-                    <button type="button" class="imberio-dsf-opt ${filters.seasons === "2-3" ? "selected" : ""}" data-set="seasons:2-3">2–3 Seasons</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.seasons === "4+" ? "selected" : ""}" data-set="seasons:4+">4+ Seasons <small>Long</small></button>
-                    <div class="imberio-dsf-divider"></div>
-                    <div class="imberio-dsf-custom">
-                        <span class="imberio-dsf-custom-label">Custom Seasons</span>
-                        <div class="imberio-dsf-range-row">
-                            <input type="number" class="imberio-dsf-num" id="dsf-s-min" placeholder="Min" min="1" max="50" value="${escapeHtml(filters.seasonsMin)}">
-                            <span>–</span>
-                            <input type="number" class="imberio-dsf-num" id="dsf-s-max" placeholder="Max" min="1" max="50" value="${escapeHtml(filters.seasonsMax)}">
-                            <button type="button" class="imberio-dsf-apply" data-apply-custom="seasons">Go</button>
-                        </div>
-                    </div>
-                </div>
-            `;
-        }
-        if (which === "rating") {
-            return `
-                <div class="imberio-dsf-pop" data-pop="rating">
-                    <span class="imberio-dsf-custom-label" style="padding:4px 8px;">Minimum IMDb Rating</span>
-                    <button type="button" class="imberio-dsf-opt ${filters.minRating === 0 ? "selected" : ""}" data-set="rating:0">Any Rating <small>Sorted High → Low</small></button>
-                    <button type="button" class="imberio-dsf-opt ${filters.minRating === 7 ? "selected" : ""}" data-set="rating:7">★ 7.0+</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.minRating === 7.5 ? "selected" : ""}" data-set="rating:7.5">★ 7.5+</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.minRating === 8 ? "selected" : ""}" data-set="rating:8">★ 8.0+</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.minRating === 8.5 ? "selected" : ""}" data-set="rating:8.5">★ 8.5+</button>
-                    <div class="imberio-dsf-divider"></div>
-                    <span class="imberio-dsf-custom-label" style="padding:4px 8px;">Sort Order</span>
-                    <button type="button" class="imberio-dsf-opt ${filters.sort === "rating" ? "selected" : ""}" data-set="sort:rating">Highest Rated First ↓</button>
-                    <button type="button" class="imberio-dsf-opt ${filters.sort === "newest" ? "selected" : ""}" data-set="sort:newest">Newest First ↓</button>
-                </div>
-            `;
-        }
-        return "";
-    }
-
-    function renderFilterBar(bar, ctx) {
-        const isSeries = ctx.type === "series";
-        const active = hasActiveFilters(ctx.type);
-
         bar.innerHTML = `
-            ${
-                isSeries
-                    ? `
-                <div class="imberio-dsf-pill-wrap">
-                    <button type="button" class="imberio-dsf-pill ${filters.status !== "all" ? "active" : ""}" data-open-pop="status">
-                        <span>${escapeHtml(getStatusLabel())}</span>${CHEV_DOWN}
-                    </button>
-                    ${openPopover === "status" ? buildPopoverHtml("status") : ""}
-                </div>
-            `
-                    : ""
-            }
-            <div class="imberio-dsf-pill-wrap">
-                <button type="button" class="imberio-dsf-pill ${filters.era !== "all" ? "active" : ""}" data-open-pop="era">
-                    <span>${escapeHtml(getEraLabel())}</span>${CHEV_DOWN}
-                </button>
-                ${openPopover === "era" ? buildPopoverHtml("era") : ""}
-            </div>
-            ${
-                isSeries
-                    ? `
-                <div class="imberio-dsf-pill-wrap">
-                    <button type="button" class="imberio-dsf-pill ${filters.seasons !== "any" ? "active" : ""}" data-open-pop="seasons">
-                        <span>${escapeHtml(getSeasonsLabel())}</span>${CHEV_DOWN}
-                    </button>
-                    ${openPopover === "seasons" ? buildPopoverHtml("seasons") : ""}
-                </div>
-            `
-                    : ""
-            }
-            <div class="imberio-dsf-pill-wrap">
-                <button type="button" class="imberio-dsf-pill ${filters.minRating > 0 ? "active" : ""}" data-open-pop="rating">
-                    <span>${escapeHtml(getRatingLabel())}</span>${CHEV_DOWN}
-                </button>
-                ${openPopover === "rating" ? buildPopoverHtml("rating") : ""}
-            </div>
-            ${active ? `<button type="button" class="imberio-dsf-clear" data-clear-filters>Clear</button>` : ""}
+            <button type="button" class="imberio-dsf-pill ${filters.status !== "all" ? "active" : ""} ${openMenuKey === "status" ? "open" : ""}" data-dsf-menu="status">
+                <span>${escapeHtml(getStatusLabel())}</span>${CARET}
+            </button>
+            <button type="button" class="imberio-dsf-pill ${filters.seasons !== "any" ? "active" : ""} ${openMenuKey === "seasons" ? "open" : ""}" data-dsf-menu="seasons">
+                <span>${escapeHtml(getSeasonsLabel())}</span>${CARET}
+            </button>
         `;
     }
 
+    function openPortalFor(key, bar) {
+        const wasSame = openMenuKey === key;
+        document.getElementById(PORTAL_ID)?.remove();
+        if (wasSame) {
+            openMenuKey = null;
+            renderBarButtons(bar, parseDiscoverContext());
+            return;
+        }
+
+        openMenuKey = key;
+        renderBarButtons(bar, parseDiscoverContext());
+
+        // Measure the LIVE button right after render so it NEVER reads 0,0!
+        const liveBtn = bar.querySelector(`[data-dsf-menu="${key}"]`);
+        if (!liveBtn) return;
+        const rect = liveBtn.getBoundingClientRect();
+
+        const portal = document.createElement("div");
+        portal.id = PORTAL_ID;
+
+        const minW = Math.max(210, Math.round(rect.width));
+        const left = Math.max(12, Math.min(rect.left, window.innerWidth - minW - 14));
+        const top = Math.min(rect.bottom + 8, window.innerHeight - 280);
+        portal.style.left = `${left}px`;
+        portal.style.top = `${Math.max(12, top)}px`;
+        portal.style.minWidth = `${minW}px`;
+
+        if (key === "status") {
+            portal.innerHTML = `
+                <button type="button" class="imberio-dsf-opt ${filters.status === "all" ? "selected" : ""}" data-dsf-set="status:all"><span>All</span></button>
+                <button type="button" class="imberio-dsf-opt ${filters.status === "ended" ? "selected" : ""}" data-dsf-set="status:ended"><span>Ended</span><small>Finished</small></button>
+                <button type="button" class="imberio-dsf-opt ${filters.status === "ongoing" ? "selected" : ""}" data-dsf-set="status:ongoing"><span>Ongoing</span><small>Airing</small></button>
+            `;
+        } else if (key === "seasons") {
+            portal.innerHTML = `
+                <button type="button" class="imberio-dsf-opt ${filters.seasons === "any" ? "selected" : ""}" data-dsf-set="seasons:any"><span>Any Seasons</span></button>
+                <button type="button" class="imberio-dsf-opt ${filters.seasons === "1" ? "selected" : ""}" data-dsf-set="seasons:1"><span>1 Season</span><small>Mini-Series</small></button>
+                <button type="button" class="imberio-dsf-opt ${filters.seasons === "2" ? "selected" : ""}" data-dsf-set="seasons:2"><span>2 Seasons</span></button>
+                <button type="button" class="imberio-dsf-opt ${filters.seasons === "3" ? "selected" : ""}" data-dsf-set="seasons:3"><span>3 Seasons</span></button>
+                <button type="button" class="imberio-dsf-opt ${filters.seasons === "4+" ? "selected" : ""}" data-dsf-set="seasons:4+"><span>4+ Seasons</span></button>
+                <div class="imberio-dsf-sep"></div>
+                <div class="imberio-dsf-custom">
+                    <span class="imberio-dsf-custom-label">Custom Range (Min – Max)</span>
+                    <div class="imberio-dsf-range-row">
+                        <input type="number" class="imberio-dsf-num" id="imberio-dsf-smin" placeholder="Min" min="1" max="50" value="${escapeHtml(filters.seasonsMin)}">
+                        <span style="opacity:.5">–</span>
+                        <input type="number" class="imberio-dsf-num" id="imberio-dsf-smax" placeholder="Max" min="1" max="50" value="${escapeHtml(filters.seasonsMax)}">
+                        <button type="button" class="imberio-dsf-apply" data-dsf-apply-seasons>Apply</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        portal.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const opt = ev.target.closest("[data-dsf-set]");
+            if (opt) {
+                const [k, v] = opt.getAttribute("data-dsf-set").split(":");
+                if (k === "status") filters.status = v;
+                else if (k === "seasons") filters.seasons = v;
+                closePortal();
+                void runSmartQuery(findActiveDiscoverRoot());
+                return;
+            }
+            if (ev.target.closest("[data-dsf-apply-seasons]")) {
+                const minEl = portal.querySelector("#imberio-dsf-smin");
+                const maxEl = portal.querySelector("#imberio-dsf-smax");
+                filters.seasonsMin = (minEl?.value || "").trim();
+                filters.seasonsMax = (maxEl?.value || "").trim();
+                filters.seasons = filters.seasonsMin || filters.seasonsMax ? "custom" : "any";
+                closePortal();
+                void runSmartQuery(findActiveDiscoverRoot());
+            }
+        });
+
+        document.body.appendChild(portal);
+    }
+
     function onBarClick(e) {
-        const btn = e.target.closest("button");
+        const btn = e.target.closest("[data-dsf-menu]");
         if (!btn) return;
         e.preventDefault();
         e.stopPropagation();
-
-        const root = findActiveDiscoverRoot();
-        const bar = root?.querySelector(`[${BAR_ATTR}]`);
-        const ctx = parseDiscoverContext();
-
-        const popKey = btn.getAttribute("data-open-pop");
-        if (popKey) {
-            openPopover = openPopover === popKey ? null : popKey;
-            if (bar) renderFilterBar(bar, ctx);
-            return;
-        }
-
-        if (btn.hasAttribute("data-clear-filters")) {
-            resetFilters();
-            if (bar) renderFilterBar(bar, ctx);
-            void runSmartQuery(root);
-            return;
-        }
-
-        const setVal = btn.getAttribute("data-set");
-        if (setVal) {
-            const [key, val] = setVal.split(":");
-            if (key === "status") filters.status = val;
-            else if (key === "era") filters.era = val;
-            else if (key === "seasons") filters.seasons = val;
-            else if (key === "rating") filters.minRating = Number(val) || 0;
-            else if (key === "sort") filters.sort = val;
-            openPopover = null;
-            if (bar) renderFilterBar(bar, ctx);
-            void runSmartQuery(root);
-            return;
-        }
-
-        const customKind = btn.getAttribute("data-apply-custom");
-        if (customKind === "era") {
-            const fromEl = bar?.querySelector("#dsf-yr-from");
-            const toEl = bar?.querySelector("#dsf-yr-to");
-            filters.yearFrom = (fromEl?.value || "").trim();
-            filters.yearTo = (toEl?.value || "").trim();
-            filters.era = filters.yearFrom || filters.yearTo ? "custom" : "all";
-            openPopover = null;
-            if (bar) renderFilterBar(bar, ctx);
-            void runSmartQuery(root);
-            return;
-        }
-        if (customKind === "seasons") {
-            const minEl = bar?.querySelector("#dsf-s-min");
-            const maxEl = bar?.querySelector("#dsf-s-max");
-            filters.seasonsMin = (minEl?.value || "").trim();
-            filters.seasonsMax = (maxEl?.value || "").trim();
-            filters.seasons = filters.seasonsMin || filters.seasonsMax ? "custom" : "any";
-            openPopover = null;
-            if (bar) renderFilterBar(bar, ctx);
-            void runSmartQuery(root);
-        }
+        const bar = btn.closest(`[${BAR_ATTR}]`);
+        if (bar) openPortalFor(btn.getAttribute("data-dsf-menu"), bar);
     }
 
     function syncDiscoverUI() {
         if (!alive) return;
         injectStyles();
-        if (!isDiscoverRoute()) return;
+        if (!isDiscoverRoute()) {
+            if (openMenuKey) closePortal();
+            return;
+        }
 
         const root = findActiveDiscoverRoot();
         if (!root) return;
@@ -1037,14 +885,17 @@
             bar.setAttribute(BAR_ATTR, "1");
             bar.addEventListener("click", onBarClick);
             inputsRow.appendChild(bar);
-            renderFilterBar(bar, ctx);
+            syncNativePillMetrics(inputsRow, bar);
+            renderBarButtons(bar, ctx);
+        } else {
+            syncNativePillMetrics(inputsRow, bar);
         }
 
-        const ctxKey = `${ctx.type}|${ctx.genre}`;
+        const ctxKey = `${ctx.type}|${ctx.year}|${ctx.genre}`;
         if (ctxKey !== lastContextKey) {
             lastContextKey = ctxKey;
-            openPopover = null;
-            renderFilterBar(bar, ctx);
+            if (openMenuKey) closePortal();
+            renderBarButtons(bar, ctx);
             if (hasActiveFilters(ctx.type)) {
                 void runSmartQuery(root);
             } else {
@@ -1063,25 +914,22 @@
     }
 
     function onDocClick(e) {
-        if (!openPopover) return;
-        if (e.target instanceof Element && e.target.closest(`[${BAR_ATTR}]`)) return;
-        openPopover = null;
-        const root = findActiveDiscoverRoot();
-        const bar = root?.querySelector(`[${BAR_ATTR}]`);
-        if (bar) renderFilterBar(bar, parseDiscoverContext());
+        if (!openMenuKey) return;
+        const target = e.target;
+        if (target instanceof Element) {
+            if (target.closest(`#${PORTAL_ID}`) || target.closest(`[${BAR_ATTR}]`)) return;
+        }
+        closePortal();
     }
 
     function onDocKeyDown(e) {
-        if (e.key === "Escape" && openPopover) {
-            openPopover = null;
-            const root = findActiveDiscoverRoot();
-            const bar = root?.querySelector(`[${BAR_ATTR}]`);
-            if (bar) renderFilterBar(bar, parseDiscoverContext());
+        if (e.key === "Escape" && openMenuKey) {
+            closePortal();
         }
     }
 
     function onRouteChange() {
-        openPopover = null;
+        if (openMenuKey) closePortal();
         if (isDiscoverRoute()) {
             scheduleSync(60);
             setTimeout(() => scheduleSync(60), 260);
@@ -1108,6 +956,7 @@
         window.removeEventListener("hashchange", onRouteChange);
         document.removeEventListener("click", onDocClick, true);
         document.removeEventListener("keydown", onDocKeyDown, true);
+        document.getElementById(PORTAL_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
         document.querySelectorAll(`[${BAR_ATTR}]`).forEach((el) => el.remove());
         document.querySelectorAll(`[${GRID_ATTR}]`).forEach((el) => el.remove());
