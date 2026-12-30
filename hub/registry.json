@@ -1,123 +1,123 @@
 {
-    "plugins":  [
-                    {
-                        "name":  "Addon Toggle",
-                        "author":  "iiMBdr",
-                        "description":  "Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.",
-                        "version":  "1.0.2",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/addon-toggle.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/AddonToggle.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js",
-                        "sha256":  "d2c525405baaf431ef2d24d7f96e989060d8cfe5645c00fd1d4a47c6493226c7",
-                        "default":  true
-                    },
-                    {
-                        "name":  "Board Catalog Switcher",
-                        "author":  "iiMBdr",
-                        "description":  "Adds native Stremio \u003c \u003e arrows right next to the Home Series \u0026 Movie row titles to switch between New, Popular, and Featured using Stremio\u0027s own native cards (defaults to New).",
-                        "version":  "1.1.4",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalog-switcher.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
-                        "sha256":  "b65b20c23e6ffe68b0e7dee2d2dc76d15978490efa88795d2d995bf5106f6e15",
-                        "default":  false
-                    },
-                    {
-                        "name":  "Cinemeta Studio",
-                        "author":  "iiMBdr",
-                        "description":  "Simple, modern, adaptive studio for Cinemeta and every installed Stremio addon: controls automatically adapt to each addon\u0027s capabilities (Cinemeta presets, Catalogs \u0026 Genres, Stream/Subtitle types, Addon Priority, Raw JSON, and Auto-Backups) â€” synced live to your Stremio account.",
-                        "version":  "1.1.0",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/CinemetaStudio.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/CinemetaStudio.plugin.js",
-                        "sha256":  "23f8dfff189f87a7b6a3dec9a780c9985d3579f1fed76141934b0480b0005bc9",
-                        "default":  false
-                    },
-                    {
-                        "name":  "Continue Watching Spotlight",
-                        "author":  "iiMBdr",
-                        "description":  "Replaces the Home Spotlight hero banner with your Continue Watching shows \u0026 movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
-                        "version":  "1.1.7",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/continue-watching-spotlight.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
-                        "sha256":  "1d0022e7d92728a8af779e864dc17d240fa94541dd205657932ce70f81279a03",
-                        "default":  false
-                    },
-                    {
-                        "name":  "Discover Series New",
-                        "author":  "iiMBdr",
-                        "description":  "Opens Stremio Discover directly on Series â†’ New (latest year) instead of Movie â†’ Popular.",
-                        "version":  "1.0.0",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/discover-series-new.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSeriesNew.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesNew.plugin.js",
-                        "sha256":  "150af0ffa9006d6f261d532c6fc08f6ee23edf178d569b2fd5554f0e11cd138f",
-                        "default":  true
-                    },
-                    {
-                        "name":  "Discover Smart Filters",
-                        "author":  "iiMBdr",
-                        "description":  "Adds native Stremio-styled Status (Ended / Ongoing) and Seasons (1, 2, 3, 4+, or Minâ€“Max) filter dropdowns to Discover for Series, respecting Stremio\u0027s selected Year/Genre and automatically sorting results from highest IMDb rating to lowest.",
-                        "version":  "1.1.1",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSmartFilters.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSmartFilters.plugin.js",
-                        "sha256":  "9798300729849b96ce22e465895ea463806f4d47df666db2eaa4e90def826219",
-                        "default":  false
-                    },
-                    {
-                        "name":  "Popup Panels",
-                        "author":  "iiMBdr",
-                        "description":  "Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.",
-                        "version":  "2.5.4",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/popup-panels.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/PopupPanels.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js",
-                        "sha256":  "1a1a2c93d99fec47963c69be658c82ef3e4f6645c8133d33c7b7ba3cabeafa77",
-                        "default":  false
-                    },
-                    {
-                        "name":  "StremioSync",
-                        "author":  "LogicalKarma \u0026 iiMBdr",
-                        "description":  "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
-                        "version":  "2.1.2",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/stremio-sync.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
-                        "sha256":  "67bcb8b6817fa116fa48764eb219db3d044a1f0938e33e1eba3aac854cf664ee",
-                        "default":  true
-                    },
-                    {
-                        "name":  "TVTime Calendar",
-                        "author":  "iiMBdr",
-                        "description":  "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends\u0027 calendars through StremioSync.",
-                        "version":  "3.3.3",
-                        "icon":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/tvtime-calendar.png",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
-                        "sha256":  "864341ddfb0d313678397c0c8fac55abfc97ddf139080bcff42b6fa225062a1f",
-                        "default":  true
-                    },
-                    {
-                        "name":  "UI Customizer",
-                        "author":  "iiMBdr",
-                        "description":  "Adds a \"UI\" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
-                        "version":  "1.0.2",
-                        "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/UICustomizer.plugin.js",
-                        "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/UICustomizer.plugin.js",
-                        "sha256":  "272f847a32a8a61538ea3be01e0193bb3d86dc0445d243f1ad817f31586782e9",
-                        "default":  false
-                    }
-                ],
-    "themes":  [
-                   {
-                       "name":  "Pure Black OLED",
-                       "author":  "iiMBdr",
-                       "description":  "Clean pitch-black OLED theme for Stremio Enhanced.",
-                       "version":  "1.0.0",
-                       "repo":  "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/themes/PureBlack.theme.css",
-                       "download":  "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/themes/PureBlack.theme.css",
-                       "sha256":  "af816d4fa0c8ed99bb6db90981959805675627cf075bac66445c20f5750b0df0",
-                       "default":  false
-                   }
-               ]
+  "plugins": [
+    {
+      "name": "Addon Toggle",
+      "author": "iiMBdr",
+      "description": "Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.",
+      "version": "1.0.2",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/addon-toggle.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/AddonToggle.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js",
+      "sha256": "d2c525405baaf431ef2d24d7f96e989060d8cfe5645c00fd1d4a47c6493226c7",
+      "default": true
+    },
+    {
+      "name": "Board Catalog Switcher",
+      "author": "iiMBdr",
+      "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
+      "version": "1.1.4",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalog-switcher.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "sha256": "b65b20c23e6ffe68b0e7dee2d2dc76d15978490efa88795d2d995bf5106f6e15",
+      "default": false
+    },
+    {
+      "name": "Cinemeta Studio",
+      "author": "iiMBdr",
+      "description": "Simple, modern, adaptive studio for Cinemeta and every installed Stremio addon: controls automatically adapt to each addon's capabilities (Cinemeta presets, Catalogs & Genres, Stream/Subtitle types, Addon Priority, Raw JSON, and Auto-Backups) — synced live to your Stremio account.",
+      "version": "1.1.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/CinemetaStudio.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/CinemetaStudio.plugin.js",
+      "sha256": "23f8dfff189f87a7b6a3dec9a780c9985d3579f1fed76141934b0480b0005bc9",
+      "default": false
+    },
+    {
+      "name": "Continue Watching Spotlight",
+      "author": "iiMBdr",
+      "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
+      "version": "1.1.7",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/continue-watching-spotlight.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
+      "sha256": "1d0022e7d92728a8af779e864dc17d240fa94541dd205657932ce70f81279a03",
+      "default": false
+    },
+    {
+      "name": "Discover Series New",
+      "author": "iiMBdr",
+      "description": "Opens Stremio Discover directly on Series → New (latest year) instead of Movie → Popular.",
+      "version": "1.0.0",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/discover-series-new.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSeriesNew.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesNew.plugin.js",
+      "sha256": "150af0ffa9006d6f261d532c6fc08f6ee23edf178d569b2fd5554f0e11cd138f",
+      "default": true
+    },
+    {
+      "name": "Discover Smart Filters",
+      "author": "iiMBdr",
+      "description": "Adds native Stremio-styled Status (Ended / Ongoing) and Seasons (1, 2, 3, 4+, or Min–Max) filter dropdowns to Discover for Series, respecting Stremio's selected Year/Genre and automatically sorting results from highest IMDb rating to lowest.",
+      "version": "1.1.1",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSmartFilters.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSmartFilters.plugin.js",
+      "sha256": "9798300729849b96ce22e465895ea463806f4d47df666db2eaa4e90def826219",
+      "default": false
+    },
+    {
+      "name": "Popup Panels",
+      "author": "iiMBdr",
+      "description": "Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.",
+      "version": "2.5.4",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/popup-panels.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/PopupPanels.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js",
+      "sha256": "1a1a2c93d99fec47963c69be658c82ef3e4f6645c8133d33c7b7ba3cabeafa77",
+      "default": false
+    },
+    {
+      "name": "StremioSync",
+      "author": "LogicalKarma & iiMBdr",
+      "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
+      "version": "2.1.2",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/stremio-sync.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
+      "sha256": "67bcb8b6817fa116fa48764eb219db3d044a1f0938e33e1eba3aac854cf664ee",
+      "default": true
+    },
+    {
+      "name": "TVTime Calendar",
+      "author": "iiMBdr",
+      "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
+      "version": "3.3.3",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/tvtime-calendar.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
+      "sha256": "864341ddfb0d313678397c0c8fac55abfc97ddf139080bcff42b6fa225062a1f",
+      "default": true
+    },
+    {
+      "name": "UI Customizer",
+      "author": "iiMBdr",
+      "description": "Adds a \"UI\" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
+      "version": "1.0.2",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/UICustomizer.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/UICustomizer.plugin.js",
+      "sha256": "272f847a32a8a61538ea3be01e0193bb3d86dc0445d243f1ad817f31586782e9",
+      "default": false
+    }
+  ],
+  "themes": [
+    {
+      "name": "Pure Black OLED",
+      "author": "iiMBdr",
+      "description": "Clean pitch-black OLED theme for Stremio Enhanced.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/themes/PureBlack.theme.css",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/themes/PureBlack.theme.css",
+      "sha256": "af816d4fa0c8ed99bb6db90981959805675627cf075bac66445c20f5750b0df0",
+      "default": false
+    }
+  ]
 }
