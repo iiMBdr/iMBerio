@@ -100,7 +100,10 @@ class Helpers {
                 }
 
                 const readLiveCore = () => {
-                    const liveCore = window.core || (window.services && window.services.core);
+                    const liveCore =
+                        (window.core && (typeof window.core.getState === 'function' || typeof window.core.dispatch === 'function') ? window.core : null) ||
+                        (window.services && window.services.core && window.services.core.transport ? window.services.core.transport : null) ||
+                        (window.services && window.services.core ? window.services.core : null);
                     if (liveCore) {
                         if (typeof liveCore.getState === 'function' && !window.__permanentCore.getState) {
                             window.__permanentCore.getState = liveCore.getState.bind(liveCore);
@@ -109,8 +112,8 @@ class Helpers {
                             window.__permanentCore.dispatch = liveCore.dispatch.bind(liveCore);
                         }
                     }
-                    const activeGetState = (liveCore && liveCore.getState) || window.__permanentCore.getState;
-                    const activeDispatch = (liveCore && liveCore.dispatch) || window.__permanentCore.dispatch;
+                    const activeGetState = (liveCore && typeof liveCore.getState === 'function' ? liveCore.getState.bind(liveCore) : null) || window.__permanentCore.getState;
+                    const activeDispatch = (liveCore && typeof liveCore.dispatch === 'function' ? liveCore.dispatch.bind(liveCore) : null) || window.__permanentCore.dispatch;
                     if (!activeGetState && !activeDispatch) return null;
                     return { getState: activeGetState, dispatch: activeDispatch };
                 };

@@ -1,4 +1,3 @@
-- [new] Trakt Watch Date Picker in Detail Trakt Status and Right-Click Poster Menu: choose **Just Now**, **Release Date** (movie release / episode air dates), **Unknown Date**, or **Specific Date & Time** so old logs never clutter Recently Logged.
-- [improved] Two-way Trakt <-> Stremio watch sync: marking watched/completed or unwatched via Trakt Status or Right-Click Poster Menu now updates both Trakt and Stremio checkmarks cleanly, with automatic background checkmark reconciliation for completed Trakt titles.
-- [fixed] Tightened Stremio partial-watch filtering and added a strict 85% + real-watch-time Trakt completion scrobbler so brief previews or stream checks never mark titles watched prematurely.
-- [fixed] Right-Click Poster Menu Watch Party invite now resolves the live `[data-stremiosync-dock="1"]` / `StremioSyncInviteBridge` trigger reliably.
+- [fixed] Right-Click Poster Menu actions (**Mark as Watched**, **Add/Remove Library**, **Hide from Continue Watching**, **Invite Friend to Watch**) now wrap `Helpers._eval` payloads cleanly in IIFEs so every action executes reliably instead of failing silently.
+- [fixed] Resolved Stremio Core transport (`window.core` and `window.services.core.transport`) in both `Helpers._eval` and `TVTimeCalendar v3.3.5` so Trakt -> Stremio watched checkmarks and strict completion scrobbling sync reliably.
+- [fixed] Right-Click Poster Menu Trakt Watch Date Picker (**Just Now**, **Release Date**, **Unknown Date**, **Specific Date**) now stays open cleanly on Home, Board, Discover, and Library pages with top-level z-index.

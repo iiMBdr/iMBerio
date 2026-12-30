@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.3.4
+ * @version 3.3.5
  * @author iiMBdr
  * @default true
- * @changelog Added "When did you watch it?" date picker (Just Now, Release Date, Unknown Date, Specific Date & Time) to Detail Trakt Status and Right-Click Poster Menu, synced Trakt watched/completed status back to Stremio checkmarks, fixed false partial-watch detection on quick previews, and added a strict 85% + real-watch-time Trakt completion scrobbler.
+ * @changelog Fixed Stremio Core transport lookup for Trakt-to-Stremio sync and scrobbling, raised standalone Trakt watch-date popover z-index, and prevented route sync from auto-closing the Right-Click Poster Menu date picker on Home/Library/Discover.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -2929,15 +2929,32 @@
         return true;
     }
 
+    function getStremioCoreTransport() {
+        if (window.core && (typeof window.core.getState === "function" || typeof window.core.dispatch === "function")) {
+            return window.core;
+        }
+        if (window.services?.core?.transport && typeof window.services.core.transport.getState === "function") {
+            return window.services.core.transport;
+        }
+        if (window.services?.core && typeof window.services.core.getState === "function") {
+            return window.services.core;
+        }
+        if (window.__permanentCore && (typeof window.__permanentCore.getState === "function" || typeof window.__permanentCore.dispatch === "function")) {
+            return window.__permanentCore;
+        }
+        return null;
+    }
+
     async function syncStremioWatchedState(imdb, type, isWatched, metaHint = null) {
         const id = String(imdb || "").trim();
-        if (!id || typeof core === "undefined" || !core || typeof core.dispatch !== "function") return false;
+        const stremioCore = getStremioCoreTransport();
+        if (!id || !stremioCore || typeof stremioCore.dispatch !== "function") return false;
         try {
-            const ctx = typeof core.getState === "function" ? await core.getState("ctx").catch(() => null) : null;
+            const ctx = typeof stremioCore.getState === "function" ? await stremioCore.getState("ctx").catch(() => null) : null;
             const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[id] : null;
             const inLibrary = Boolean(item && !item.temp && !item.removed);
             if (inLibrary) {
-                core.dispatch({
+                stremioCore.dispatch({
                     action: "Ctx",
                     args: {
                         action: "LibraryItemMarkAsWatched",
@@ -2945,7 +2962,7 @@
                     },
                 });
                 if (!isWatched) {
-                    core.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: id } });
+                    stremioCore.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: id } });
                 }
                 return true;
             }
@@ -2958,7 +2975,7 @@
                     poster: String(metaHint?.poster || showRef?.poster || `https://images.metahub.space/poster/small/${id}/img`),
                     posterShape: "poster",
                 };
-                core.dispatch({
+                stremioCore.dispatch({
                     action: "Ctx",
                     args: {
                         action: "MetaItemMarkAsWatched",
@@ -2977,10 +2994,11 @@
     async function reconcileTraktToStremioLibrary() {
         if (!isTraktConnected()) return;
         if (Date.now() - lastReconcileAt < 90 * 1000) return;
-        if (typeof core === "undefined" || !core || typeof core.getState !== "function" || typeof core.dispatch !== "function") return;
+        const stremioCore = getStremioCoreTransport();
+        if (!stremioCore || typeof stremioCore.getState !== "function" || typeof stremioCore.dispatch !== "function") return;
         lastReconcileAt = Date.now();
         try {
-            const ctx = await core.getState("ctx").catch(() => null);
+            const ctx = await stremioCore.getState("ctx").catch(() => null);
             const items = ctx && ctx.library && ctx.library.items ? ctx.library.items : null;
             if (!items || typeof items !== "object") return;
 
@@ -2999,13 +3017,13 @@
                 const st = item.state || {};
                 const stremioMarked = Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
                 if (item.type === "movie" && state.watchedMoviesSet.has(id) && !stremioMarked) {
-                    core.dispatch({
+                    stremioCore.dispatch({
                         action: "Ctx",
                         args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
                     });
                     synced++;
                 } else if (item.type === "series" && completedSeries.has(id) && !stremioMarked) {
-                    core.dispatch({
+                    stremioCore.dispatch({
                         action: "Ctx",
                         args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
                     });
@@ -4555,7 +4573,7 @@
             #tvtc-status-popover-host {
                 position: fixed;
                 inset: 0;
-                z-index: 99998;
+                z-index: 2147483644;
                 pointer-events: none;
             }
             #tvtc-status-popover-host.is-open {
@@ -14035,6 +14053,7 @@
     }
 
     function ensureStatusPopoverHost() {
+        ensureGlobalStyle();
         if (statusPopHost && statusPopShadow) return;
         statusPopHost = document.createElement("div");
         statusPopHost.id = "tvtc-status-popover-host";
@@ -14548,8 +14567,9 @@
         let season = 0;
         let episode = 0;
         try {
-            if (typeof core !== "undefined" && core && typeof core.getState === "function") {
-                const p = await core.getState("player").catch(() => null);
+            const stremioCore = getStremioCoreTransport();
+            if (stremioCore && typeof stremioCore.getState === "function") {
+                const p = await stremioCore.getState("player").catch(() => null);
                 const meta = p?.metaItem?.type === "Ready" ? p.metaItem.content : null;
                 const req = p?.selected?.metaRequest?.path || null;
                 const rawId = String(meta?.id || req?.id || "");
@@ -14621,10 +14641,10 @@
     function syncDetailStatusButton() {
         const route = parseDetailRoute();
         if (!route) {
-            if (statusPopState.open) closeDetailStatusPopover();
+            if (statusPopState.open && !statusPopState.standalonePicker) closeDetailStatusPopover();
             return;
         }
-        if (statusPopState.open && statusPopState.route && statusPopState.route.key !== route.key) {
+        if (statusPopState.open && !statusPopState.standalonePicker && statusPopState.route && statusPopState.route.key !== route.key) {
             closeDetailStatusPopover();
         }
         const bar = findActiveDetailActionsBar();
