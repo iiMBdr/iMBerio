@@ -34,6 +34,17 @@
       "default": false
     },
     {
+      "name": "Discover Series Filters",
+      "author": "iiMBdr",
+      "description": "Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.",
+      "version": "1.0.0",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/discover-series-filters.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
+      "sha256": "ffb85437debd9960f100c90babf289907959a7b047010c52812b59cc2e189c86",
+      "default": true
+    },
+    {
       "name": "Discover Series New",
       "author": "iiMBdr",
       "description": "Opens Stremio Discover directly on Series → New (None) instead of Movie → Popular.",
