@@ -1,15 +1,59 @@
 import { webFrame } from "electron";
 import Helpers from "../../utils/Helpers";
+import { getLogger } from "../../utils/logger";
 import { extractPosterMetaFromHref, parseSmartLink, type ParsedSmartLink } from "../../utils/SmartLinkParser";
 import { pushEscLayer, removeEscLayer } from "./escKeyManager";
+
+const logger = getLogger("SmartLinksContextMenu");
 
 async function evalMainWorld<T>(js: string): Promise<T | null> {
     if (!webFrame || typeof webFrame.executeJavaScript !== "function") return null;
     try {
         return (await webFrame.executeJavaScript(js)) as T;
-    } catch {
+    } catch (err) {
+        logger.warn(`evalMainWorld failed: ${err instanceof Error ? err.message : String(err)}`);
         return null;
     }
+}
+
+interface WatchPickerEvalResult {
+    opened: boolean;
+    reason: "ok" | "no-bridge" | "not-connected" | "rejected" | "exception";
+    pluginLoaded: boolean;
+    error?: string;
+}
+
+interface LocalLibraryItem {
+    temp?: boolean;
+    removed?: boolean;
+    _mtime?: string;
+    state?: {
+        timesWatched?: number;
+        flaggedWatched?: number;
+    };
+}
+
+function readLocalStremioLibraryItem(id: string): LocalLibraryItem | null {
+    let best: LocalLibraryItem | null = null;
+    let bestMtime = -1;
+    for (const key of ["library", "library_recent"]) {
+        try {
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw) as { items?: Record<string, LocalLibraryItem | undefined> } | null;
+            const candidate = parsed && parsed.items && typeof parsed.items === "object" ? parsed.items[id] : undefined;
+            if (!candidate || typeof candidate !== "object") continue;
+            const mtime = candidate._mtime ? Date.parse(candidate._mtime) : 0;
+            const safeMtime = Number.isFinite(mtime) ? mtime : 0;
+            if (!best || safeMtime >= bestMtime) {
+                best = candidate;
+                bestMtime = safeMtime;
+            }
+        } catch {
+            // ignore malformed storage entry
+        }
+    }
+    return best;
 }
 
 const MENU_ID = "imberio-poster-ctx-menu";
@@ -157,6 +201,9 @@ function ensureContextMenuStyles(): void {
             background: rgba(123, 91, 245, 0.24);
             color: #ffffff;
         }
+        #${MENU_ID} .imberio-ctx-item > * {
+            pointer-events: none;
+        }
         #${MENU_ID} .imberio-ctx-item.is-danger:hover,
         #${MENU_ID} .imberio-ctx-item.is-danger:focus-visible {
             background: rgba(244, 63, 94, 0.2);
@@ -265,6 +312,9 @@ function ensureContextMenuStyles(): void {
         #${SUBMENU_ID} .imberio-tier-row:hover {
             background: rgba(123, 91, 245, 0.24);
             color: #ffffff;
+        }
+        #${SUBMENU_ID} .imberio-tier-row > * {
+            pointer-events: none;
         }
         #${SUBMENU_ID} .imberio-tier-row.is-added {
             background: rgba(52, 211, 153, 0.11);
@@ -670,18 +720,44 @@ async function queryLibraryStatus(
     imdbId: string | null,
     type: "movie" | "series"
 ): Promise<CoreLibraryStatus & { traktConnected: boolean; hasTierBridge: boolean; tiers: TierSummary[] }> {
+    const localItem = readLocalStremioLibraryItem(id);
+    const localExists = Boolean(localItem && !localItem.removed);
+    const localInLib = Boolean(localItem && !localItem.temp && !localItem.removed);
+    const localWatched = Boolean(
+        localItem &&
+            !localItem.removed &&
+            localItem.state &&
+            (type === "series"
+                ? Number(localItem.state.flaggedWatched || 0) > 0
+                : Number(localItem.state.flaggedWatched || 0) > 0 || Number(localItem.state.timesWatched || 0) > 0)
+    );
+
     const [coreRes, pluginRes] = await Promise.all([
-        Helpers._eval(
-            `(async () => {
-                const ctx = await core.getState('ctx');
-                const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[${JSON.stringify(id)}] : null;
-                const existsInCtx = Boolean(item && !item.removed);
-                const inLib = Boolean(item && !item.temp && !item.removed);
-                const stremioWatched = Boolean(item && !item.removed && item.state && (item.state.timesWatched > 0 || item.state.flaggedWatched > 0));
-                return { inLibrary: inLib, existsInCtx, watched: stremioWatched, removable: inLib };
-            })()`,
-            2500
-        ).catch(() => null) as Promise<Partial<CoreLibraryStatus> | null>,
+        localItem
+            ? Promise.resolve<Partial<CoreLibraryStatus>>({
+                  inLibrary: localInLib,
+                  existsInCtx: localExists,
+                  watched: localWatched,
+                  removable: localInLib,
+              })
+            : (Helpers._eval(
+                  `(async () => {
+                      const ctx = await core.getState('ctx');
+                      const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[${JSON.stringify(id)}] : null;
+                      const existsInCtx = Boolean(item && !item.removed);
+                      const inLib = Boolean(item && !item.temp && !item.removed);
+                      const stremioWatched = Boolean(
+                          item &&
+                              !item.removed &&
+                              item.state &&
+                              (${JSON.stringify(type)} === 'series'
+                                  ? Number(item.state.flaggedWatched || 0) > 0
+                                  : Number(item.state.flaggedWatched || 0) > 0 || Number(item.state.timesWatched || 0) > 0)
+                      );
+                      return { inLibrary: inLib, existsInCtx, watched: stremioWatched, removable: inLib };
+                  })()`,
+                  2500
+              ).catch(() => null) as Promise<Partial<CoreLibraryStatus> | null>),
         evalMainWorld<{ traktConnected: boolean; traktWatched: boolean; hasTierBridge: boolean; tiers: TierSummary[] }>(
             `(() => {
                 const tp = window.TVTimeCalendarTraktDatePicker;
@@ -759,24 +835,50 @@ async function dispatchLibraryAction(
     if (action === "toggle-watched") {
         const nextWatched = !status.watched;
         if (nextWatched) {
-            const opened = await evalMainWorld<boolean>(
+            const pickerOpts = {
+                imdb: card.imdbId || "",
+                rawId: card.id,
+                type: card.type,
+                title: card.title,
+                poster: card.poster,
+                x: anchorPoint?.x,
+                y: anchorPoint?.y,
+            };
+            const pickerRes = await evalMainWorld<WatchPickerEvalResult>(
                 `(() => {
-                    const tp = window.TVTimeCalendarTraktDatePicker;
-                    if (tp && typeof tp.isConnected === 'function' && tp.isConnected() && typeof tp.openWatchPicker === 'function') {
-                        return Boolean(tp.openWatchPicker(${JSON.stringify({
-                            imdb: card.imdbId || "",
-                            rawId: card.id,
-                            type: card.type,
-                            title: card.title,
-                            poster: card.poster,
-                            x: anchorPoint?.x,
-                            y: anchorPoint?.y,
-                        })}));
+                    const pluginLoaded = Boolean(document.getElementById('TVTimeCalendar.plugin.js'));
+                    try {
+                        const tp = window.TVTimeCalendarTraktDatePicker;
+                        if (!tp || typeof tp.openWatchPicker !== 'function') {
+                            return { opened: false, reason: 'no-bridge', pluginLoaded };
+                        }
+                        const connected = typeof tp.isConnected === 'function' ? Boolean(tp.isConnected()) : false;
+                        if (!connected) {
+                            return { opened: false, reason: 'not-connected', pluginLoaded: true };
+                        }
+                        const ok = Boolean(tp.openWatchPicker(${JSON.stringify(pickerOpts)}));
+                        return { opened: ok, reason: ok ? 'ok' : 'rejected', pluginLoaded: true };
+                    } catch (err) {
+                        return {
+                            opened: false,
+                            reason: 'exception',
+                            pluginLoaded,
+                            error: err instanceof Error ? err.message : String(err),
+                        };
                     }
-                    return false;
                 })()`
             );
-            if (opened === true) return;
+            if (pickerRes?.opened === true) return;
+            // Only fall back to Stremio-only when Trakt is genuinely disconnected or TVTimeCalendar is not loaded.
+            const allowStremioOnlyFallback =
+                pickerRes?.reason === "not-connected" ||
+                (pickerRes?.reason === "no-bridge" && !pickerRes.pluginLoaded && !status.traktConnected);
+            if (!allowStremioOnlyFallback) {
+                const detail = pickerRes?.error || pickerRes?.reason || "Trakt picker failed to open";
+                logger.warn(`Blocked Stremio-only watched fallback for ${card.id}: ${detail}`);
+                void Helpers.createToast("imberioCtxToast", "Watch Picker", detail, "fail", 2800);
+                return;
+            }
         }
         if (status.existsInCtx || status.inLibrary) {
             await Helpers._eval(
@@ -1084,6 +1186,9 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
             }
         }
     }, true);
+    menu.addEventListener("mousedown", (ev) => {
+        ev.stopPropagation();
+    });
     menu.addEventListener("click", (ev) => {
         const el = toElement(ev.target);
         const btn = el?.closest<HTMLButtonElement>("[data-ctx-act]") || null;

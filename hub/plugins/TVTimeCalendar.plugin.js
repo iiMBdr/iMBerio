@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.2
+ * @version 3.4.3
  * @author iiMBdr
  * @default true
- * @changelog Added a Season & Episode progress picker when marking a series as watched so you can either mark the entire show complete or pick the exact season and episode you reached.
+ * @changelog Fixed Stremio v5 localStorage library detection for Trakt sync/unwatch, fixed Detail Trakt Status popover anchoring, ensured popover host stays attached, and hardened watch-picker reliability.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -1486,6 +1486,15 @@
     };
 
     function isTraktConnected() {
+        if ((!traktConfig || !traktConfig.accessToken) && STORAGE_KEYS.TRAKT) {
+            const stored = readJSON(STORAGE_KEYS.TRAKT, null);
+            if (stored && stored.accessToken) {
+                traktConfig = Object.assign(traktConfig || {}, stored);
+                if (!traktConfig.clientId && DEFAULT_TRAKT_CLIENT_ID) {
+                    traktConfig.clientId = DEFAULT_TRAKT_CLIENT_ID;
+                }
+            }
+        }
         return Boolean(traktConfig && traktConfig.clientId && traktConfig.accessToken);
     }
 
@@ -3142,6 +3151,34 @@
         return null;
     }
 
+    function readStremioLibraryMap(ctx) {
+        const merged = {};
+        for (const key of ["library", "library_recent"]) {
+            const parsed = readJSON(key, null);
+            const items = parsed && parsed.items && typeof parsed.items === "object" ? parsed.items : null;
+            if (!items) continue;
+            for (const [id, item] of Object.entries(items)) {
+                if (!item || typeof item !== "object") continue;
+                const prev = merged[id];
+                if (!prev) {
+                    merged[id] = item;
+                } else {
+                    const prevT = prev._mtime ? Date.parse(prev._mtime) : 0;
+                    const nextT = item._mtime ? Date.parse(item._mtime) : 0;
+                    if (!Number.isFinite(prevT) || (Number.isFinite(nextT) && nextT >= prevT)) {
+                        merged[id] = item;
+                    }
+                }
+            }
+        }
+        if (ctx && ctx.library && ctx.library.items && typeof ctx.library.items === "object") {
+            for (const [id, item] of Object.entries(ctx.library.items)) {
+                if (item && typeof item === "object") merged[id] = item;
+            }
+        }
+        return merged;
+    }
+
     async function syncStremioWatchedState(imdb, type, isWatched, metaHint = null) {
         const stremioId = String(metaHint?.rawId || imdb || "").trim();
         const imdbId = String(imdb || "").trim();
@@ -3185,9 +3222,10 @@
                 }
             }
 
-            // 2. Otherwise update Ctx library (handles permanent AND temp LibraryItems)
+            // 2. Otherwise update Ctx library (handles permanent AND temp LibraryItems in Stremio Web v4 & v5)
             const ctx = typeof stremioCore.getState === "function" ? await stremioCore.getState("ctx").catch(() => null) : null;
-            const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[stremioId] : null;
+            const libItems = readStremioLibraryMap(ctx);
+            const item = libItems[stremioId] || (imdbId ? libItems[imdbId] : null);
             const existsInCtx = Boolean(item && !item.removed);
             if (existsInCtx) {
                 stremioCore.dispatch({
@@ -3238,8 +3276,8 @@
         lastReconcileAt = Date.now();
         try {
             const ctx = await stremioCore.getState("ctx").catch(() => null);
-            const items = ctx && ctx.library && ctx.library.items ? ctx.library.items : null;
-            if (!items || typeof items !== "object") return;
+            const items = readStremioLibraryMap(ctx);
+            if (!items || !Object.keys(items).length) return;
 
             const completedSeries = new Set();
             for (const s of state.shows) {
@@ -3254,7 +3292,10 @@
                 if (synced >= 25) break;
                 if (!item || item.temp || item.removed || !/^tt\d+$/i.test(id)) continue;
                 const st = item.state || {};
-                const stremioMarked = Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
+                const stremioMarked =
+                    item.type === "series"
+                        ? Number(st.flaggedWatched || 0) >= 1
+                        : Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
                 if (item.type === "movie" && state.watchedMoviesSet.has(id) && !stremioMarked) {
                     stremioCore.dispatch({
                         action: "Ctx",
@@ -14955,7 +14996,12 @@
 
     function ensureStatusPopoverHost() {
         ensureGlobalStyle();
-        if (statusPopHost && statusPopShadow) return;
+        if (statusPopHost && statusPopShadow) {
+            if (!statusPopHost.isConnected && document.body) {
+                document.body.appendChild(statusPopHost);
+            }
+            return;
+        }
         statusPopHost = document.createElement("div");
         statusPopHost.id = "tvtc-status-popover-host";
         statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
@@ -15596,9 +15642,6 @@
         statusPopState.dateStep = "";
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
-        statusPopState.rawId = "";
-        statusPopState.anchorEl = null;
-        statusPopState.anchorRect = null;
         statusPopState.anchorPoint = null;
         statusPopState.posterMeta = null;
         statusPopState.loading = isTraktConnected();
@@ -15709,8 +15752,9 @@
             statusPopHost.classList.add("is-open");
             if (mediaType === "series") {
                 void loadSeasonsIntoStatusPopover();
+            } else {
+                renderDetailStatusPopover();
             }
-            renderDetailStatusPopover();
             return true;
         },
         unwatchTitle: async (opts) => {
@@ -15983,6 +16027,7 @@
         };
         document.addEventListener("mousedown", trackCard, true);
         document.addEventListener("contextmenu", trackCard, true);
+        document.addEventListener("focusin", trackCard, true);
 
         const triggerUnwatchBoth = (info) => {
             closeDetailStatusPopover();
@@ -16011,9 +16056,20 @@
             // 1. Native Stremio 3-dot ActionMenu "Mark as watched" / "Mark as unwatched"
             const menuItem = findNativeActionMenuWatchedItem(e.target);
             if (menuItem) {
-                const activeCard =
+                let activeCard =
                     document.querySelector('[class*="meta-item-container-"].active') ||
                     (lastTouchedMetaCard && lastTouchedMetaCard.isConnected ? lastTouchedMetaCard : null);
+                if (!activeCard) {
+                    const menuLabel = (menuItem.closest('[role="menu"]')?.getAttribute("aria-label") || "").trim().toLowerCase();
+                    if (menuLabel) {
+                        activeCard =
+                            Array.from(document.querySelectorAll('[class*="meta-item-container-"]')).find((c) => {
+                                const a = c.querySelector('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+                                const t = (a?.getAttribute("title") || c.textContent || "").trim().toLowerCase();
+                                return t === menuLabel;
+                            }) || null;
+                    }
+                }
                 const info = extractCardInfoFromMetaItem(activeCard);
                 if (!info || (!info.rawId && !info.imdb)) return;
 
