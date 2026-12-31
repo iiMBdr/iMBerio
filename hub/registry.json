@@ -99,6 +99,17 @@
       "default": true
     },
     {
+      "name": "UI Customizer",
+      "author": "iiMBdr",
+      "description": "Adds a \"UI\" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
+      "version": "1.0.2",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/ui-customizer.png",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/UICustomizer.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/UICustomizer.plugin.js",
+      "sha256": "94115e87a893042d425c97fde8c238e669c273f90e609f497f4b824b3eae5452",
+      "default": false
+    },
+    {
       "name": "Windows Native Title Bar",
       "author": "iiMBdr",
       "description": "Replaces the colored title bar strips with authentic Windows 11 window controls that automatically match your Windows Dark/Light theme and Accent Color in real time.",
