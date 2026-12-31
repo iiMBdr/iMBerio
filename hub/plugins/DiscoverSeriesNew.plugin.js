@@ -1,23 +1,25 @@
 /**
  * @name Discover Series New
- * @description Opens Stremio Discover directly on Series → New (latest year) instead of Movie → Popular.
- * @version 1.0.0
+ * @description Opens Stremio Discover directly on Series → New (None) instead of Movie → Popular.
+ * @version 1.0.1
  * @author iiMBdr
+ * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/discover-series-new.png
  * @default true
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesNew.plugin.js
+ * @changelog Open Series → New with no year filter (None) instead of forcing the current year.
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/DiscoverSeriesNew.plugin.js
  */
 
 (function () {
     "use strict";
 
-    if (window.__discoverSeriesNewLoaded) return;
-    window.__discoverSeriesNewLoaded = true;
+    if (typeof window.__discoverSeriesNewCleanup === "function") {
+        try { window.__discoverSeriesNewCleanup(); } catch {}
+    }
 
     const FALLBACK_TRANSPORT = "https://v3-cinemeta.strem.io/manifest.json";
 
     function resolveSeriesNewTarget() {
         let transportUrl = FALLBACK_TRANSPORT;
-        let latestYear = String(new Date().getFullYear());
 
         try {
             const raw = localStorage.getItem("profile");
@@ -31,27 +33,14 @@
                 );
                 if (yearCat && addon.transportUrl) {
                     transportUrl = addon.transportUrl;
-                    const genreExtra = Array.isArray(yearCat.extra)
-                        ? yearCat.extra.find((ex) => ex && ex.name === "genre" && Array.isArray(ex.options) && ex.options.length > 0)
-                        : null;
-                    if (genreExtra) {
-                        latestYear = String(genreExtra.options[0]);
-                    } else if (Array.isArray(yearCat.genres) && yearCat.genres.length > 0) {
-                        latestYear = String(yearCat.genres[0]);
-                    }
                     break;
                 }
             }
         } catch {
-            // fallback to default Cinemeta URL & current year
+            // fallback to default Cinemeta URL
         }
 
-        return (
-            "#/discover/" +
-            encodeURIComponent(transportUrl) +
-            "/series/year?genre=" +
-            encodeURIComponent(latestYear)
-        );
+        return "#/discover/" + encodeURIComponent(transportUrl) + "/series/year";
     }
 
     function isBareDiscoverHash(hash) {
@@ -60,26 +49,27 @@
 
     function redirectIfBareDiscover() {
         if (isBareDiscoverHash(window.location.hash)) {
-            const target = resolveSeriesNewTarget();
-            window.location.replace(target);
+            window.location.replace(resolveSeriesNewTarget());
         }
     }
 
-    // Intercept direct clicks on the Discover sidebar tab for zero-flicker navigation
-    document.addEventListener(
-        "click",
-        (e) => {
-            const target = e.target;
-            if (!(target instanceof Element)) return;
-            const link = target.closest('a[href="#/discover"], a[href="/discover"]');
-            if (!link) return;
-            e.preventDefault();
-            e.stopPropagation();
-            window.location.hash = resolveSeriesNewTarget();
-        },
-        true
-    );
+    function onClickCapture(e) {
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const link = target.closest('a[href="#/discover"], a[href="/discover"]');
+        if (!link) return;
+        e.preventDefault();
+        e.stopPropagation();
+        window.location.hash = resolveSeriesNewTarget();
+    }
 
+    document.addEventListener("click", onClickCapture, true);
     window.addEventListener("hashchange", redirectIfBareDiscover);
+    window.__discoverSeriesNewCleanup = function () {
+        document.removeEventListener("click", onClickCapture, true);
+        window.removeEventListener("hashchange", redirectIfBareDiscover);
+        delete window.__discoverSeriesNewCleanup;
+    };
+
     redirectIfBareDiscover();
 })();

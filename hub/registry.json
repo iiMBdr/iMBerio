@@ -57,12 +57,12 @@
     {
       "name": "Discover Series New",
       "author": "iiMBdr",
-      "description": "Opens Stremio Discover directly on Series → New (latest year) instead of Movie → Popular.",
-      "version": "1.0.0",
+      "description": "Opens Stremio Discover directly on Series → New (None) instead of Movie → Popular.",
+      "version": "1.0.1",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/discover-series-new.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/DiscoverSeriesNew.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/DiscoverSeriesNew.plugin.js",
-      "sha256": "150af0ffa9006d6f261d532c6fc08f6ee23edf178d569b2fd5554f0e11cd138f",
+      "sha256": "c380bb1e647f03510c51d3f07335b76db3fbb671f95c1d2e45550057800dcbfd",
       "default": true
     },
     {
