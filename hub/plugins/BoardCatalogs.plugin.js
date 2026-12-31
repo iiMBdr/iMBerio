@@ -1,11 +1,11 @@
 /**
  * @name Board Catalogs
  * @description Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.
- * @version 1.1.0
+ * @version 1.1.1
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalogs.png
  * @default false
- * @changelog Replaced up/down arrows with smooth animated drag-and-drop reordering and enforced your exact custom row order on the Home Board.
+ * @changelog Kept Popular visible in Discover (with all genres) and Search working when Popular is hidden from the Home Board.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogs.plugin.js
  */
 
@@ -261,32 +261,43 @@
         }
 
         // Disabled from Board & Spotlight:
-        if (def.id === "top") {
-            // CRITICAL: Keep Cinemeta Search working 100% natively while hiding Popular from Board & Spotlight!
-            delete base.genres;
-            base.extra = [{ name: "search", isRequired: true }];
-            base.extraSupported = ["search"];
-            base.extraRequired = ["search"];
-            return base;
-        }
-
-        // For year (New) or imdbRating (Featured): require genre so it stays out of Board & Spotlight (Discover still works!)
+        // Require `genre` so it stays hidden from Home Board & Spotlight while STILL appearing in Discover!
         const rawExtras = Array.isArray(base.extra) ? base.extra : [];
         let hasGenre = false;
-        const nextExtras = rawExtras.map((ex) => {
-            if (ex && ex.name === "genre") {
-                hasGenre = true;
-                return { ...ex, isRequired: true };
-            }
-            return { ...ex };
-        });
+        const nextExtras = rawExtras
+            .filter((ex) => ex && ex.name !== "search")
+            .map((ex) => {
+                if (ex.name === "genre") {
+                    hasGenre = true;
+                    return { ...ex, isRequired: true };
+                }
+                return { ...ex };
+            });
         if (!hasGenre) {
-            nextExtras.unshift({ name: "genre", isRequired: true });
+            nextExtras.unshift({
+                name: "genre",
+                options: Array.isArray(base.genres) && base.genres.length ? base.genres : ["Action", "Comedy", "Drama", "Sci-Fi", "Thriller"],
+                isRequired: true,
+            });
+        }
+        if (!nextExtras.some((e) => e.name === "skip")) {
+            nextExtras.push({ name: "skip" });
         }
         base.extra = nextExtras;
         base.extraSupported = Array.from(new Set(nextExtras.map((e) => e.name)));
         base.extraRequired = ["genre"];
         return base;
+    }
+
+    function makeCinemetaSearchOnlyEntry(def) {
+        return {
+            type: def.type,
+            id: def.id,
+            name: def.defaultName,
+            extra: [{ name: "search", isRequired: true }],
+            extraSupported: ["search"],
+            extraRequired: ["search"],
+        };
     }
 
     async function loadDraftState() {
@@ -461,11 +472,16 @@
                 const def = CINEMETA_DEFS.find((d) => d.key === row.key);
                 if (def) nextCats.push(makeCinemetaCatalogEntry(def, baseManifest, true));
             }
-            // Disabled rows kept safely with isRequired (Search stays 100% functional for `top`, Discover works for `year`/`imdbRating`)
+            // Disabled rows kept safely with isRequired (Discover keeps Popular/Featured/New, AND Search stays 100% functional for `top`!)
             for (const row of group.rows) {
                 if (row.enabled) continue;
                 const def = CINEMETA_DEFS.find((d) => d.key === row.key);
-                if (def) nextCats.push(makeCinemetaCatalogEntry(def, baseManifest, false));
+                if (def) {
+                    nextCats.push(makeCinemetaCatalogEntry(def, baseManifest, false));
+                    if (def.id === "top") {
+                        nextCats.push(makeCinemetaSearchOnlyEntry(def));
+                    }
+                }
             }
             // Always preserve system catalogs (last-videos, calendar-videos)
             for (const sc of systemCats) nextCats.push(sc);
