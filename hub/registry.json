@@ -103,9 +103,10 @@
       "author": "iiMBdr",
       "description": "Adds a \"UI\" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.",
       "version": "1.0.2",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/ui-customizer.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/UICustomizer.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/UICustomizer.plugin.js",
-      "sha256": "272f847a32a8a61538ea3be01e0193bb3d86dc0445d243f1ad817f31586782e9",
+      "sha256": "602f917c631d3ecbf2675cdfa77575b50a9c204a570a86dd6a09a0ab5f1e0b5f",
       "default": false
     }
   ],
