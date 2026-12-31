@@ -1,10 +1,10 @@
 /**
  * @name Discover Series Filters
  * @description Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.
- * @version 1.0.0
+ * @version 1.0.1
  * @author iiMBdr
  * @default true
- * @changelog Initial release: native-inherited Seasons dropdown and Ended/Ongoing Discover filters for Series & Anime with live MetaPreview and infinite scroll.
+ * @changelog Fixed infinite listbox re-render loop that broke clicking/scrolling the Seasons dropdown, hid Trakt Recommendations from Discover's second dropdown, and auto-switched New/2026 to Genre when filtering multi-season shows.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesFilters.plugin.js
  */
 
@@ -1016,35 +1016,52 @@
 
     function syncSeasonsDropdownElement(el, routeRoot) {
         const cls = extractNativeClasses(routeRoot);
-        if (cls.activeMenu) el.classList.toggle(cls.activeMenu, state.seasonsOpen);
+        if (cls.activeMenu) {
+            const hasAct = el.classList.contains(cls.activeMenu);
+            if (hasAct !== state.seasonsOpen) el.classList.toggle(cls.activeMenu, state.seasonsOpen);
+        }
 
         const btn = el.querySelector('[role="button"]');
         if (btn) {
-            btn.setAttribute("aria-expanded", state.seasonsOpen ? "true" : "false");
-            if (cls.buttonOpen) btn.classList.toggle(cls.buttonOpen, state.seasonsOpen);
+            const exp = state.seasonsOpen ? "true" : "false";
+            if (btn.getAttribute("aria-expanded") !== exp) btn.setAttribute("aria-expanded", exp);
+            if (cls.buttonOpen && btn.classList.contains(cls.buttonOpen) !== state.seasonsOpen) {
+                btn.classList.toggle(cls.buttonOpen, state.seasonsOpen);
+            }
             const txt = btn.querySelector('[class*="text-"]');
-            if (txt) txt.textContent = getSeasonButtonLabel();
+            const wantedLbl = getSeasonButtonLabel();
+            if (txt && txt.textContent !== wantedLbl) txt.textContent = wantedLbl;
             const svg = btn.querySelector("svg");
-            if (svg && cls.buttonOpen) svg.classList.toggle(cls.buttonOpen, state.seasonsOpen);
+            if (svg && cls.buttonOpen && svg.classList.contains(cls.buttonOpen) !== state.seasonsOpen) {
+                svg.classList.toggle(cls.buttonOpen, state.seasonsOpen);
+            }
         }
 
         let listbox = el.querySelector('[role="listbox"]');
         if (state.seasonsOpen) {
-            if (!listbox) {
-                listbox = document.createElement("div");
-                listbox.setAttribute("role", "listbox");
-                listbox.className = [cls.dropdown, cls.dropdownOpen].filter(Boolean).join(" ");
-                el.appendChild(listbox);
-            } else {
-                listbox.className = [cls.dropdown, cls.dropdownOpen].filter(Boolean).join(" ");
-            }
+            const lbClass = [cls.dropdown, cls.dropdownOpen].filter(Boolean).join(" ");
             const optClass = [cls.option, cls.btnContainer].filter(Boolean).join(" ");
             const lblClass = cls.optionLabel || "";
             const dotClass = cls.optionDot || "";
-            listbox.innerHTML = SEASON_OPTIONS.map((opt) => {
-                const selected = opt.value === state.seasonFilter;
-                return `<div tabindex="0" role="option" aria-selected="${selected ? "true" : "false"}" data-dsf-season="${escapeHtml(opt.value)}" class="${escapeHtml(optClass)}"><div class="${escapeHtml(lblClass)}">${escapeHtml(opt.label)}</div>${selected && dotClass ? `<div class="${escapeHtml(dotClass)}"></div>` : ""}</div>`;
-            }).join("");
+            const renderKey = `${state.seasonFilter}|${optClass}|${lblClass}|${dotClass}`;
+
+            if (!listbox) {
+                listbox = document.createElement("div");
+                listbox.setAttribute("role", "listbox");
+                listbox.className = lbClass;
+                el.appendChild(listbox);
+            } else if (listbox.className !== lbClass) {
+                listbox.className = lbClass;
+            }
+
+            // Only rebuild option DOM when filter/classes actually change (never wipe mid-click or mid-scroll!)
+            if (listbox.dataset.dsfRenderKey !== renderKey) {
+                listbox.dataset.dsfRenderKey = renderKey;
+                listbox.innerHTML = SEASON_OPTIONS.map((opt) => {
+                    const selected = opt.value === state.seasonFilter;
+                    return `<div tabindex="0" role="option" aria-selected="${selected ? "true" : "false"}" data-dsf-season="${escapeHtml(opt.value)}" class="${escapeHtml(optClass)}"><div class="${escapeHtml(lblClass)}">${escapeHtml(opt.label)}</div>${selected && dotClass ? `<div class="${escapeHtml(dotClass)}"></div>` : ""}</div>`;
+                }).join("");
+            }
         } else if (listbox) {
             listbox.remove();
         }
@@ -1126,6 +1143,16 @@
                 state.seasonFilter = nextVal;
                 state.seasonsOpen = false;
                 syncSeasonsDropdownElement(el, getActiveDiscoverRoot());
+
+                // If picking 2+ Seasons while on the "New -> 2026" year catalog, switch underlying catalog to "top"
+                // so multi-season series actually match instead of filtering only current-year premieres.
+                if (nextVal && nextVal !== "1") {
+                    const curRoute = parseDiscoverRoute();
+                    if (curRoute && curRoute.catalogId === "year" && curRoute.transportUrl) {
+                        internalNavUntil = Date.now() + 900;
+                        window.location.hash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(curRoute.type || "series")}/top`;
+                    }
+                }
                 applyFilterStateChange();
             });
 
@@ -1191,6 +1218,15 @@
         const listbox = m2.querySelector('[role="listbox"]');
         if (!listbox) return;
 
+        // Always hide "Trakt Recommendations" from the 2nd Discover dropdown without mutating React's tree
+        const allNativeOpts = Array.from(listbox.querySelectorAll('[role="option"]:not([data-dsf-status])'));
+        for (const opt of allNativeOpts) {
+            const labelTxt = (opt.textContent || "").trim();
+            if (/^trakt\s+recommendations?$/i.test(labelTxt)) {
+                opt.setAttribute("data-imberio-dsf-hidden", "1");
+            }
+        }
+
         const existingCustom = listbox.querySelectorAll("[data-dsf-status]");
         if (!eligible) {
             existingCustom.forEach((n) => n.remove());
@@ -1198,7 +1234,7 @@
         }
 
         const cls = extractNativeClasses(routeRoot);
-        const sampleOpt = listbox.querySelector('[role="option"]:not([data-dsf-status])');
+        const sampleOpt = allNativeOpts.find((o) => o.getAttribute("data-imberio-dsf-hidden") !== "1") || allNativeOpts[0];
         const optClass = sampleOpt
             ? sampleOpt.className.replace(/\bundefined\b/g, "").trim()
             : [cls.option, cls.btnContainer].filter(Boolean).join(" ");
@@ -1209,7 +1245,7 @@
             "";
 
         // Visually adjust native selected indicator when Ended/Ongoing is active
-        const nativeOpts = Array.from(listbox.querySelectorAll('[role="option"]:not([data-dsf-status])'));
+        const nativeOpts = allNativeOpts.filter((o) => o.getAttribute("data-imberio-dsf-hidden") !== "1");
         for (const opt of nativeOpts) {
             if (state.statusFilter) {
                 const dot = opt.querySelector('[class*="icon-"]');
@@ -1767,10 +1803,14 @@
             document.addEventListener("DOMContentLoaded", init, { once: true });
             return;
         }
-        observer = new MutationObserver(() => {
-            if (/^#\/discover(\/|\?|$)/i.test(window.location.hash || "")) {
-                scheduleSync();
-            }
+        observer = new MutationObserver((mutations) => {
+            if (!/^#\/discover(\/|\?|$)/i.test(window.location.hash || "")) return;
+            // Ignore mutations originating solely inside our own injected controls/grid/preview
+            const hasExternalMutation = mutations.some((m) => {
+                const t = m.target instanceof Element ? m.target : m.target?.parentElement;
+                return !t || !t.closest('[data-imberio-dsf-seasons="1"], [data-imberio-dsf-grid="1"], [data-imberio-dsf-preview="1"]');
+            });
+            if (hasExternalMutation) scheduleSync();
         });
         observer.observe(document.body, { childList: true, subtree: true });
         document.addEventListener("mousedown", onDocumentMouseDown, true);
