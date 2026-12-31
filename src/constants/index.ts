@@ -55,9 +55,11 @@ export const CLASSES = {
     CONTENT: 'enhanced-option-content',
     BUTTON: 'enhanced-button',
     BUTTON_CONTAINER: 'button-container-zVLH6',
+    TOGGLE: 'enhanced-toggle',
     SELECTED: 'selected-S7SeK',
-    INSTALL_BUTTON: 'install-button-container-yfcq5',
-    UNINSTALL_BUTTON: 'uninstall-button-container-oV4Yo',
+    INSTALL_BUTTON: 'is-install',
+    UNINSTALL_BUTTON: 'is-uninstall',
+    APPLIED_BUTTON: 'is-applied',
     CHECKED: 'checked',
 } as const;
 
@@ -95,6 +97,12 @@ export const STORAGE_KEYS = {
     LIST_WIDTH: 'enhanced_list_width',
     CONTROLLER_CONFIG: 'enhanced_controller_config',
     HUB_DISMISSED_DEFAULTS: 'hubDismissedDefaults',
+    DEFAULT_ADDONS_SEEDED: 'imberioDefaultAddonsSeeded',
+    WINDOW_CONTROLS_STYLE: 'windowControlsStyle',
+    SKIP_INTRO_ENABLED: 'enhanced_skip_intro_enabled',
+    CAST_XRAY_ENABLED: 'enhanced_cast_xray_enabled',
+    CAST_XRAY_PAUSE_STRIP: 'enhanced_cast_xray_pause_strip',
+    AUTO_STAGE_UPDATE_ON_QUIT: 'autoStageUpdateOnQuit',
 } as const;
 
 /** Maps a player name to its custom-path storage key. */
@@ -124,6 +132,7 @@ export const IPC_CHANNELS = {
     SET_CLOSE_TO_TRAY: 'set-close-to-tray',
     GET_CLOSE_TO_TRAY: 'get-close-to-tray',
     SET_ESC_EXIT_FULLSCREEN: 'set-esc-exit-fullscreen',
+    EXIT_FULLSCREEN: 'exit-fullscreen',
     EXTERNAL_PLAYER_POSITION: 'external-player-position',
     EXTERNAL_PLAYER_CLOSED: 'external-player-closed',
     SET_TRANSPARENCY: 'set-transparency',
@@ -152,6 +161,16 @@ export const IPC_CHANNELS = {
     DELETE_DOWNLOADED: 'delete-downloaded',
     GET_LIBRARY_SERVER_URL: 'get-library-server-url',
     DOWNLOAD_PROGRESS: 'download-progress',
+    PRELOAD_GET_PREFS: 'preload-get-prefs',
+    PRELOAD_SET_PREFS: 'preload-set-prefs',
+    PRELOAD_GET_STATUS: 'preload-get-status',
+    PRELOAD_STATUS_CHANGED: 'preload-status-changed',
+    PRELOAD_UPDATE_CONTEXT: 'preload-update-context',
+    PRELOAD_LOAD_HINT: 'preload-load-hint',
+    PRELOAD_TRIGGER_NEXT: 'preload-trigger-next',
+    PRELOAD_MARK_WATCHED: 'preload-mark-watched',
+    PRELOAD_CLEAR_CACHE: 'preload-clear-cache',
+    PRELOAD_GET_CACHE_INFO: 'preload-get-cache-info',
     CONTROLLER_SET_ENABLED: 'controller-set-enabled',
     CONTROLLER_GET_CONNECTED: 'controller-get-connected',
     CONTROLLER_EVENT: 'controller-event',
@@ -169,8 +188,16 @@ export const IPC_CHANNELS = {
     UPDATE_GET_RUNTIME_INFO: 'update-get-runtime-info',
     UPDATE_GET_LAST_RESULT: 'update-get-last-result',
     UPDATE_APPLY: 'update-apply',
+    UPDATE_STAGE_ON_QUIT: 'update-stage-on-quit',
+    UPDATE_GET_STAGED: 'update-get-staged',
+    UPDATE_CANCEL_STAGED: 'update-cancel-staged',
     RELOAD_APP_CLEAN: 'reload-app-clean',
     OAUTH_AUTHORIZE: 'oauth-authorize',
+    NAVIGATE_ROUTE: 'imberio-navigate-route',
+    MEDIA_SESSION_UPDATE: 'imberio-media-session-update',
+    MEDIA_CONTROL_ACTION: 'imberio-media-control-action',
+    CACHE_GET_INFO: 'imberio-cache-get-info',
+    CACHE_CLEAR: 'imberio-cache-clear',
 } as const;
 
 // File extensions for mods
@@ -184,7 +211,6 @@ export const FILE_EXTENSIONS = {
 export const URLS = {
     STREMIO_WEB: 'https://web.stremio.com/',
     STREMIO_WEB_ADD_ADDON: 'https://web.stremio.com/#/addons?addon=',
-    REGISTRY: 'https://raw.githubusercontent.com/REVENGE977/stremio-enhanced-registry/refs/heads/main/registry.json',
     CUSTOM_HUB_REGISTRY: CHANNEL.customHubRegistry,
     CUSTOM_HUB_REPO: CHANNEL.customHubRepo,
     VERSION_CHECK: CHANNEL.versionCheck,
@@ -197,7 +223,7 @@ export const URLS = {
 } as const;
 
 // server.js (Stremio streaming server) Download URL
-export const SERVER_JS_URL = "https://dl.strem.io/server/v4.20.17/desktop/server.js";
+export const SERVER_JS_URL = "https://dl.strem.io/server/v4.25.2/desktop/server.js";
 
 // FFmpeg Download URLs
 export const FFMPEG_URLS = {
@@ -275,8 +301,15 @@ export const ENHANCED_API = {
         SET_CHAPTER_MARKERS: 'mpv-set-chapter-markers',
         SET_FRAME_INTERPOLATION: 'mpv-set-frame-interpolation',
         SET_ASPECT_RATIO: 'mpv-set-aspect-ratio',
+        SET_AUDIO_MODE: 'mpv-set-audio-mode',
         SET_SUB_SCALE: 'mpv-set-sub-scale',
         SET_SUB_SIZE_STEP: 'mpv-set-sub-size-step',
+        SET_SUB_FONT: 'mpv-set-sub-font',
+        SET_SUB_FONT_OVERRIDE_ASS: 'mpv-set-sub-font-override-ass',
+        GET_SYSTEM_FONTS: 'mpv-get-system-fonts',
+        GET_SUBTITLE_SYNC_DATA: 'mpv-get-subtitle-sync-data',
+        APPLY_SUBTITLE_DELAY: 'mpv-apply-subtitle-delay',
+        FETCH_SUBTITLE_CUES: 'mpv-fetch-subtitle-cues',
         SET_MPV_CONFIG_LOCATION: 'mpv-set-config-location',
         BROWSE_MPV_CONFIG_FILE: 'mpv-browse-config-file',
         REQUEST_THUMBNAIL: 'mpv-request-thumbnail',

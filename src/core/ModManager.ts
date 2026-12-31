@@ -1,6 +1,7 @@
+import { createHash } from "crypto";
 import { readFileSync, writeFileSync, readdirSync, renameSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
 import { shell } from "electron";
-import { basename, join } from "path";
+import { basename, isAbsolute, join, relative, resolve } from "path";
 import Properties from "./Properties";
 import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
@@ -40,22 +41,46 @@ class ModManager {
     private static lastCommitCheckAt = 0;
     private static commitShaInFlight: Promise<string | null> | null = null;
 
+    private static resolveSafeModPath(fileName: string, type: "plugin" | "theme"): string | null {
+        const expectedExt = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+        if (
+            typeof fileName !== "string" ||
+            fileName.length === 0 ||
+            fileName.includes("\0") ||
+            fileName.includes("/") ||
+            fileName.includes("\\") ||
+            fileName.includes("..") ||
+            !fileName.endsWith(expectedExt)
+        ) {
+            return null;
+        }
+        const base = resolve(type === "plugin" ? Properties.pluginsPath : Properties.themesPath);
+        const candidate = resolve(base, fileName);
+        const rel = relative(base, candidate);
+        if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+        return candidate;
+    }
+
     public static getPluginContent(pluginName: string): string | null {
-        const pluginPath = join(Properties.pluginsPath, pluginName);
-        if (!existsSync(pluginPath)) return null;
+        const pluginPath = this.resolveSafeModPath(pluginName, "plugin");
+        if (!pluginPath || !existsSync(pluginPath)) return null;
         return readFileSync(pluginPath, "utf-8");
     }
 
     public static getInstalledThemes(): string[] {
         const dirPath = Properties.themesPath;
         if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath).filter(f => statSync(join(dirPath, f)).isFile());
+        return readdirSync(dirPath).filter((f) => {
+            try { return statSync(join(dirPath, f)).isFile(); } catch { return false; }
+        });
     }
 
     public static getInstalledPlugins(): string[] {
         const dirPath = Properties.pluginsPath;
         if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath).filter(f => statSync(join(dirPath, f)).isFile());
+        return readdirSync(dirPath).filter((f) => {
+            try { return statSync(join(dirPath, f)).isFile(); } catch { return false; }
+        });
     }
 
     public static isThemeInstalled(fileName: string): boolean {
@@ -94,7 +119,11 @@ class ModManager {
                 if (this.cachedCommitEtag) {
                     headers["If-None-Match"] = this.cachedCommitEtag;
                 }
-                const res = await fetch(URLS.HUB_COMMITS_API, { headers, cache: "no-store" });
+                const res = await fetch(URLS.HUB_COMMITS_API, {
+                    headers,
+                    cache: "no-store",
+                    signal: AbortSignal.timeout(12_000),
+                });
                 if (res.status === 304 && this.cachedCommitSha) {
                     this.lastCommitCheckAt = Date.now();
                     return this.cachedCommitSha;
@@ -147,7 +176,7 @@ class ModManager {
             const targetUrl = this.rewriteHubRawUrl(URLS.CUSTOM_HUB_REGISTRY, sha);
             const sep = targetUrl.includes("?") ? "&" : "?";
             const url = sha ? targetUrl : `${targetUrl}${sep}_t=${Date.now()}`;
-            const response = await fetch(url, { cache: "no-store" });
+            const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
             if (!response.ok) return { plugins: [], themes: [] };
             const data = await response.json();
             const rewriteEntry = (entry: Record<string, unknown>) => {
@@ -171,37 +200,12 @@ class ModManager {
     }
 
     public static async fetchMods(commitSha?: string | null): Promise<{ plugins: unknown[]; themes: unknown[] }> {
-        const [hubResult, officialResult] = await Promise.allSettled([
-            this.fetchCustomHubMods(commitSha),
-            fetch(URLS.REGISTRY, { cache: "no-store" }).then((r) => {
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                return r.json();
-            }),
-        ]);
+        // Strictly use iiMBdr's official iMBerio Hub registry only (no third-party upstream registry plugins)
+        return this.fetchCustomHubMods(commitSha);
+    }
 
-        const hubData = hubResult.status === "fulfilled" ? hubResult.value : { plugins: [], themes: [] };
-        const officialRaw = officialResult.status === "fulfilled" ? officialResult.value : { plugins: [], themes: [] };
-
-        const mergeLists = (hubItems: unknown[], officialItems: unknown[]): unknown[] => {
-            const seen = new Set<string>();
-            const merged: unknown[] = [];
-            for (const item of [...hubItems, ...officialItems]) {
-                const mod = item as { download?: string; name?: string };
-                const key = (mod?.download ? Helpers.getFileNameFromUrl(mod.download) : mod?.name || "").toLowerCase();
-                if (key && seen.has(key)) continue;
-                if (key) seen.add(key);
-                merged.push(item);
-            }
-            return merged;
-        };
-
-        const officialPlugins = Array.isArray(officialRaw?.plugins) ? officialRaw.plugins : [];
-        const officialThemes = Array.isArray(officialRaw?.themes) ? officialRaw.themes : [];
-
-        return {
-            plugins: mergeLists(hubData.plugins, officialPlugins),
-            themes: mergeLists(hubData.themes, officialThemes),
-        };
+    private static computeNormalizedSha256(text: string): string {
+        return createHash("sha256").update(text.replace(/\r\n/g, "\n"), "utf8").digest("hex");
     }
 
     private static isSafeHttpUrl(rawUrl: string): boolean {
@@ -213,14 +217,14 @@ class ModManager {
         }
     }
 
-    public static async downloadMod(modLink: string, type: "plugin" | "theme"): Promise<string> {
+    public static async downloadMod(modLink: string, type: "plugin" | "theme", expectedSha256?: string): Promise<string> {
         if (!this.isSafeHttpUrl(modLink)) {
             throw new Error(`Disallowed mod download URL protocol: ${modLink}`);
         }
         const sha = HUB_RAW_REGEX.test(modLink) ? await this.resolveHubCommitSha(false) : null;
         const resolvedUrl = this.rewriteHubRawUrl(modLink, sha);
         this.logger.info(`Downloading ${type} from: ${resolvedUrl}`);
-        const response = await fetch(resolvedUrl, { cache: "no-store" });
+        const response = await fetch(resolvedUrl, { cache: "no-store", signal: AbortSignal.timeout(30_000) });
         if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
 
         const saveDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
@@ -235,6 +239,12 @@ class ModManager {
         const tmpPath = `${filePath}.tmp-${Date.now()}`;
 
         const buffer = Buffer.from(await response.arrayBuffer());
+        if (typeof expectedSha256 === "string" && /^[0-9a-f]{64}$/i.test(expectedSha256)) {
+            const actual = this.computeNormalizedSha256(buffer.toString("utf8"));
+            if (actual.toLowerCase() !== expectedSha256.toLowerCase()) {
+                throw new Error(`SHA-256 checksum mismatch for ${filename}`);
+            }
+        }
         try {
             writeFileSync(tmpPath, buffer);
             renameSync(tmpPath, filePath);
@@ -250,7 +260,11 @@ class ModManager {
     }
 
     public static deleteModFile(fileName: string, type: "plugin" | "theme"): void {
-        const targetPath = join(type === "plugin" ? Properties.pluginsPath : Properties.themesPath, fileName);
+        const targetPath = this.resolveSafeModPath(fileName, type);
+        if (!targetPath) {
+            this.logger.warn(`Blocked unsafe ${type} delete filename: ${String(fileName)}`);
+            return;
+        }
         if (existsSync(targetPath)) {
             unlinkSync(targetPath);
             this.logger.info(`Deleted ${type} file: ${fileName}`);
@@ -258,9 +272,13 @@ class ModManager {
     }
 
     public static saveModFile(fileName: string, type: "plugin" | "theme", content: string): void {
+        const targetPath = this.resolveSafeModPath(fileName, type);
+        if (!targetPath) {
+            this.logger.warn(`Blocked unsafe ${type} save filename: ${String(fileName)}`);
+            return;
+        }
         const dir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
         if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-        const targetPath = join(dir, fileName);
         const tmpPath = `${targetPath}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         try {
             writeFileSync(tmpPath, content, 'utf-8');
@@ -279,8 +297,8 @@ class ModManager {
         registryPluginsMap?: Map<string, RegistryMetaData>
     ): Promise<PluginUpdateCheckResult | null> {
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
-        const itemPath = join(type === "theme" ? Properties.themesPath : Properties.pluginsPath, itemFile);
-
+        const itemPath = this.resolveSafeModPath(itemFile, type);
+        if (!itemPath) return null;
         const installedMetaData = ExtractMetaData.extractMetadataFromFile(itemPath) as MetaData | null;
         if (!installedMetaData) return null;
 
@@ -295,13 +313,30 @@ class ModManager {
             return null;
         }
 
+        if (
+            registryEntry?.version &&
+            registryEntry?.sha256 &&
+            /^[0-9a-f]{64}$/i.test(registryEntry.sha256) &&
+            HUB_RAW_REGEX.test(rawUpdateUrl) &&
+            !Helpers.isNewerVersion(registryEntry.version, installedMetaData.version)
+        ) {
+            try {
+                const localHash = this.computeNormalizedSha256(readFileSync(itemPath, "utf8"));
+                if (localHash.toLowerCase() === registryEntry.sha256.toLowerCase()) {
+                    return { hasUpdate: false, installedMetaData };
+                }
+            } catch {
+                // Fall through to remote fetch if local read fails
+            }
+        }
+
         const resolvedUrl = this.rewriteHubRawUrl(rawUpdateUrl, commitSha);
         const fetchUrl = resolvedUrl !== rawUpdateUrl
             ? resolvedUrl
             : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}_t=${Date.now()}`;
 
         try {
-            const request = await fetch(fetchUrl, { cache: "no-store" });
+            const request = await fetch(fetchUrl, { cache: "no-store", signal: AbortSignal.timeout(12_000) });
             if (request.status !== 200) return null;
 
             const responseText = await request.text();
@@ -312,12 +347,29 @@ class ModManager {
                 return null;
             }
 
+            if (
+                registryEntry?.sha256 &&
+                /^[0-9a-f]{64}$/i.test(registryEntry.sha256) &&
+                registryEntry.version === extractedMetaData.version &&
+                HUB_RAW_REGEX.test(rawUpdateUrl)
+            ) {
+                const actualHash = this.computeNormalizedSha256(responseText);
+                if (actualHash.toLowerCase() !== registryEntry.sha256.toLowerCase()) {
+                    this.logger.warn(`Blocked ${type} update for ${itemFile}: SHA-256 mismatch with hub registry.`);
+                    return null;
+                }
+            }
+
             if (Helpers.isNewerVersion(extractedMetaData.version, installedMetaData.version)) {
                 this.logger.info(`New update found for ${type} ${installedMetaData.name} (v${installedMetaData.version} -> v${extractedMetaData.version})`);
 
                 let registryVersion: string | null = null;
                 if (type === "plugin") {
-                    registryVersion = registryEntry?.version ?? (registryPluginsMap ? null : await this.getRegistryPluginVersion(itemFile, commitSha));
+                    try {
+                        registryVersion = registryEntry?.version ?? (registryPluginsMap ? null : await this.getRegistryPluginVersion(itemFile, commitSha));
+                    } catch {
+                        registryVersion = null;
+                    }
                 }
 
                 return {
