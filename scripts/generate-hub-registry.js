@@ -17,7 +17,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const REPO_SLUG = process.env.GITHUB_REPOSITORY || "iiMBdr/stremio-enhanced";
+const REPO_SLUG = process.env.GITHUB_REPOSITORY || "iiMBdr/iMBerio";
 const BRANCH = process.env.HUB_BRANCH || "main";
 const ROOT = path.resolve(__dirname, "..");
 const HUB_DIR = path.join(ROOT, "hub");

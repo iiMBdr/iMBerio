@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default true
  * @changelog Fixed Stremio v5 localStorage library detection for Trakt sync/unwatch, fixed Detail Trakt Status popover anchoring, ensured popover host stays attached, and hardened watch-picker reliability.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
 (function () {

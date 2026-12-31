@@ -3,10 +3,10 @@
  * @description Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.
  * @version 1.1.1
  * @author iiMBdr
- * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalogs.png
+ * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/board-catalogs.png
  * @default false
  * @changelog Kept Popular visible in Discover (with all genres) and Search working when Popular is hidden from the Home Board.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogs.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/BoardCatalogs.plugin.js
  */
 
 (function () {

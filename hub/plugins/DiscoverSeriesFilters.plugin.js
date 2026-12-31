@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default true
  * @changelog Fixed infinite listbox re-render loop that broke clicking/scrolling the Seasons dropdown, hid Trakt Recommendations from Discover's second dropdown, and auto-switched New/2026 to Genre when filtering multi-season shows.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesFilters.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js
  */
 
 (function () {

@@ -1,7 +1,7 @@
 /**
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
  * @version 2.1.2
  * @author LogicalKarma & iiMBdr
  * @default true

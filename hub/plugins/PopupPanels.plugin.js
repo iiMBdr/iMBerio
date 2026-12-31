@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default false
  * @changelog Instant clean unload when disabled in Plugins, coalesced route observer updates, and faster background scroll snapshotting.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/PopupPanels.plugin.js
  */
 
 (function () {

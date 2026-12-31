@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default true
  * @changelog Instant clean unload when disabled in Plugins and route-scoped MutationObserver (zero overhead outside Addons page).
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/AddonToggle.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AddonToggle.plugin.js
  */
 
 (function () {

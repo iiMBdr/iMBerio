@@ -178,7 +178,7 @@ function runFinalize(opts) {
 	const meta = JSON.parse(fs.readFileSync(META_PATH, 'utf8'));
 	const unpackedDir = path.resolve(ROOT, opts['unpacked-dir'] || 'release-builds/win-unpacked');
 	const artifactsDir = path.resolve(ROOT, opts['artifacts-dir'] || 'release-artifacts');
-	const repo = opts.repo || process.env.GITHUB_REPOSITORY || 'iiMBdr/stremio-enhanced';
+	const repo = opts.repo || process.env.GITHUB_REPOSITORY || 'iiMBdr/iMBerio';
 	const arch = opts.arch || 'x64';
 	const targetKey = opts.target || `win32-${arch}`;
 	const notesFile = opts['notes-file'] ? path.resolve(ROOT, opts['notes-file']) : null;
