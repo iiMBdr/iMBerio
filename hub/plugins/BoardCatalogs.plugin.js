@@ -1,10 +1,11 @@
 /**
  * @name Board Catalogs
  * @description Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.
- * @version 1.0.0
+ * @version 1.1.0
  * @author iiMBdr
+ * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalogs.png
  * @default false
- * @changelog Initial release: native Stremio Board & Spotlight catalog manager synced directly with your Stremio account.
+ * @changelog Replaced up/down arrows with smooth animated drag-and-drop reordering and enforced your exact custom row order on the Home Board.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogs.plugin.js
  */
 
@@ -20,6 +21,7 @@
     const CINEMETA_ID = "com.linvo.cinemeta";
     const STREMIO_API = "https://api.strem.io/api";
     const ORIGINALS_KEY = "imberio_board_catalogs_originals_v1";
+    const ORDER_KEY = "imberio_board_catalogs_order_v1";
 
     const HOST_ID = "imberio-bc-modal-host";
     const ROW_ID = "imberio-bc-settings-row";
@@ -656,6 +658,8 @@
             }, spotlightMode);
 
             await loadDraftState();
+            saveBoardRowOrderFromDraft();
+            applyBoardRowOrderNow();
             const totalActive = countDraftActiveRows();
             modalStatus = {
                 type: "ok",
@@ -985,7 +989,7 @@
             .mini-btn.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.18); border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }
             .mini-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-            .row-list { display: flex; flex-direction: column; gap: 7px; }
+            .row-list { display: flex; flex-direction: column; gap: 7px; position: relative; }
             .row-card {
                 display: flex;
                 align-items: center;
@@ -995,14 +999,49 @@
                 border-radius: 13px;
                 background: rgba(255, 255, 255, 0.04);
                 border: 1px solid rgba(255, 255, 255, 0.075);
-                transition: border-color 150ms ease, background 150ms ease, opacity 150ms ease;
+                transition: border-color 150ms ease, background 150ms ease, opacity 150ms ease, box-shadow 150ms ease;
+                cursor: grab;
+                user-select: none;
+                touch-action: none;
             }
+            .row-card:active { cursor: grabbing; }
             .row-card.on {
                 background: rgba(123, 91, 245, 0.09);
                 border-color: rgba(167, 139, 250, 0.28);
             }
             .row-card.off { opacity: 0.62; }
             .row-card:hover { opacity: 1; border-color: rgba(167, 139, 250, 0.38); }
+            .row-card.bc-placeholder {
+                opacity: 0.25 !important;
+                background: rgba(123, 91, 245, 0.08) !important;
+                border: 1.5px dashed rgba(167, 139, 250, 0.6) !important;
+                box-shadow: none !important;
+            }
+            .row-card.bc-drag-ghost {
+                position: fixed !important;
+                z-index: 2147483600 !important;
+                pointer-events: none !important;
+                opacity: 0.98 !important;
+                background: #1b1736 !important;
+                border: 1.5px solid rgba(167, 139, 250, 0.85) !important;
+                box-shadow: 0 20px 48px rgba(0, 0, 0, 0.68), 0 0 24px rgba(123, 91, 245, 0.42) !important;
+                transform: scale(1.025);
+                transition: box-shadow 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+                will-change: transform, top;
+            }
+
+            .drag-handle {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 18px;
+                height: 24px;
+                color: rgba(255, 255, 255, 0.34);
+                flex: none;
+                cursor: grab;
+                transition: color 140ms ease;
+            }
+            .row-card:hover .drag-handle { color: rgba(196, 181, 253, 0.85); }
 
             .row-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
             .dot {
@@ -1121,8 +1160,15 @@
                     .map((r, rIdx) => {
                         const typeCls = r.type === "series" ? "series" : r.type === "movie" ? "movie" : r.type === "anime" ? "anime" : "";
                         return `
-                            <div class="row-card ${r.enabled ? "on" : "off"}">
+                            <div class="row-card ${r.enabled ? "on" : "off"}" data-bc-drag-row="1" data-bc-gi="${gIdx}" data-bc-ri="${rIdx}" data-bc-key="${escapeHtml(r.key)}">
                                 <div class="row-left">
+                                    <span class="drag-handle" title="Drag to reorder">
+                                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                            <circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/>
+                                            <circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/>
+                                            <circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/>
+                                        </svg>
+                                    </span>
                                     <span class="dot ${r.enabled ? "on" : ""}"></span>
                                     <div class="row-info">
                                         <div class="row-name-line">
@@ -1133,10 +1179,6 @@
                                     </div>
                                 </div>
                                 <div class="row-right">
-                                    <div class="order-btns">
-                                        <button type="button" class="ord-btn" data-bc-move-row="${gIdx}:${rIdx}:-1" ${rIdx === 0 || modalBusy ? "disabled" : ""} title="Move up">▲</button>
-                                        <button type="button" class="ord-btn" data-bc-move-row="${gIdx}:${rIdx}:1" ${rIdx === g.rows.length - 1 || modalBusy ? "disabled" : ""} title="Move down">▼</button>
-                                    </div>
                                     <button type="button" class="sw ${r.enabled ? "on" : ""}" data-bc-toggle-row="${gIdx}:${rIdx}" ${modalBusy ? "disabled" : ""} title="${r.enabled ? "Hide from Board & Spotlight" : "Show on Board & Spotlight"}"></button>
                                 </div>
                             </div>
@@ -1334,6 +1376,148 @@
         }
 
         const dialog = shadow.getElementById("bc-dialog");
+        // Smooth FLIP Pointer-Events Drag & Drop for catalog rows
+        dialog?.addEventListener("pointerdown", (e) => {
+            if (modalBusy || e.button !== 0) return;
+            const target = e.target;
+            if (!target || typeof target.closest !== "function") return;
+            if (target.closest("button, input, a, .sw")) return;
+
+            const card = target.closest('[data-bc-drag-row="1"]');
+            if (!card) return;
+            const list = card.parentElement;
+            if (!list) return;
+
+            const gi = Number(card.getAttribute("data-bc-gi"));
+            const group = draftAddons[gi];
+            if (!group || group.rows.length < 2) return;
+
+            const startX = e.clientX;
+            const startY = e.clientY;
+            let dragging = false;
+            let ghost = null;
+            let originRect = null;
+            let currentIdx = Array.from(list.children).indexOf(card);
+            let movedOrder = false;
+
+            const startDrag = () => {
+                dragging = true;
+                originRect = card.getBoundingClientRect();
+                ghost = card.cloneNode(true);
+                ghost.classList.add("bc-drag-ghost");
+                ghost.style.left = `${originRect.left}px`;
+                ghost.style.top = `${originRect.top}px`;
+                ghost.style.width = `${originRect.width}px`;
+                ghost.style.height = `${originRect.height}px`;
+                shadow.appendChild(ghost);
+                card.classList.add("bc-placeholder");
+            };
+
+            const animateSwap = (nextIdx) => {
+                const siblings = Array.from(list.children);
+                const beforeRects = new Map();
+                for (const el of siblings) {
+                    if (el !== card) beforeRects.set(el, el.getBoundingClientRect());
+                }
+
+                // Move in data array
+                const [item] = group.rows.splice(currentIdx, 1);
+                group.rows.splice(nextIdx, 0, item);
+
+                // Move in DOM
+                const refNode = nextIdx > currentIdx ? siblings[nextIdx].nextSibling : siblings[nextIdx];
+                list.insertBefore(card, refNode);
+                currentIdx = nextIdx;
+                movedOrder = true;
+
+                // Update data-bc-ri attributes on DOM rows
+                const updatedChildren = Array.from(list.children);
+                updatedChildren.forEach((el, idx) => {
+                    el.setAttribute("data-bc-ri", String(idx));
+                    const sw = el.querySelector("[data-bc-toggle-row]");
+                    if (sw) sw.setAttribute("data-bc-toggle-row", `${gi}:${idx}`);
+                });
+
+                // FLIP animate displaced siblings smoothly!
+                for (const el of updatedChildren) {
+                    if (el === card) continue;
+                    const before = beforeRects.get(el);
+                    if (!before) continue;
+                    const after = el.getBoundingClientRect();
+                    const dy = before.top - after.top;
+                    if (Math.abs(dy) > 0.5) {
+                        el.style.transition = "none";
+                        el.style.transform = `translate3d(0, ${dy}px, 0)`;
+                        void el.offsetHeight;
+                        el.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+                        el.style.transform = "translate3d(0, 0, 0)";
+                    }
+                }
+            };
+
+            const onPointerMove = (ev) => {
+                const dx = ev.clientX - startX;
+                const dy = ev.clientY - startY;
+                if (!dragging) {
+                    if (Math.hypot(dx, dy) < 5) return;
+                    startDrag();
+                }
+                ev.preventDefault();
+                if (ghost && originRect) {
+                    ghost.style.top = `${originRect.top + dy}px`;
+                    const ghostMidY = originRect.top + dy + originRect.height / 2;
+                    const siblings = Array.from(list.children);
+                    for (let idx = 0; idx < siblings.length; idx++) {
+                        if (idx === currentIdx) continue;
+                        const r = siblings[idx].getBoundingClientRect();
+                        const mid = r.top + r.height / 2;
+                        if (idx < currentIdx && ghostMidY < mid) {
+                            animateSwap(idx);
+                            break;
+                        }
+                        if (idx > currentIdx && ghostMidY > mid) {
+                            animateSwap(idx);
+                            break;
+                        }
+                    }
+                }
+            };
+
+            const finishDrag = () => {
+                window.removeEventListener("pointermove", onPointerMove, true);
+                window.removeEventListener("pointerup", finishDrag, true);
+                window.removeEventListener("pointercancel", finishDrag, true);
+                if (!dragging) return;
+
+                const finalRect = card.getBoundingClientRect();
+                if (ghost) {
+                    ghost.style.transition = "top 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms ease, box-shadow 180ms ease";
+                    ghost.style.top = `${finalRect.top}px`;
+                    ghost.style.transform = "scale(1)";
+                    ghost.style.boxShadow = "0 4px 12px rgba(0,0,0,0.3)";
+                    setTimeout(() => {
+                        ghost?.remove();
+                        card.classList.remove("bc-placeholder");
+                        if (movedOrder) {
+                            dirty = true;
+                            modalStatus = null;
+                            const applyBtn = shadow.querySelector("[data-bc-apply]");
+                            if (applyBtn) {
+                                applyBtn.disabled = false;
+                                applyBtn.textContent = "Apply & Sync";
+                            }
+                        }
+                    }, 185);
+                } else {
+                    card.classList.remove("bc-placeholder");
+                }
+            };
+
+            window.addEventListener("pointermove", onPointerMove, true);
+            window.addEventListener("pointerup", finishDrag, true);
+            window.addEventListener("pointercancel", finishDrag, true);
+        });
+
         dialog?.addEventListener("click", (e) => {
             const target = e.target;
             if (!target || typeof target.closest !== "function") return;
@@ -1614,12 +1798,100 @@
         }
     }
 
+    // ========================================================================
+    // EXACT HOME BOARD ROW ORDER ENFORCEMENT
+    // ========================================================================
+    function normalizeRowTitle(str) {
+        return String(str || "")
+            .toLowerCase()
+            .replace(/[–—-]/g, "-")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    function saveBoardRowOrderFromDraft() {
+        try {
+            const orderedLabels = [];
+            for (const g of draftAddons) {
+                for (const r of g.rows) {
+                    if (r.enabled && r.label) {
+                        orderedLabels.push(normalizeRowTitle(r.label));
+                    }
+                }
+            }
+            localStorage.setItem(ORDER_KEY, JSON.stringify(orderedLabels));
+        } catch {}
+    }
+
+    function getSavedBoardRowOrder() {
+        try {
+            const raw = localStorage.getItem(ORDER_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.length) return parsed;
+            }
+        } catch {}
+        return [];
+    }
+
+    function applyBoardRowOrderNow() {
+        if (!alive) return;
+        const hash = (location.hash || "").split("?")[0].toLowerCase();
+        if (hash !== "" && hash !== "#" && hash !== "#/" && hash !== "#/board") return;
+
+        const savedOrder = getSavedBoardRowOrder();
+        if (!savedOrder.length) return;
+
+        const boardRows = Array.from(document.querySelectorAll('[class*="board-row-"]'));
+        if (!boardRows.length) return;
+
+        const parent = boardRows[0].parentElement;
+        if (parent) {
+            const cs = window.getComputedStyle(parent);
+            if (cs.display !== "flex" || cs.flexDirection !== "column") {
+                parent.style.setProperty("display", "flex", "important");
+                parent.style.setProperty("flex-direction", "column", "important");
+            }
+            // Keep Spotlight & Continue Watching always pinned above catalog rows
+            Array.from(parent.children).forEach((child) => {
+                if (!(child instanceof HTMLElement)) return;
+                const cls = typeof child.className === "string" ? child.className : "";
+                if (child.id === "imberio-cw-spotlight-host" || /spotlight-/i.test(cls)) {
+                    child.style.order = "-200";
+                } else if (/continue-watching-/i.test(cls)) {
+                    child.style.order = "-100";
+                }
+            });
+        }
+
+        boardRows.forEach((row, naturalIdx) => {
+            if (!(row instanceof HTMLElement)) return;
+            const cls = typeof row.className === "string" ? row.className : "";
+            if (/continue-watching-/i.test(cls)) {
+                row.style.order = "-100";
+                return;
+            }
+            const titleEl = row.querySelector('[class*="title-"]');
+            const titleNorm = normalizeRowTitle(titleEl ? titleEl.textContent : "");
+            if (!titleNorm) return;
+
+            let matchIdx = savedOrder.indexOf(titleNorm);
+            if (matchIdx === -1) {
+                // Fallback loose match (e.g. "new - movie" vs "new movie")
+                const stripped = titleNorm.replace(/\s*-\s*/g, " ");
+                matchIdx = savedOrder.findIndex((s) => s.replace(/\s*-\s*/g, " ") === stripped);
+            }
+            row.style.order = matchIdx >= 0 ? String(matchIdx + 1) : String(500 + naturalIdx);
+        });
+    }
+
     function scheduleSync(delay = 60) {
         if (!alive) return;
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
             syncTimer = null;
             injectIntoSettingsBoard();
+            applyBoardRowOrderNow();
         }, delay);
     }
 
@@ -1656,12 +1928,22 @@
 
     observer = new MutationObserver(() => {
         if (!alive) return;
-        if ((location.hash || "").toLowerCase().startsWith("#/settings")) {
-            scheduleSync(80);
+        const h = (location.hash || "").split("?")[0].toLowerCase();
+        if (h.startsWith("#/settings") || h === "" || h === "#" || h === "#/" || h === "#/board") {
+            scheduleSync(60);
         }
     });
     if (document.body) {
         observer.observe(document.body, { childList: true, subtree: true });
+    }
+    // Sync initial order from live Cinemeta/addons if not yet stored in localStorage
+    if (!getSavedBoardRowOrder().length) {
+        loadDraftState().then(() => {
+            if (draftAddons.length) {
+                saveBoardRowOrderFromDraft();
+                applyBoardRowOrderNow();
+            }
+        }).catch(() => {});
     }
     scheduleSync(120);
 })();
