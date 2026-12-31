@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.1
+ * @version 3.4.2
  * @author iiMBdr
  * @default true
- * @changelog Added All (first), Shows, Movies, Anime, and Cartoons smart tier list tabs with automatic Cinemeta/Trakt Anime & Cartoon detection, showing tabs only for categories present in each tier (hiding all tabs when a tier has only one category).
+ * @changelog Added a Season & Episode progress picker when marking a series as watched so you can either mark the entire show complete or pick the exact season and episode you reached.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -3346,6 +3346,186 @@
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
         return totalAired;
+    }
+
+    const showSeasonsPickerCache = new Map(); // imdb -> { ts, seasons }
+
+    async function fetchShowSeasonsForPicker(imdb, rawId = "") {
+        const key = String(imdb || rawId || "").trim().toLowerCase();
+        if (!key) return [];
+        const cached = showSeasonsPickerCache.get(key);
+        if (cached && Date.now() - cached.ts < 10 * 60 * 1000 && cached.seasons.length) {
+            return cached.seasons;
+        }
+        const nowMs = Date.now();
+        let seasons = [];
+
+        if (imdb && isTraktConnected()) {
+            try {
+                const raw = await traktFetch(`/shows/${encodeURIComponent(imdb)}/seasons?extended=episodes`);
+                if (Array.isArray(raw)) {
+                    for (const s of raw) {
+                        const sNum = Number(s?.number ?? 0);
+                        if (sNum <= 0 || !Array.isArray(s.episodes)) continue;
+                        const eps = [];
+                        for (const ep of s.episodes) {
+                            const epNum = Number(ep?.number ?? 0);
+                            if (epNum <= 0) continue;
+                            if (ep.first_aired) {
+                                const airMs = new Date(ep.first_aired).getTime();
+                                if (!Number.isNaN(airMs) && airMs > nowMs) continue;
+                            }
+                            eps.push({ number: epNum, title: String(ep.title || "").trim() });
+                        }
+                        eps.sort((a, b) => a.number - b.number);
+                        if (eps.length) seasons.push({ number: sNum, episodes: eps });
+                    }
+                    seasons.sort((a, b) => a.number - b.number);
+                }
+            } catch {}
+        }
+
+        if (!seasons.length) {
+            const lookupId = imdb || rawId;
+            if (lookupId) {
+                try {
+                    const res = await fetch(`https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(lookupId)}.json`);
+                    if (res.ok) {
+                        const data = await res.json();
+                        const vids = Array.isArray(data?.meta?.videos) ? data.meta.videos : [];
+                        const bySeason = new Map();
+                        for (const v of vids) {
+                            const sNum = Number(v?.season ?? 0);
+                            const epNum = Number(v?.episode ?? 0);
+                            if (sNum <= 0 || epNum <= 0) continue;
+                            if (v.released) {
+                                const relMs = Date.parse(v.released);
+                                if (!Number.isNaN(relMs) && relMs > nowMs) continue;
+                            }
+                            if (!bySeason.has(sNum)) bySeason.set(sNum, []);
+                            bySeason.get(sNum).push({ number: epNum, title: String(v.name || v.title || "").trim() });
+                        }
+                        seasons = Array.from(bySeason.entries())
+                            .sort((a, b) => a[0] - b[0])
+                            .map(([number, episodes]) => ({
+                                number,
+                                episodes: episodes.sort((a, b) => a.number - b.number),
+                            }));
+                    }
+                } catch {}
+            }
+        }
+
+        if (seasons.length) {
+            showSeasonsPickerCache.set(key, { ts: Date.now(), seasons });
+        }
+        return seasons;
+    }
+
+    async function syncStremioPartialProgress(imdb, rawId, targetSeason, targetEpisode, completed, metaHint = null) {
+        if (completed) {
+            return syncStremioWatchedState(rawId || imdb, "series", true, metaHint);
+        }
+        const stremioId = String(rawId || imdb || "").trim();
+        const stremioCore = getStremioCoreTransport();
+        if (!stremioId || !stremioCore || typeof stremioCore.dispatch !== "function") return false;
+        try {
+            const route = parseDetailRoute();
+            if (route && (route.rawId === stremioId || (imdb && route.imdb === imdb)) && typeof stremioCore.getState === "function") {
+                const md = await stremioCore.getState("meta_details").catch(() => null);
+                const mdMeta = md?.metaItem?.content?.type === "Ready" ? md.metaItem.content.content : null;
+                if (mdMeta && Array.isArray(mdMeta.videos)) {
+                    for (let s = 1; s < targetSeason; s++) {
+                        stremioCore.dispatch({
+                            action: "MetaDetails",
+                            args: { action: "MarkSeasonAsWatched", args: [s, true] },
+                        });
+                    }
+                    for (const v of mdMeta.videos) {
+                        if (Number(v?.season) === targetSeason && Number(v?.episode) >= 1 && Number(v?.episode) <= targetEpisode && v?.id) {
+                            stremioCore.dispatch({
+                                action: "MetaDetails",
+                                args: { action: "MarkVideoAsWatched", args: [v, true] },
+                            });
+                        }
+                    }
+                }
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async function traktMarkShowProgress(imdb, targetSeason, targetEpisode, watchedAt = "now", metaHint = null) {
+        if (!isTraktConnected()) throw new Error("Connect Trakt first");
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing show ID");
+
+        const unhideBody = JSON.stringify({ shows: [{ ids }] });
+        await Promise.allSettled([
+            traktFetch("/users/hidden/dropped/remove", { method: "POST", body: unhideBody }),
+            traktFetch("/users/hidden/progress_watched/remove", { method: "POST", body: unhideBody }),
+            traktFetch("/users/hidden/calendar/remove", { method: "POST", body: unhideBody }),
+        ]);
+
+        const seasons = await fetchShowSeasonsForPicker(imdb, metaHint?.rawId || imdb);
+        const explicitWatchedAt = watchedAt && watchedAt !== "now" ? watchedAt : null;
+        const seasonsPayload = [];
+        let markedCount = 0;
+        let totalAired = 0;
+
+        for (const s of seasons) {
+            totalAired += s.episodes.length;
+            if (s.number > targetSeason) continue;
+            const picked = [];
+            for (const ep of s.episodes) {
+                if (s.number < targetSeason || ep.number <= targetEpisode) {
+                    const entry = { number: ep.number };
+                    if (explicitWatchedAt) entry.watched_at = explicitWatchedAt;
+                    picked.push(entry);
+                }
+            }
+            if (picked.length) {
+                seasonsPayload.push({ number: s.number, episodes: picked });
+                markedCount += picked.length;
+            }
+        }
+
+        if (!seasonsPayload.length) {
+            throw new Error("No aired episodes found up to that point");
+        }
+
+        await traktFetch("/sync/history", {
+            method: "POST",
+            body: JSON.stringify({ shows: [{ ids, seasons: seasonsPayload }] }),
+        });
+
+        const completed = totalAired > 0 && markedCount >= totalAired;
+        droppedShows.delete(imdb);
+        hiddenShows.delete(imdb);
+        saveDroppedShows();
+        saveHiddenShows();
+
+        const showObj = state.shows.find((x) => x.imdb === imdb);
+        if (showObj) {
+            showObj.dropped = false;
+            showObj.airedEpisodes = Math.max(Number(showObj.airedEpisodes || 0), totalAired);
+            showObj.watchedEpisodes = Math.max(Number(showObj.watchedEpisodes || 0), markedCount);
+        }
+        detailLiveStatusCache.set(imdb, {
+            ts: Date.now(),
+            dropped: false,
+            watched: markedCount,
+            aired: totalAired,
+            completed,
+        });
+
+        void syncStremioPartialProgress(imdb, metaHint?.rawId || imdb, targetSeason, targetEpisode, completed, metaHint);
+        render();
+        syncDetailStatusButton();
+        scheduleSoftRefresh(6000);
+        return { markedCount, totalAired, completed };
     }
 
     async function traktMarkShowUnwatched(imdb, metaHint = null) {
@@ -14719,7 +14899,12 @@
         message: "",
         error: "",
         loading: false,
-        dateStep: "", // "" | "movie-watch" | "complete"
+        dateStep: "", // "" | "movie-watch" | "series-scope" | "complete" | "progress"
+        seasonsLoading: false,
+        seasonsList: [],
+        progressOpen: false,
+        progressSeason: 1,
+        progressEpisode: 1,
         customDateOpen: false,
         customDateVal: "",
         customTimeVal: "20:00",
@@ -14733,6 +14918,11 @@
         statusPopState.error = "";
         statusPopState.message = "";
         statusPopState.dateStep = "";
+        statusPopState.seasonsLoading = false;
+        statusPopState.seasonsList = [];
+        statusPopState.progressOpen = false;
+        statusPopState.progressSeason = 1;
+        statusPopState.progressEpisode = 1;
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
         statusPopState.rawId = "";
@@ -14798,6 +14988,22 @@
             else if (t.id === "sp-custom-time") statusPopState.customTimeVal = t.value || "20:00";
         });
 
+        statusPopShadow.addEventListener("change", (e) => {
+            const t = e.target;
+            if (!(t instanceof HTMLSelectElement)) return;
+            if (t.id === "sp-prog-season") {
+                const nextS = Number(t.value) || 1;
+                statusPopState.progressSeason = nextS;
+                const sObj = statusPopState.seasonsList.find((x) => x.number === nextS);
+                const lastEp = sObj && sObj.episodes.length ? sObj.episodes[sObj.episodes.length - 1].number : 1;
+                statusPopState.progressEpisode = lastEp;
+                renderDetailStatusPopover();
+            } else if (t.id === "sp-prog-episode") {
+                statusPopState.progressEpisode = Number(t.value) || 1;
+                renderDetailStatusPopover();
+            }
+        });
+
         statusPopShadow.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
@@ -14816,12 +15022,55 @@
             if (target.closest("[data-sp-date-back]")) {
                 e.stopPropagation();
                 if (statusPopState.busy) return;
+                if (statusPopState.dateStep === "complete" || statusPopState.dateStep === "progress") {
+                    statusPopState.dateStep = "series-scope";
+                    statusPopState.customDateOpen = false;
+                    statusPopState.error = "";
+                    renderDetailStatusPopover();
+                    return;
+                }
                 if (statusPopState.standalonePicker) {
                     closeDetailStatusPopover();
                     return;
                 }
                 statusPopState.dateStep = "";
                 statusPopState.customDateOpen = false;
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-scope-complete]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                statusPopState.dateStep = "complete";
+                statusPopState.customDateOpen = false;
+                statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-scope-progress]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                statusPopState.progressOpen = !statusPopState.progressOpen;
+                statusPopState.error = "";
+                if (statusPopState.progressOpen && !statusPopState.seasonsList.length && !statusPopState.seasonsLoading) {
+                    void loadSeasonsIntoStatusPopover();
+                }
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-progress-next]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                if (!statusPopState.seasonsList.length) {
+                    statusPopState.error = "Still loading episodes for this series…";
+                    renderDetailStatusPopover();
+                    return;
+                }
+                statusPopState.dateStep = "progress";
+                statusPopState.customDateOpen = false;
+                statusPopState.customDateVal = toLocalYMD(new Date());
                 statusPopState.error = "";
                 renderDetailStatusPopover();
                 return;
@@ -14881,14 +15130,18 @@
                 }
 
                 const stepAction = statusPopState.dateStep;
-                const mediaType = stepAction === "complete" ? "series" : "movie";
+                const targetSeason = statusPopState.progressSeason;
+                const targetEpisode = statusPopState.progressEpisode;
+                const mediaType = stepAction === "complete" || stepAction === "progress" ? "series" : "movie";
                 const metaHint = { ...(statusPopState.posterMeta || {}), rawId: rawId || imdb };
                 const titlePrefix = metaHint?.title ? `${metaHint.title} · ` : "";
 
                 // Close popup IMMEDIATELY so scrolling & browsing stay 100% responsive
                 closeDetailStatusPopover();
-                // Sync Stremio right away so Eye icon & checkmarks respond instantaneously
-                void syncStremioWatchedState(rawId || imdb, mediaType, true, metaHint);
+                // Sync Stremio right away for full-watch actions so Eye icon & checkmarks respond instantaneously
+                if (stepAction !== "progress") {
+                    void syncStremioWatchedState(rawId || imdb, mediaType, true, metaHint);
+                }
                 showGlobalTraktToast(`${titlePrefix}Syncing to Trakt & Stremio (${suffix})…`, "info", 2200);
 
                 try {
@@ -14909,6 +15162,15 @@
                     if (stepAction === "complete") {
                         const count = await traktMarkShowCompleted(imdb, watchedAtValue, metaHint);
                         showGlobalTraktToast(`${titlePrefix}Marked ${count} episodes watched (${suffix})`, "success", 3200);
+                    } else if (stepAction === "progress") {
+                        const res = await traktMarkShowProgress(imdb, targetSeason, targetEpisode, watchedAtValue, metaHint);
+                        const sPad = String(targetSeason).padStart(2, "0");
+                        const ePad = String(targetEpisode).padStart(2, "0");
+                        showGlobalTraktToast(
+                            `${titlePrefix}Marked up to S${sPad}E${ePad} (${res.markedCount} eps · ${suffix})`,
+                            "success",
+                            3400
+                        );
                     } else {
                         await traktToggleMovieWatched(imdb, true, watchedAtValue, metaHint);
                         showGlobalTraktToast(`${titlePrefix}Marked watched on Trakt & Stremio (${suffix})`, "success", 2800);
@@ -14930,11 +15192,13 @@
             if (!imdb) return;
 
             if (action === "movie-watch" || action === "complete") {
-                statusPopState.dateStep = action;
+                statusPopState.dateStep = action === "complete" ? "series-scope" : "movie-watch";
+                statusPopState.progressOpen = false;
                 statusPopState.customDateOpen = false;
                 statusPopState.customDateVal = toLocalYMD(new Date());
                 statusPopState.error = "";
                 statusPopState.message = "";
+                if (action === "complete") void loadSeasonsIntoStatusPopover();
                 renderDetailStatusPopover();
                 return;
             }
@@ -15002,7 +15266,13 @@
 
         const busy = Boolean(statusPopState.busy);
         const todayYmd = toLocalYMD(new Date());
-        const isDateStep = Boolean(statusPopState.dateStep && connected);
+        const isScopeStep = Boolean(statusPopState.dateStep === "series-scope" && connected);
+        const isDateStep = Boolean(
+            (statusPopState.dateStep === "movie-watch" ||
+                statusPopState.dateStep === "complete" ||
+                statusPopState.dateStep === "progress") &&
+                connected
+        );
         const wlAction = st.inWatchlist ? "watchlist-remove" : "watchlist-add";
         const wlLabel =
             statusPopState.busy === "watchlist-add"
@@ -15017,9 +15287,88 @@
                     <span class="sp-dot" style="background:#38bdf8"></span>
                     <span>${wlLabel}</span>
                 </button>`;
+
+        let scopeHtml = "";
+        if (isScopeStep) {
+            const seasons = statusPopState.seasonsList || [];
+            const totalAiredEps = seasons.reduce((acc, s) => acc + s.episodes.length, 0);
+            const selSeason = seasons.find((s) => s.number === statusPopState.progressSeason) || seasons[0] || null;
+            const selEps = selSeason ? selSeason.episodes : [];
+            let upToCount = 0;
+            if (selSeason) {
+                for (const s of seasons) {
+                    if (s.number < selSeason.number) upToCount += s.episodes.length;
+                    else if (s.number === selSeason.number) {
+                        upToCount += s.episodes.filter((ep) => ep.number <= statusPopState.progressEpisode).length;
+                    }
+                }
+            }
+            const sPad = String(statusPopState.progressSeason || 1).padStart(2, "0");
+            const ePad = String(statusPopState.progressEpisode || 1).padStart(2, "0");
+
+            scopeHtml = `
+                <button type="button" class="sp-act sp-date-opt" data-sp-scope-complete="1" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#34d399"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">Watched Entire Series (100%)</span>
+                        <span class="sp-opt-sub">${totalAiredEps > 0 ? `All ${totalAiredEps} aired episodes across ${seasons.length} ${seasons.length === 1 ? "season" : "seasons"}` : "Mark every aired episode completed"}</span>
+                    </span>
+                    <span class="sp-chev">›</span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt ${statusPopState.progressOpen ? "is-current" : ""}" data-sp-scope-progress="1" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#a78bfa"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">Watched Up To Episode…</span>
+                        <span class="sp-opt-sub">Pick the Season &amp; Episode you reached</span>
+                    </span>
+                    <span class="sp-chev">${statusPopState.progressOpen ? "⌄" : "›"}</span>
+                </button>
+                ${
+                    statusPopState.progressOpen
+                        ? `<div class="sp-custom-box">
+                            ${
+                                statusPopState.seasonsLoading
+                                    ? `<div class="sp-opt-sub" style="padding:4px 2px;">Loading seasons &amp; episodes…</div>`
+                                    : seasons.length
+                                      ? `<div class="sp-prog-grid">
+                                            <label class="sp-prog-lbl">
+                                                <span>Season</span>
+                                                <select id="sp-prog-season" class="sp-select">
+                                                    ${seasons
+                                                        .map(
+                                                            (s) =>
+                                                                `<option value="${s.number}" ${s.number === statusPopState.progressSeason ? "selected" : ""}>Season ${s.number} (${s.episodes.length} eps)</option>`
+                                                        )
+                                                        .join("")}
+                                                </select>
+                                            </label>
+                                            <label class="sp-prog-lbl">
+                                                <span>Up to Episode</span>
+                                                <select id="sp-prog-episode" class="sp-select">
+                                                    ${selEps
+                                                        .map(
+                                                            (ep) =>
+                                                                `<option value="${ep.number}" ${ep.number === statusPopState.progressEpisode ? "selected" : ""}>E${ep.number}${ep.title ? ` · ${escapeHtml(ep.title.slice(0, 26))}` : ""}</option>`
+                                                        )
+                                                        .join("")}
+                                                </select>
+                                            </label>
+                                        </div>
+                                        <div class="sp-prog-summary">Marks S01E01 → S${sPad}E${ePad} (${upToCount} of ${totalAiredEps} eps)</div>
+                                        <button type="button" class="sp-act primary" data-sp-progress-next="1" ${busy ? "disabled" : ""}>Continue to Watch Date ›</button>`
+                                      : `<div class="sp-opt-sub" style="padding:4px 2px;">Could not load episodes for this series.</div>`
+                            }
+                        </div>`
+                        : ""
+                }
+            `;
+        }
+
         const actionsHtml = !connected
             ? `<button type="button" class="sp-act primary" data-sp-connect="1">Connect Trakt Account</button>`
-            : isDateStep
+            : isScopeStep
+              ? scopeHtml
+              : isDateStep
               ? `
                 <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="now" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#34d399"></span>
@@ -15032,7 +15381,7 @@
                     <span class="sp-dot" style="background:#a78bfa"></span>
                     <span class="sp-opt-txt">
                         <span class="sp-opt-main">${statusPopState.busy === "log:released" ? "Logging…" : "Release Date"}</span>
-                        <span class="sp-opt-sub">${statusPopState.dateStep === "complete" ? "Uses each episode's original air date" : "Uses the movie's release date"}</span>
+                        <span class="sp-opt-sub">${statusPopState.dateStep === "complete" || statusPopState.dateStep === "progress" ? "Uses each episode's original air date" : "Uses the movie's release date"}</span>
                     </span>
                 </button>
                 <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="unknown" ${busy ? "disabled" : ""}>
@@ -15173,6 +15522,18 @@
                 }
                 .sp-date-input:focus { border-color: #a78bfa; }
                 .sp-time-input { flex: 0 0 98px; }
+                .sp-prog-grid { display: flex; flex-direction: column; gap: 7px; }
+                .sp-prog-lbl { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.62); }
+                .sp-select {
+                    width: 100%; height: 34px; padding: 0 10px; border-radius: 10px;
+                    border: 1px solid rgba(255,255,255,0.14); background: rgba(10,8,22,0.85);
+                    color: #fff; font-size: 12.5px; font-family: inherit; outline: none; cursor: pointer;
+                }
+                .sp-select:focus { border-color: #a78bfa; }
+                .sp-prog-summary {
+                    font-size: 11.5px; font-weight: 600; color: #c4b5fd;
+                    padding: 4px 2px 2px;
+                }
                 .sp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
                 .sp-msg { font-size: 11.5px; color: #6ee7b7; padding: 6px 9px; border-radius: 8px; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.3); }
                 .sp-err { font-size: 11.5px; color: #fecaca; padding: 6px 9px; border-radius: 8px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); }
@@ -15180,13 +15541,13 @@
             <div class="sp-card">
                 <div class="sp-hd">
                     <div class="sp-hd-left">
-                        ${isDateStep && !statusPopState.standalonePicker ? `<button type="button" class="sp-back" data-sp-date-back="1">← Back</button>` : ""}
-                        <span class="sp-title">${isDateStep ? "When did you watch it?" : "Trakt Status"}</span>
+                        ${(isDateStep && (!statusPopState.standalonePicker || statusPopState.dateStep === "complete" || statusPopState.dateStep === "progress")) || (isScopeStep && !statusPopState.standalonePicker) ? `<button type="button" class="sp-back" data-sp-date-back="1">← Back</button>` : ""}
+                        <span class="sp-title">${isScopeStep ? "How much did you watch?" : isDateStep ? (statusPopState.dateStep === "progress" ? `When? (S${String(statusPopState.progressSeason).padStart(2, "0")}E${String(statusPopState.progressEpisode).padStart(2, "0")})` : "When did you watch it?") : "Trakt Status"}</span>
                     </div>
                     <button type="button" class="sp-x" data-sp-close="1" data-close="1">✕</button>
                 </div>
                 ${standaloneTitle}
-                ${isDateStep ? "" : `<div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>`}
+                ${isDateStep || isScopeStep ? "" : `<div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>`}
                 ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
                 ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
                 <div class="sp-list">${actionsHtml}</div>
@@ -15258,6 +15619,38 @@
         }
     }
 
+    async function loadSeasonsIntoStatusPopover() {
+        const imdb = statusPopState.imdb;
+        const rawId = statusPopState.rawId || imdb;
+        const routeSnap = statusPopState.route;
+        if (!imdb && !rawId) return;
+        statusPopState.seasonsLoading = true;
+        renderDetailStatusPopover();
+        try {
+            let resolvedImdb = imdb;
+            if (!resolvedImdb && routeSnap) {
+                resolvedImdb = await resolveDetailTraktId({
+                    type: "series",
+                    rawId,
+                    imdb: "",
+                    tmdbId: routeSnap.tmdbId || "",
+                    title: statusPopState.posterMeta?.title || "",
+                }).catch(() => "");
+                if (resolvedImdb && statusPopState.open) statusPopState.imdb = resolvedImdb;
+            }
+            const seasons = await fetchShowSeasonsForPicker(resolvedImdb || "", rawId);
+            if (!statusPopState.open) return;
+            statusPopState.seasonsList = seasons;
+            if (seasons.length) {
+                statusPopState.progressSeason = seasons[0].number;
+                statusPopState.progressEpisode = seasons[0].episodes[seasons[0].episodes.length - 1]?.number || 1;
+            }
+        } finally {
+            statusPopState.seasonsLoading = false;
+            if (statusPopState.open) renderDetailStatusPopover();
+        }
+    }
+
     // Bridge for iMBerio Right-Click Poster Menu & Native Eye Button -> Trakt + Stremio Watch Date Picker
     window.TVTimeCalendarTraktDatePicker = {
         isConnected: () => isTraktConnected(),
@@ -15301,7 +15694,12 @@
                 rawId,
             };
             statusPopState.standalonePicker = true;
-            statusPopState.dateStep = mediaType === "movie" ? "movie-watch" : "complete";
+            statusPopState.dateStep = mediaType === "movie" ? "movie-watch" : "series-scope";
+            statusPopState.seasonsList = [];
+            statusPopState.seasonsLoading = false;
+            statusPopState.progressOpen = false;
+            statusPopState.progressSeason = 1;
+            statusPopState.progressEpisode = 1;
             statusPopState.customDateOpen = false;
             statusPopState.customDateVal = toLocalYMD(new Date());
             statusPopState.busy = "";
@@ -15309,6 +15707,9 @@
             statusPopState.error = "";
             statusPopState.loading = false;
             statusPopHost.classList.add("is-open");
+            if (mediaType === "series") {
+                void loadSeasonsIntoStatusPopover();
+            }
             renderDetailStatusPopover();
             return true;
         },

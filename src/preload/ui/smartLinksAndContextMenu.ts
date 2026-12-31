@@ -550,6 +550,85 @@ function detectPosterCard(target: EventTarget | null, event?: MouseEvent): Poste
         return null;
     }
 
+    // Support right-clicking Continue Watching Spotlight hero & indicator dots (open Shadow DOM)
+    if (targetEl.id === "imberio-cw-spotlight-host" && event && typeof event.composedPath === "function") {
+        const path = event.composedPath();
+        for (const node of path) {
+            if (!(node instanceof Element)) continue;
+            const raw = node.getAttribute("data-cw-item");
+            if (!raw) continue;
+            try {
+                const item = JSON.parse(raw) as {
+                    type?: string;
+                    id?: string;
+                    imdbId?: string | null;
+                    title?: string;
+                    poster?: string;
+                } | null;
+                if (!item || !item.id) continue;
+                const mediaType: "movie" | "series" = item.type === "movie" ? "movie" : "series";
+                const rawId = String(item.id).trim();
+                const imdbId =
+                    item.imdbId && /^tt\d{6,9}$/i.test(item.imdbId)
+                        ? item.imdbId.toLowerCase()
+                        : /^tt\d{6,9}$/i.test(rawId)
+                          ? rawId.toLowerCase()
+                          : null;
+                return {
+                    type: mediaType,
+                    id: rawId,
+                    imdbId,
+                    title: String(item.title || rawId).trim(),
+                    poster: String(item.poster || ""),
+                    inContinueWatching: true,
+                    sourceEl: node as HTMLElement,
+                };
+            } catch {
+                continue;
+            }
+        }
+        return null;
+    }
+
+    // Support right-clicking Stremio's native Spotlight hero banner & pager dots/controls
+    const nativeSpotlight = targetEl.closest<HTMLElement>('section[class*="spotlight-"], [class*="spotlight-"][aria-roledescription="carousel"]');
+    if (nativeSpotlight) {
+        const tabBtn = targetEl.closest<HTMLElement>('[role="tab"][aria-controls]');
+        const activeTab =
+            tabBtn ||
+            nativeSpotlight.querySelector<HTMLElement>('[role="tab"][aria-selected="true"][aria-controls]');
+        const controlsId = activeTab?.getAttribute("aria-controls") || "";
+        const targetSlide =
+            (controlsId ? document.getElementById(controlsId) : null) ||
+            nativeSpotlight.querySelector<HTMLElement>('[aria-hidden="false"] a[href*="#/detail/"], [aria-hidden="false"] a[href*="#/metadetails/"]')?.closest<HTMLElement>('[id]') ||
+            nativeSpotlight;
+
+        const slideLink =
+            targetSlide.querySelector<HTMLAnchorElement>('a[href*="#/detail/"], a[href*="#/metadetails/"]') ||
+            nativeSpotlight.querySelector<HTMLAnchorElement>('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+        const href = slideLink?.getAttribute("href") || "";
+        const parsed = extractPosterMetaFromHref(href);
+        if (parsed) {
+            const logoImg = targetSlide.querySelector<HTMLImageElement>('img[alt]:not([alt=""])');
+            const bgImg = nativeSpotlight.querySelector<HTMLImageElement>('[class*="backdrop-"][class*="on-"] img, img');
+            const titleEl = targetSlide.querySelector<HTMLElement>('[class*="title-"], h1, h2');
+            const title =
+                (activeTab?.getAttribute("aria-label") || "").trim() ||
+                (logoImg?.getAttribute("alt") || "").trim() ||
+                (titleEl?.textContent || "").trim() ||
+                parsed.id;
+            return {
+                type: parsed.type,
+                id: parsed.id,
+                imdbId: parsed.imdbId,
+                title,
+                poster: bgImg?.src || "",
+                inContinueWatching: false,
+                sourceEl: nativeSpotlight,
+            };
+        }
+    }
+
     const anchor = targetEl.closest<HTMLAnchorElement>('a[href*="#/detail/"], a[href*="#/metadetails/"]');
     const container =
         anchor?.closest<HTMLElement>('[class*="meta-item-container-"], [class*="poster-container-"]') ||
@@ -955,7 +1034,6 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
             <div class="imberio-ctx-title">${escapeHtml(card.title)}</div>
             <div class="imberio-ctx-sub">${escapeHtml(card.type === "series" ? "Series" : "Movie")}${card.imdbId ? ` · ${escapeHtml(card.imdbId)}` : ""}</div>
         </div>`,
-        `<button type="button" class="imberio-ctx-item" data-ctx-act="open">${CTX_ICONS.open}<span>Open Details</span></button>`,
         `<button type="button" class="imberio-ctx-item" data-ctx-act="toggle-watched">${CTX_ICONS.eye}<span>${status.watched ? "Mark as Unwatched" : "Mark as Watched"}</span></button>`,
         `<button type="button" class="imberio-ctx-item" data-ctx-act="toggle-library">${CTX_ICONS.lib}<span>${status.inLibrary ? "Remove from Library" : "Add to Library"}</span></button>`,
     ];
@@ -977,7 +1055,6 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
 
     if (card.imdbId) {
         rows.push(`<div class="imberio-ctx-sep"></div>`);
-        rows.push(`<button type="button" class="imberio-ctx-item" data-ctx-act="copy-imdb">${CTX_ICONS.copy}<span>Copy IMDb ID</span></button>`);
         rows.push(`<button type="button" class="imberio-ctx-item" data-ctx-act="open-imdb">${CTX_ICONS.ext}<span>Open on IMDb</span></button>`);
     }
 
@@ -1022,16 +1099,10 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
         }
         closePosterContextMenu();
 
-        if (act === "open") {
-            window.location.hash = `#/detail/${card.type}/${encodeURIComponent(card.id)}`;
-        } else if (act === "toggle-watched" || act === "toggle-library" || act === "dismiss-cw") {
+        if (act === "toggle-watched" || act === "toggle-library" || act === "dismiss-cw") {
             void dispatchLibraryAction(act, card, status, { x: clientX, y: clientY });
         } else if (act === "invite-party") {
             openWatchPartyForCard(card);
-        } else if (act === "copy-imdb" && card.imdbId) {
-            void navigator.clipboard.writeText(card.imdbId).then(() => {
-                void Helpers.createToast("imberioCtxToast", "Copied", card.imdbId!, "success", 1800);
-            }).catch(() => {});
         } else if (act === "open-imdb" && card.imdbId) {
             void Helpers.openExternalSafe(`https://www.imdb.com/title/${encodeURIComponent(card.imdbId)}/`);
         }

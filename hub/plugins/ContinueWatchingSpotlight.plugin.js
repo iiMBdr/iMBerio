@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.7
+ * @version 1.1.8
  * @author iiMBdr
  * @default false
- * @changelog Pause auto-rotation when the window is hidden and skip redundant synchronous DOM checks while a Spotlight sync is already scheduled.
+ * @changelog Added right-click context menu compatibility on the Continue Watching Spotlight hero banner and its slide indicator dots.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -642,10 +642,21 @@
         const primaryLabel = item.isPaused ? "Resume" : "Watch";
         const bgUrl = item.background || item.poster;
 
+        const serializeCwItem = (it) =>
+            escapeHtml(
+                JSON.stringify({
+                    type: it.type === "movie" ? "movie" : "series",
+                    id: it.id || it.imdb || "",
+                    imdbId: it.imdb && /^tt\d{6,9}$/i.test(it.imdb) ? it.imdb.toLowerCase() : null,
+                    title: it.name || it.id || "",
+                    poster: it.poster || it.background || "",
+                })
+            );
+
         const shadow = host.shadowRoot;
         shadow.innerHTML = `
             <style>${getShadowStyles()}</style>
-            <div class="hero" id="cw-hero">
+            <div class="hero" id="cw-hero" data-cw-item="${serializeCwItem(item)}">
                 <div class="bg-stage">
                     ${bgUrl ? `<img class="bg-img" src="${escapeHtml(bgUrl)}" alt="" />` : ""}
                     <div class="scrim-left"></div>
@@ -690,7 +701,7 @@
                                     ${items
                                         .map(
                                             (it, idx) =>
-                                                `<button type="button" class="dot ${idx === currentIdx ? "active" : ""}" data-cw-dot="${idx}" title="${escapeHtml(it.name)}"></button>`
+                                                `<button type="button" class="dot ${idx === currentIdx ? "active" : ""}" data-cw-dot="${idx}" data-cw-item="${serializeCwItem(it)}" title="${escapeHtml(it.name)}"></button>`
                                         )
                                         .join("")}
                                 </div>

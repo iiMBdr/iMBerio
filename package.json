@@ -1,6 +1,6 @@
 {
 	"name": "stremio-enhanced",
-	"version": "2.8.8",
+	"version": "2.8.9",
 	"description": "Electron-based Stremio client with plugins and themes support.",
 	"main": "./dist/main.js",
 	"scripts": {
