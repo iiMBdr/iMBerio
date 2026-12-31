@@ -15,11 +15,11 @@
       "name": "Board Catalogs",
       "author": "iiMBdr",
       "description": "Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/board-catalogs.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogs.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogs.plugin.js",
-      "sha256": "c80a35b1620b3a31a1ccfeb2a743ade428e656e36b0b74fb9cfc5f4f19ebedb3",
+      "sha256": "cbe54b280448a9a45a811e25e4b2645de57d8000b1e8395a68f4f245b33104ae",
       "default": false
     },
     {
