@@ -23,27 +23,6 @@
       "default": false
     },
     {
-      "name": "Board Catalog Switcher",
-      "author": "iiMBdr",
-      "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
-      "version": "1.1.4",
-      "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/board-catalog-switcher.png",
-      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
-      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
-      "sha256": "b65b20c23e6ffe68b0e7dee2d2dc76d15978490efa88795d2d995bf5106f6e15",
-      "default": false
-    },
-    {
-      "name": "Cinemeta Studio",
-      "author": "iiMBdr",
-      "description": "Simple, modern, adaptive studio for Cinemeta and every installed Stremio addon: controls automatically adapt to each addon's capabilities (Cinemeta presets, Catalogs & Genres, Stream/Subtitle types, Addon Priority, Raw JSON, and Auto-Backups) — synced live to your Stremio account.",
-      "version": "1.1.0",
-      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/CinemetaStudio.plugin.js",
-      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/CinemetaStudio.plugin.js",
-      "sha256": "23f8dfff189f87a7b6a3dec9a780c9985d3579f1fed76141934b0480b0005bc9",
-      "default": false
-    },
-    {
       "name": "Continue Watching Spotlight",
       "author": "iiMBdr",
       "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
