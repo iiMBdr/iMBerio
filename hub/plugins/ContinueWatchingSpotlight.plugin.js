@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default false
  * @changelog Added right-click context menu compatibility on the Continue Watching Spotlight hero banner and its slide indicator dots.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
 (function () {

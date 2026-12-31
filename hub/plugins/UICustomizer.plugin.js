@@ -3,10 +3,10 @@
  * @description Adds a "UI" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.
  * @version 1.0.2
  * @author iiMBdr
- * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/ui-customizer.png
+ * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/ui-customizer.png
  * @default false
  * @changelog Collapse the merged Trakt Comments + Status pill container cleanly when both buttons are hidden.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/UICustomizer.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/UICustomizer.plugin.js
  */
 
 (function () {

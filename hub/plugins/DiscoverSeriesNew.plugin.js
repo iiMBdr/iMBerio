@@ -3,10 +3,10 @@
  * @description Opens Stremio Discover directly on Series → New (None) instead of Movie → Popular.
  * @version 1.0.1
  * @author iiMBdr
- * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/discover-series-new.png
+ * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/discover-series-new.png
  * @default true
  * @changelog Open Series → New with no year filter (None) instead of forcing the current year.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/DiscoverSeriesNew.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/DiscoverSeriesNew.plugin.js
  */
 
 (function () {

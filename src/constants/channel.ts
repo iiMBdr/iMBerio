@@ -31,7 +31,7 @@ export interface ChannelConfig {
     commitsApi: string;
 }
 
-const REPO_SLUG = "iiMBdr/stremio-enhanced";
+const REPO_SLUG = "iiMBdr/iMBerio";
 
 function readFallbackVersion(): string {
     const candidates = [

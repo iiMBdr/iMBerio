@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default false
  * @changelog Removed the 1px top accent line above the title bar for a completely seamless edge.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/WindowsTitleBar.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/WindowsTitleBar.plugin.js
  */
 
 (function () {

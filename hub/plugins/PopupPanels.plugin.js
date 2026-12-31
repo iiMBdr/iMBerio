@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default false
  * @changelog Fixed the Settings/Addons/Plugins switcher bar floating on top when opening an inner popup (like Spotlight catalogs, Shortcuts, or Addon dialogs) inside the sheet, and polished inner overlay panels with rounded corners.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/PopupPanels.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/PopupPanels.plugin.js
  */
 
 (function () {

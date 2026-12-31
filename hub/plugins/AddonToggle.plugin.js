@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default true
  * @changelog Fixed disabled addon cards shrinking (now matches exact native Stremio card dimensions) and fixed active addon toggle switches visually showing OFF when React reuses DOM rows.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/AddonToggle.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/AddonToggle.plugin.js
  */
 
 (function () {

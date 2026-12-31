@@ -32,7 +32,7 @@ export interface BatchPluginUpdateItem {
     registryVersion?: string | null;
 }
 
-const HUB_RAW_REGEX = /^https:\/\/raw\.githubusercontent\.com\/iiMBdr\/stremio-enhanced\/(?:refs\/heads\/)?(?:main|beta|[0-9a-f]{40})\/hub\/(.+?)(?:\?.*)?$/i;
+const HUB_RAW_REGEX = /^https:\/\/raw\.githubusercontent\.com\/iiMBdr\/(?:iMBerio|stremio-enhanced)\/(?:refs\/heads\/)?(?:main|beta|[0-9a-f]{40})\/hub\/(.+?)(?:\?.*)?$/i;
 
 class ModManager {
     private static logger = getLogger("ModManager");

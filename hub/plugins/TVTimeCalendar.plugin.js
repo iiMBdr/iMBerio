@@ -5,7 +5,7 @@
  * @author iiMBdr
  * @default true
  * @changelog Added a Season & Episode progress picker when marking a series as watched so you can either mark the entire show complete or pick the exact season and episode you reached.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/TVTimeCalendar.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/TVTimeCalendar.plugin.js
  */
 
 (function () {
