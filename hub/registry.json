@@ -37,11 +37,11 @@
       "name": "Discover Series Filters",
       "author": "iiMBdr",
       "description": "Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/discover-series-filters.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
-      "sha256": "e088056b4e9390eab736509b015e015e57bdb36e6c719dc157dcd549537c80a0",
+      "sha256": "52f80431c8daaf99f2cdf06daeb1f492b3aa31a8932a604f03ef95a2a8c77154",
       "default": true
     },
     {

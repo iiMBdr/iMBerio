@@ -1,10 +1,10 @@
 /**
  * @name Discover Series Filters
  * @description Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.
- * @version 1.0.1
+ * @version 1.0.2
  * @author iiMBdr
  * @default true
- * @changelog Fixed infinite listbox re-render loop that broke clicking/scrolling the Seasons dropdown, hid Trakt Recommendations from Discover's second dropdown, and auto-switched New/2026 to Genre when filtering multi-season shows.
+ * @changelog Rebuilt filtering with incremental zero-stutter DOM appending, 24-worker smart-priority Trakt+Cinemeta pool, idle cache pre-warming, shimmer skeletons, and seamless infinite scroll (removed Load More button).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js
  */
 
@@ -75,9 +75,9 @@
         western: "western",
     };
 
-    const TARGET_PAGE_MATCHES = 28;
-    const META_BATCH_SIZE = 12;
-    const MAX_TRAKT_PAGES_PER_LOAD = 4;
+    const TARGET_PAGE_MATCHES = 35;
+    const WORKER_CONCURRENCY = 24;
+    const MAX_TRAKT_WAVES_PER_LOAD = 3;
     const MAX_CINEMETA_SKIPS_PER_LOAD = 8;
 
     let alive = true;
@@ -85,6 +85,13 @@
     let syncTimer = null;
     let fetchGen = 0;
     let internalNavUntil = 0;
+    let prewarmStarted = false;
+    let prewarmRunning = false;
+    let appendRafId = 0;
+    let sentinelObserver = null;
+
+    const traktPageCache = new Map(); // cacheKey -> { ts, items, pageCount }
+    const inflightMeta = new Map(); // imdb -> Promise<compact | null>
 
     const state = {
         statusFilter: null, // null | "ended" | "ongoing"
@@ -96,6 +103,7 @@
         lastCatalogKey: "",
         lastExtraVal: "",
         items: [],
+        renderedCount: 0,
         seenIds: new Set(),
         selectedIndex: 0,
         loading: false,
@@ -106,6 +114,8 @@
         scannedCount: 0,
         error: "",
         nativeLabel2: "",
+        candidateQueue: [],
+        activeRouteOverride: null,
     };
 
     let cachedClasses = null;
@@ -199,8 +209,17 @@
         return false;
     }
 
-    function escapeHtml(str) {
+    function decodeHtmlEntities(str) {
         return String(str ?? "")
+            .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+            .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+            .replace(/&lt;/gi, "<")
+            .replace(/&gt;/gi, ">")
+            .replace(/&amp;/gi, "&");
+    }
+
+    function escapeHtml(str) {
+        return decodeHtmlEntities(str)
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;")
@@ -466,38 +485,50 @@
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                gap: 0.75rem;
-                padding: 1.25rem 0.5rem 2rem;
-                color: color-mix(in srgb, var(--foreground-color-primary, #fff) 72%, transparent);
-                font-size: 0.9rem;
+                gap: 0.65rem;
+                padding: 1rem 0.5rem 1.75rem;
+                color: color-mix(in srgb, var(--foreground-color-primary, #fff) 66%, transparent);
+                font-size: 0.875rem;
                 font-weight: 500;
+                min-height: 2.5rem;
+            }
+            [data-imberio-dsf-status-bar="1"]:empty {
+                padding: 0;
+                min-height: 1px;
             }
             [data-imberio-dsf-status-bar="1"] .dsf-spinner {
-                width: 1rem;
-                height: 1rem;
+                width: 0.95rem;
+                height: 0.95rem;
                 border-radius: 50%;
-                border: 2px solid color-mix(in srgb, var(--foreground-color-primary, #fff) 22%, transparent);
+                border: 2px solid color-mix(in srgb, var(--foreground-color-primary, #fff) 20%, transparent);
                 border-top-color: var(--accent-background-color, #7b5bf5);
-                animation: dsfSpin 0.75s linear infinite;
+                animation: dsfSpin 0.7s linear infinite;
             }
             @keyframes dsfSpin {
                 to { transform: rotate(360deg); }
             }
-            [data-imberio-dsf-status-bar="1"] .dsf-btn {
-                padding: 0.55rem 1.25rem;
-                border-radius: 2.75rem;
-                border: 1px solid color-mix(in srgb, var(--foreground-color-primary, #fff) 16%, transparent);
-                background: var(--surface-background-color, rgba(255, 255, 255, 0.08));
-                color: var(--foreground-color-primary, #fff);
-                font-family: inherit;
-                font-size: 0.875rem;
-                font-weight: 600;
-                cursor: pointer;
-                transition: background-color 0.15s ease, border-color 0.15s ease;
+            @keyframes dsfShimmer {
+                0% { opacity: 0.32; }
+                50% { opacity: 0.62; }
+                100% { opacity: 0.32; }
             }
-            [data-imberio-dsf-status-bar="1"] .dsf-btn:hover {
-                background: color-mix(in srgb, var(--accent-background-color, #7b5bf5) 28%, transparent);
-                border-color: var(--accent-background-color, #7b5bf5);
+            [data-dsf-skel="1"] {
+                pointer-events: none;
+            }
+            [data-dsf-skel="1"] .dsf-skel-box {
+                width: 100%;
+                aspect-ratio: 2 / 3;
+                border-radius: var(--border-radius, 0.75rem);
+                background: color-mix(in srgb, var(--foreground-color-primary, #fff) 8%, transparent);
+                animation: dsfShimmer 1.2s ease-in-out infinite;
+            }
+            [data-dsf-skel="1"] .dsf-skel-line {
+                height: 0.85rem;
+                width: 72%;
+                margin: 0.65rem auto 0;
+                border-radius: 999px;
+                background: color-mix(in srgb, var(--foreground-color-primary, #fff) 7%, transparent);
+                animation: dsfShimmer 1.2s ease-in-out infinite;
             }
             [data-imberio-dsf-preview="1"] .dsf-title-fallback {
                 font-size: 2rem;
@@ -619,60 +650,74 @@
                 return cached;
             }
         }
-        try {
-            const res = await fetch(`${CINEMETA_BASE}/meta/series/${encodeURIComponent(imdb)}.json`, {
-                signal: AbortSignal.timeout(7000),
-            });
-            if (!res.ok) return null;
-            const json = await res.json();
-            const m = json?.meta;
-            if (!m || !m.id) return null;
+        const existing = inflightMeta.get(key);
+        if (existing) return existing;
 
-            const seasonSet = new Set();
-            const vids = Array.isArray(m.videos) ? m.videos : [];
-            for (let i = 0; i < vids.length; i++) {
-                const v = vids[i];
-                const sNum = Number(v?.season ?? 0);
-                if (sNum <= 0) continue;
-                if (v.released) {
-                    const relMs = Date.parse(v.released);
-                    if (!Number.isNaN(relMs) && relMs > now) continue;
+        const task = (async () => {
+            try {
+                const res = await fetch(`${CINEMETA_BASE}/meta/series/${encodeURIComponent(imdb)}.json`, {
+                    signal: AbortSignal.timeout(6500),
+                });
+                if (!res.ok) return null;
+                const json = await res.json();
+                const m = json?.meta;
+                if (!m || !m.id) return null;
+
+                const seasonSet = new Set();
+                const vids = Array.isArray(m.videos) ? m.videos : [];
+                for (let i = 0; i < vids.length; i++) {
+                    const v = vids[i];
+                    const sNum = Number(v?.season ?? 0);
+                    if (sNum <= 0) continue;
+                    if (v.released) {
+                        const relMs = Date.parse(v.released);
+                        if (!Number.isNaN(relMs) && relMs > now) continue;
+                    }
+                    seasonSet.add(sNum);
                 }
-                seasonSet.add(sNum);
+                const statusNorm = String(m.status || "").trim().toLowerCase();
+                const compact = {
+                    s: seasonSet.size,
+                    st:
+                        statusNorm === "ended" || statusNorm === "canceled"
+                            ? "ended"
+                            : statusNorm === "continuing"
+                              ? "ongoing"
+                              : statusNorm,
+                    ts: now,
+                    m: {
+                        id: m.id,
+                        name: m.name || imdb,
+                        poster: m.poster || `https://images.metahub.space/poster/small/${m.id}/img`,
+                        logo: m.logo || `https://images.metahub.space/logo/medium/${m.id}/img`,
+                        releaseInfo: String(m.releaseInfo || m.year || ""),
+                        runtime: String(m.runtime || ""),
+                        imdbRating: String(m.imdbRating || ""),
+                        description: String(m.description || ""),
+                        genres: Array.isArray(m.genres) ? m.genres.slice(0, 6) : [],
+                        cast: Array.isArray(m.cast) ? m.cast.slice(0, 6) : [],
+                        status: String(m.status || ""),
+                        trailerYt: Array.isArray(m.trailers) && m.trailers[0]?.source ? String(m.trailers[0].source) : "",
+                    },
+                };
+                metaCache[key] = compact;
+                metaCacheDirty = true;
+                scheduleMetaCacheSave();
+                return compact;
+            } catch {
+                return null;
+            } finally {
+                inflightMeta.delete(key);
             }
-            const statusNorm = String(m.status || "").trim().toLowerCase();
-            const compact = {
-                s: seasonSet.size,
-                st: statusNorm === "ended" || statusNorm === "canceled" ? "ended" : statusNorm === "continuing" ? "ongoing" : statusNorm,
-                ts: now,
-                m: {
-                    id: m.id,
-                    name: m.name || imdb,
-                    poster: m.poster || `https://images.metahub.space/poster/small/${m.id}/img`,
-                    logo: m.logo || `https://images.metahub.space/logo/medium/${m.id}/img`,
-                    releaseInfo: String(m.releaseInfo || m.year || ""),
-                    runtime: String(m.runtime || ""),
-                    imdbRating: String(m.imdbRating || ""),
-                    description: String(m.description || ""),
-                    genres: Array.isArray(m.genres) ? m.genres.slice(0, 6) : [],
-                    cast: Array.isArray(m.cast) ? m.cast.slice(0, 6) : [],
-                    status: String(m.status || ""),
-                    trailerYt: Array.isArray(m.trailers) && m.trailers[0]?.source ? String(m.trailers[0].source) : "",
-                },
-            };
-            metaCache[key] = compact;
-            metaCacheDirty = true;
-            scheduleMetaCacheSave();
-            return compact;
-        } catch {
-            return null;
-        }
+        })();
+
+        inflightMeta.set(key, task);
+        return task;
     }
 
     function passesEpisodePreFilter(airedEps, seasonFilter, isAnime) {
         if (!seasonFilter || !Number.isFinite(airedEps) || airedEps <= 0) return true;
         if (isAnime) {
-            // Anime season counts vary wildly (12-ep cours vs 100+ ep single seasons)
             if (seasonFilter === "10+") return airedEps >= 30;
             const n = Number(seasonFilter);
             if (Number.isFinite(n) && n >= 2) return airedEps >= n * 2;
@@ -682,15 +727,47 @@
         const n = Number(seasonFilter);
         if (!Number.isFinite(n)) return true;
         if (n === 1) return airedEps <= 120;
-        if (n >= 2 && airedEps < n * 2) return false;
+        if (n >= 2 && (airedEps < n * 2 || airedEps > n * 42)) return false;
         return true;
     }
 
-    async function fetchTraktCandidates(statusFilter, page, opts) {
-        const cid = getTraktClientId();
-        const statusParam = statusFilter === "ended" ? "ended,canceled" : "returning%20series,in%20production";
-        const params = [`statuses=${statusParam}`, "extended=full", "limit=100", `page=${page}`];
+    function prioritizeCandidates(list, seasonFilter, isAnime) {
+        if (!seasonFilter || list.length <= 1) return list;
+        const n = seasonFilter === "10+" ? 10 : Number(seasonFilter);
+        if (!Number.isFinite(n)) return list;
+        return list.slice().sort((a, b) => {
+            // 1. Instant localStorage cache hits ALWAYS come first for 0ms visual pop-in!
+            const cachedA = metaCache[a.imdb] ? 0 : 1;
+            const cachedB = metaCache[b.imdb] ? 0 : 1;
+            if (cachedA !== cachedB) return cachedA - cachedB;
+            if (isAnime) return 0;
+            // 2. Episode sweet-spot priority (e.g. 15–78 eps for 3 seasons) dramatically boosts hit rate
+            const ea = a.airedEpisodes || 0;
+            const eb = b.airedEpisodes || 0;
+            const sweetA =
+                n === 1
+                    ? ea > 0 && ea <= 26 ? 0 : 1
+                    : n >= 10
+                      ? ea >= 100 ? 0 : 1
+                      : ea >= n * 5 && ea <= n * 26 ? 0 : 1;
+            const sweetB =
+                n === 1
+                    ? eb > 0 && eb <= 26 ? 0 : 1
+                    : n >= 10
+                      ? eb >= 100 ? 0 : 1
+                      : eb >= n * 5 && eb <= n * 26 ? 0 : 1;
+            return sweetA - sweetB;
+        });
+    }
 
+    async function fetchTraktCandidates(statusFilter, page, opts) {
+        const endpoint = opts.endpoint || "/shows/watched/all";
+        const params = ["extended=full", "limit=100", `page=${page}`];
+        if (statusFilter === "ended") {
+            params.push("statuses=ended,canceled");
+        } else if (statusFilter === "ongoing") {
+            params.push("statuses=returning%20series,in%20production");
+        }
         if (opts.isAnime) {
             params.push("genres=anime");
         } else if (opts.genreSlug) {
@@ -700,9 +777,15 @@
             params.push(`years=${encodeURIComponent(opts.yearFilter)}`);
         }
 
-        const url = `${TRAKT_API}/shows/watched/all?${params.join("&")}`;
+        const queryKey = `${endpoint}?${params.join("&")}`;
+        const hit = traktPageCache.get(queryKey);
+        if (hit && Date.now() - hit.ts < 10 * 60_000) {
+            return { ok: true, items: hit.items, pageCount: hit.pageCount };
+        }
+
+        const cid = getTraktClientId();
         try {
-            const res = await fetch(url, {
+            const res = await fetch(`${TRAKT_API}${queryKey}`, {
                 headers: {
                     "Content-Type": "application/json",
                     "trakt-api-version": "2",
@@ -730,9 +813,49 @@
                     genres: Array.isArray(show.genres) ? show.genres : [],
                 });
             }
+            traktPageCache.set(queryKey, { ts: Date.now(), items: list, pageCount });
             return { ok: true, items: list, pageCount };
         } catch {
             return { ok: false, items: [], pageCount: 0 };
+        }
+    }
+
+    function scheduleIdlePrewarm() {
+        if (prewarmStarted || prewarmRunning || !alive) return;
+        prewarmStarted = true;
+        setTimeout(() => {
+            if (!alive || hasActiveFilter()) return;
+            void runIdlePrewarm();
+        }, 1200);
+    }
+
+    async function runIdlePrewarm() {
+        if (prewarmRunning || !alive) return;
+        prewarmRunning = true;
+        try {
+            const [endedRes, ongoingRes] = await Promise.all([
+                fetchTraktCandidates("ended", 1, { isAnime: false, genreSlug: "", yearFilter: "" }),
+                fetchTraktCandidates("ongoing", 1, { isAnime: false, genreSlug: "", yearFilter: "" }),
+            ]);
+            const ids = [];
+            const seen = new Set();
+            for (const item of [...(endedRes.items || []).slice(0, 60), ...(ongoingRes.items || []).slice(0, 40)]) {
+                if (!item.imdb || seen.has(item.imdb) || metaCache[item.imdb]) continue;
+                seen.add(item.imdb);
+                ids.push(item.imdb);
+            }
+            let ptr = 0;
+            const idleWorker = async () => {
+                while (alive && !hasActiveFilter() && ptr < ids.length) {
+                    const id = ids[ptr++];
+                    await fetchCinemetaSeriesMeta(id);
+                }
+            };
+            await Promise.all(Array.from({ length: 6 }, idleWorker));
+        } catch {
+            // Best-effort silent cache warmup
+        } finally {
+            prewarmRunning = false;
         }
     }
 
@@ -788,17 +911,108 @@
         return { isAnime, genreSlug, yearFilter };
     }
 
-    async function loadFilteredBatch(reset) {
-        const routeRoot = getActiveDiscoverRoot();
-        const route = parseDiscoverRoute();
-        if (!routeRoot || !route || !hasActiveFilter()) return;
+    function scheduleIncrementalFlush() {
+        if (appendRafId || !alive) return;
+        appendRafId = requestAnimationFrame(() => {
+            appendRafId = 0;
+            if (!alive || !hasActiveFilter()) return;
+            syncFilteredGridIncremental(getActiveDiscoverRoot(), false);
+        });
+    }
 
+    function pushMatchedShow(cand, cm) {
+        const seasonsCount = cm ? cm.s : 0;
+        const metaStatus = cm ? cm.m.status : "";
+        if (state.statusFilter && !matchesStatusFilter(metaStatus, cand.traktStatus, state.statusFilter)) return false;
+        if (state.seasonFilter && !matchesSeasonFilter(seasonsCount, state.seasonFilter)) return false;
+
+        const m = cm?.m || {
+            id: cand.imdb,
+            name: cand.title,
+            poster: cand.poster || `https://images.metahub.space/poster/small/${cand.imdb}/img`,
+            logo: `https://images.metahub.space/logo/medium/${cand.imdb}/img`,
+            releaseInfo: cand.year,
+            runtime: cand.runtime,
+            imdbRating: cand.rating,
+            description: cand.overview,
+            genres: cand.genres,
+            cast: [],
+            status: cand.traktStatus,
+            trailerYt: "",
+        };
+        const statusLabel =
+            state.statusFilter === "ended"
+                ? "Ended"
+                : state.statusFilter === "ongoing"
+                  ? "Ongoing"
+                  : /ended|canceled/i.test(m.status || cand.traktStatus)
+                    ? "Ended"
+                    : /continuing|returning/i.test(m.status || cand.traktStatus)
+                      ? "Ongoing"
+                      : m.status || "";
+
+        state.seenIds.add(cand.imdb);
+        state.items.push({
+            id: m.id,
+            name: m.name,
+            poster: m.poster,
+            logo: m.logo,
+            releaseInfo: m.releaseInfo || cand.year,
+            runtime: m.runtime || cand.runtime,
+            imdbRating: m.imdbRating || cand.rating,
+            description: m.description || cand.overview,
+            genres: m.genres?.length ? m.genres : cand.genres,
+            cast: m.cast || [],
+            status: statusLabel,
+            seasonsCount,
+            trailerYt: m.trailerYt || "",
+        });
+        return true;
+    }
+
+    async function drainCandidatePool(candidates, targetCount, myGen) {
+        let cursor = 0;
+        const worker = async () => {
+            while (myGen === fetchGen && alive && state.items.length < targetCount && cursor < candidates.length) {
+                const cand = candidates[cursor++];
+                if (state.seenIds.has(cand.imdb)) continue;
+                state.scannedCount++;
+                const cm = /^tt\d+$/i.test(cand.imdb) ? await fetchCinemetaSeriesMeta(cand.imdb) : null;
+                if (myGen !== fetchGen || !alive) return;
+                if (state.seenIds.has(cand.imdb)) continue;
+                if (pushMatchedShow(cand, cm)) {
+                    scheduleIncrementalFlush();
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(WORKER_CONCURRENCY, Math.max(1, candidates.length)) }, worker));
+        // Save any unconsumed candidates for instant next-scroll pagination!
+        if (cursor < candidates.length && myGen === fetchGen) {
+            state.candidateQueue.unshift(...candidates.slice(cursor));
+        }
+    }
+
+    async function loadFilteredBatch(reset, routeOverride) {
+        const routeRoot = getActiveDiscoverRoot();
+        const parsedRoute = parseDiscoverRoute();
+        if (!routeRoot || !parsedRoute || !hasActiveFilter()) return;
+
+        if (reset) {
+            state.activeRouteOverride = routeOverride || null;
+        } else if (routeOverride) {
+            state.activeRouteOverride = routeOverride;
+        } else if (state.activeRouteOverride && parsedRoute.catalogId === state.activeRouteOverride.catalogId) {
+            state.activeRouteOverride = null;
+        }
+        const route = state.activeRouteOverride ? { ...parsedRoute, ...state.activeRouteOverride } : parsedRoute;
         const nativeMenus = getNativeDropdowns(routeRoot);
         const myGen = reset ? ++fetchGen : fetchGen;
 
         if (reset) {
             state.items = [];
+            state.renderedCount = 0;
             state.seenIds = new Set();
+            state.candidateQueue = [];
             state.selectedIndex = 0;
             state.traktPage = 1;
             state.cinemetaSkip = 0;
@@ -812,97 +1026,70 @@
             state.loadingMore = true;
         }
 
-        renderFilteredUI(routeRoot);
+        syncFilteredGridIncremental(routeRoot, reset);
 
         const targetCount = state.items.length + TARGET_PAGE_MATCHES;
         const extras = resolveQueryExtras(route, nativeMenus);
-        let pagesFetchedThisBatch = 0;
+        const isCinemetaOrTrakt =
+            !route.transportUrl ||
+            /cinemeta\.strem\.io/i.test(route.transportUrl) ||
+            Boolean(state.statusFilter);
+        const traktEndpoint =
+            !state.statusFilter && route.catalogId === "year" ? "/shows/popular" : "/shows/watched/all";
 
         try {
-            if (state.statusFilter) {
-                // Trakt server-side Ended / Ongoing + exact Cinemeta season verification
+            if (isCinemetaOrTrakt) {
                 let useCinemetaFallback = false;
-                while (state.items.length < targetCount && state.hasMore && pagesFetchedThisBatch < MAX_TRAKT_PAGES_PER_LOAD) {
-                    if (myGen !== fetchGen || !alive) return;
-                    pagesFetchedThisBatch++;
-                    const traktRes = await fetchTraktCandidates(state.statusFilter, state.traktPage, extras);
+                let waves = 0;
+                while (state.items.length < targetCount && state.hasMore && waves < MAX_TRAKT_WAVES_PER_LOAD) {
                     if (myGen !== fetchGen || !alive) return;
 
-                    if (!traktRes.ok) {
+                    // 1. Drain leftover buffered candidates from previous page before hitting network!
+                    if (state.candidateQueue.length > 0) {
+                        const buffered = state.candidateQueue.splice(0, 120);
+                        await drainCandidatePool(buffered, targetCount, myGen);
+                        if (myGen !== fetchGen || !alive) return;
+                        if (state.items.length >= targetCount) break;
+                    }
+
+                    waves++;
+                    // Fetch 2 Trakt pages (200 shows) in parallel in 1 round-trip when filtering by seasons!
+                    const pagesToFetch = state.seasonFilter ? [state.traktPage, state.traktPage + 1] : [state.traktPage];
+                    const pageResults = await Promise.all(
+                        pagesToFetch.map((p) =>
+                            fetchTraktCandidates(state.statusFilter, p, { ...extras, endpoint: traktEndpoint })
+                        )
+                    );
+                    if (myGen !== fetchGen || !alive) return;
+
+                    const okResults = pageResults.filter((r) => r.ok);
+                    if (okResults.length === 0) {
                         useCinemetaFallback = true;
                         break;
                     }
-                    state.traktPage++;
-                    if (state.traktPage > traktRes.pageCount || traktRes.items.length === 0) {
+
+                    state.traktPage += pagesToFetch.length;
+                    const maxPages = Math.max(...okResults.map((r) => r.pageCount || 1));
+                    const merged = [];
+                    const batchSeen = new Set();
+                    for (const r of okResults) {
+                        for (const item of r.items) {
+                            if (state.seenIds.has(item.imdb) || batchSeen.has(item.imdb)) continue;
+                            batchSeen.add(item.imdb);
+                            if (passesEpisodePreFilter(item.airedEpisodes, state.seasonFilter, extras.isAnime)) {
+                                merged.push(item);
+                            }
+                        }
+                    }
+                    if (state.traktPage > maxPages || okResults.every((r) => r.items.length === 0)) {
                         state.hasMore = false;
                     }
+                    if (merged.length === 0) continue;
 
-                    const filteredCandidates = traktRes.items.filter((c) => {
-                        if (state.seenIds.has(c.imdb)) return false;
-                        return passesEpisodePreFilter(c.airedEpisodes, state.seasonFilter, extras.isAnime);
-                    });
-
-                    // Process in parallel Cinemeta batches & stream matches immediately!
-                    for (let i = 0; i < filteredCandidates.length; i += META_BATCH_SIZE) {
-                        if (myGen !== fetchGen || !alive) return;
-                        if (state.items.length >= targetCount) break;
-                        const chunk = filteredCandidates.slice(i, i + META_BATCH_SIZE);
-                        const results = await Promise.all(
-                            chunk.map(async (cand) => {
-                                const cm = await fetchCinemetaSeriesMeta(cand.imdb);
-                                return { cand, cm };
-                            })
-                        );
-                        if (myGen !== fetchGen || !alive) return;
-
-                        let added = 0;
-                        for (const { cand, cm } of results) {
-                            state.scannedCount++;
-                            if (state.seenIds.has(cand.imdb)) continue;
-                            const seasonsCount = cm ? cm.s : 0;
-                            const metaStatus = cm ? cm.m.status : "";
-                            if (!matchesStatusFilter(metaStatus, cand.traktStatus, state.statusFilter)) continue;
-                            if (state.seasonFilter && !matchesSeasonFilter(seasonsCount, state.seasonFilter)) continue;
-                            // Skip shows missing Cinemeta poster/meta entirely if seasonFilter is active
-                            const m = cm?.m || {
-                                id: cand.imdb,
-                                name: cand.title,
-                                poster: `https://images.metahub.space/poster/small/${cand.imdb}/img`,
-                                logo: `https://images.metahub.space/logo/medium/${cand.imdb}/img`,
-                                releaseInfo: cand.year,
-                                runtime: cand.runtime,
-                                imdbRating: cand.rating,
-                                description: cand.overview,
-                                genres: cand.genres,
-                                cast: [],
-                                status: cand.traktStatus,
-                                trailerYt: "",
-                            };
-                            state.seenIds.add(cand.imdb);
-                            state.items.push({
-                                id: m.id,
-                                name: m.name,
-                                poster: m.poster,
-                                logo: m.logo,
-                                releaseInfo: m.releaseInfo || cand.year,
-                                runtime: m.runtime || cand.runtime,
-                                imdbRating: m.imdbRating || cand.rating,
-                                description: m.description || cand.overview,
-                                genres: m.genres?.length ? m.genres : cand.genres,
-                                cast: m.cast || [],
-                                status: state.statusFilter === "ended" ? "Ended" : "Ongoing",
-                                seasonsCount,
-                                trailerYt: m.trailerYt || "",
-                            });
-                            added++;
-                        }
-                        if (added > 0) {
-                            renderFilteredUI(getActiveDiscoverRoot());
-                        }
-                    }
+                    const prioritized = prioritizeCandidates(merged, state.seasonFilter, extras.isAnime);
+                    await drainCandidatePool(prioritized, targetCount, myGen);
                 }
 
-                // Fallback to Cinemeta catalog if Trakt was unreachable
                 if (useCinemetaFallback && state.items.length < targetCount) {
                     const fallbackRoute = {
                         transportUrl: `${CINEMETA_BASE}/manifest.json`,
@@ -913,7 +1100,6 @@
                     await scanAddonCatalogPages(fallbackRoute, targetCount, myGen);
                 }
             } else {
-                // Season filter ONLY on native Discover catalog (e.g. Popular + 3 Seasons, New + 2 Seasons)
                 await scanAddonCatalogPages(route, targetCount, myGen);
             }
         } catch (err) {
@@ -924,7 +1110,7 @@
             if (myGen === fetchGen && alive) {
                 state.loading = false;
                 state.loadingMore = false;
-                renderFilteredUI(getActiveDiscoverRoot());
+                syncFilteredGridIncremental(getActiveDiscoverRoot(), false);
             }
         }
     }
@@ -944,50 +1130,7 @@
             if (!catRes.hasMore) state.hasMore = false;
 
             const unseen = catRes.items.filter((c) => !state.seenIds.has(c.imdb));
-            for (let i = 0; i < unseen.length; i += META_BATCH_SIZE) {
-                if (myGen !== fetchGen || !alive) return;
-                if (state.items.length >= targetCount) break;
-                const chunk = unseen.slice(i, i + META_BATCH_SIZE);
-                const results = await Promise.all(
-                    chunk.map(async (cand) => {
-                        const cm = /^tt\d+$/i.test(cand.imdb) ? await fetchCinemetaSeriesMeta(cand.imdb) : null;
-                        return { cand, cm };
-                    })
-                );
-                if (myGen !== fetchGen || !alive) return;
-
-                let added = 0;
-                for (const { cand, cm } of results) {
-                    state.scannedCount++;
-                    if (state.seenIds.has(cand.imdb)) continue;
-                    const seasonsCount = cm ? cm.s : 0;
-                    const metaStatus = cm ? cm.m.status : cand.traktStatus;
-                    if (state.statusFilter && !matchesStatusFilter(metaStatus, cand.traktStatus, state.statusFilter)) continue;
-                    if (state.seasonFilter && !matchesSeasonFilter(seasonsCount, state.seasonFilter)) continue;
-
-                    const m = cm?.m;
-                    state.seenIds.add(cand.imdb);
-                    state.items.push({
-                        id: m?.id || cand.imdb,
-                        name: m?.name || cand.title,
-                        poster: m?.poster || cand.poster || `https://images.metahub.space/poster/small/${cand.imdb}/img`,
-                        logo: m?.logo || `https://images.metahub.space/logo/medium/${cand.imdb}/img`,
-                        releaseInfo: m?.releaseInfo || cand.year,
-                        runtime: m?.runtime || cand.runtime,
-                        imdbRating: m?.imdbRating || cand.rating,
-                        description: m?.description || cand.overview,
-                        genres: m?.genres?.length ? m.genres : cand.genres,
-                        cast: m?.cast || [],
-                        status: m?.status || cand.traktStatus || "",
-                        seasonsCount,
-                        trailerYt: m?.trailerYt || "",
-                    });
-                    added++;
-                }
-                if (added > 0) {
-                    renderFilteredUI(getActiveDiscoverRoot());
-                }
-            }
+            await drainCandidatePool(unseen, targetCount, myGen);
         }
     }
 
@@ -1146,14 +1289,16 @@
 
                 // If picking 2+ Seasons while on the "New -> 2026" year catalog, switch underlying catalog to "top"
                 // so multi-season series actually match instead of filtering only current-year premieres.
+                let routeOverride = null;
                 if (nextVal && nextVal !== "1") {
                     const curRoute = parseDiscoverRoute();
                     if (curRoute && curRoute.catalogId === "year" && curRoute.transportUrl) {
                         internalNavUntil = Date.now() + 900;
+                        routeOverride = { catalogId: "top", genre: "" };
                         window.location.hash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(curRoute.type || "series")}/top`;
                     }
                 }
-                applyFilterStateChange();
+                applyFilterStateChange(routeOverride);
             });
 
             el.addEventListener("keydown", (e) => {
@@ -1326,14 +1471,16 @@
 
                 // If currently on the "year" catalog (e.g. New -> 2026), switch underlying catalog to "top"
                 // so the 3rd dropdown switches cleanly to Genre ("Select genre" / Action / Drama / Crime / ...)
+                let routeOverride = null;
                 const curRoute = parseDiscoverRoute();
                 if (curRoute && curRoute.catalogId === "year" && curRoute.transportUrl) {
                     internalNavUntil = Date.now() + 900;
+                    routeOverride = { catalogId: "top", genre: "" };
                     const topHash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(curRoute.type || "series")}/top`;
                     window.location.hash = topHash;
                 }
                 syncSecondDropdownLabel(getNativeDropdowns(getActiveDiscoverRoot()));
-                applyFilterStateChange();
+                applyFilterStateChange(routeOverride);
             };
 
             opt.addEventListener("click", pickStatus, true);
@@ -1355,6 +1502,16 @@
 
     // -------------------- Filtered Grid & Native MetaPreview Rendering --------------------
     function clearFilteredUI(routeRoot) {
+        if (appendRafId) {
+            cancelAnimationFrame(appendRafId);
+            appendRafId = 0;
+        }
+        if (sentinelObserver) {
+            sentinelObserver.disconnect();
+            sentinelObserver = null;
+        }
+        state.renderedCount = 0;
+        state.activeRouteOverride = null;
         if (!routeRoot) return;
         const customGrid = routeRoot.querySelector('[data-imberio-dsf-grid="1"]');
         if (customGrid) customGrid.remove();
@@ -1365,7 +1522,7 @@
         });
     }
 
-    function applyFilterStateChange() {
+    function applyFilterStateChange(routeOverride = null) {
         const routeRoot = getActiveDiscoverRoot();
         if (!routeRoot) return;
         const nativeMenus = getNativeDropdowns(routeRoot);
@@ -1378,10 +1535,24 @@
             clearFilteredUI(routeRoot);
             return;
         }
-        void loadFilteredBatch(true);
+        state.activeRouteOverride = routeOverride;
+        void loadFilteredBatch(true, routeOverride);
     }
 
-    function renderFilteredUI(routeRoot) {
+    function buildCardElement(it, idx, cls, itemCls, linkCls, watchedCls) {
+        const div = document.createElement("div");
+        div.className = idx === state.selectedIndex ? `${itemCls} selected` : itemCls;
+        div.setAttribute("data-dsf-idx", String(idx));
+        const watched = isSeriesWatched(it.id);
+        const watchedHtml =
+            watched && watchedCls
+                ? `<div class="${escapeHtml(watchedCls)}"><svg class="${escapeHtml(cls.watchedIcon || "")}" viewBox="0 0 512 512"><path d="M421 128 197 384l-96-96" style="stroke: currentcolor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 60; fill: none;"></path></svg></div>`
+                : "";
+        div.innerHTML = `<a tabindex="0" title="${escapeHtml(it.name)}" data-index="${idx}" class="${escapeHtml(linkCls)}" href="#/detail/series/${encodeURIComponent(it.id)}"><div class="${escapeHtml(cls.posterContainer)}"><div class="${escapeHtml(cls.posterImgLayer)}"><img class="${escapeHtml(cls.posterImg)}" src="${escapeHtml(it.poster)}" alt=" " loading="lazy" decoding="async"></div>${watchedHtml}</div><div class="${escapeHtml(cls.titleBar)}"><div class="${escapeHtml(cls.titleLabel)}">${escapeHtml(it.name)}</div></div></a>`;
+        return div;
+    }
+
+    function syncFilteredGridIncremental(routeRoot, fullReset) {
         if (!routeRoot || !hasActiveFilter()) return;
         const cls = extractNativeClasses(routeRoot);
         const nativeGrid = routeRoot.querySelector('[class*="meta-items-container-"]:not([data-imberio-dsf-grid])');
@@ -1389,8 +1560,9 @@
             nativeGrid?.parentElement || routeRoot.querySelector('[class*="catalog-container-"]');
         if (!catalogContainer) return;
 
-        if (nativeGrid) nativeGrid.setAttribute("data-imberio-dsf-hidden", "1");
-        // Also hide any native empty/loading message containers inside catalogContainer while filtering
+        if (nativeGrid && nativeGrid.getAttribute("data-imberio-dsf-hidden") !== "1") {
+            nativeGrid.setAttribute("data-imberio-dsf-hidden", "1");
+        }
         Array.from(catalogContainer.children).forEach((ch) => {
             if (
                 ch.matches('[class*="selectable-inputs-container-"]') ||
@@ -1400,7 +1572,9 @@
                 return;
             }
             if (ch.matches('[class*="message-container-"], [class*="meta-items-container-"]')) {
-                ch.setAttribute("data-imberio-dsf-hidden", "1");
+                if (ch.getAttribute("data-imberio-dsf-hidden") !== "1") {
+                    ch.setAttribute("data-imberio-dsf-hidden", "1");
+                }
             }
         });
 
@@ -1411,24 +1585,21 @@
             grid.className = (cls.metaItems || "").replace(/\banimation-fade-in\b/g, "").trim();
             catalogContainer.appendChild(grid);
 
-            grid.addEventListener("scroll", () => {
-                if (state.loading || state.loadingMore || !state.hasMore) return;
-                if (grid.scrollHeight - grid.scrollTop - grid.clientHeight < 420) {
-                    void loadFilteredBatch(false);
-                }
-            });
+            grid.addEventListener(
+                "scroll",
+                () => {
+                    if (state.loading || state.loadingMore || !state.hasMore) return;
+                    if (grid.scrollHeight - grid.scrollTop - grid.clientHeight < 950) {
+                        void loadFilteredBatch(false);
+                    }
+                },
+                { passive: true }
+            );
 
             grid.addEventListener("click", (e) => {
                 const t = e.target instanceof Element ? e.target : null;
-                if (t?.closest("[data-dsf-load-more]")) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void loadFilteredBatch(false);
-                    return;
-                }
                 const cardEl = t?.closest("[data-dsf-idx]");
                 if (!cardEl) return;
-                // Left-click selects card for right-side MetaPreview; ctrl/meta/double-click opens details
                 if (e.ctrlKey || e.metaKey || e.shiftKey) return;
                 e.preventDefault();
                 const idx = Number(cardEl.getAttribute("data-dsf-idx"));
@@ -1441,7 +1612,7 @@
                     state.selectedIndex = idx;
                     grid.querySelectorAll("[data-dsf-idx].selected").forEach((n) => n.classList.remove("selected"));
                     cardEl.classList.add("selected");
-                    renderFilteredPreview(routeRoot);
+                    renderFilteredPreview(routeRoot, true);
                 }
             });
 
@@ -1458,58 +1629,109 @@
             });
         }
 
-        const prevScrollTop = grid.scrollTop;
         const itemCls = [cls.metaItem, cls.posterShape].filter(Boolean).join(" ");
         const linkCls = cls.metaLink || cls.btnContainer || "";
         const watchedCls = [cls.watchedLayer, cls.watchedBadge].filter(Boolean).join(" ");
 
-        const cardsHtml = state.items
-            .map((it, idx) => {
-                const selected = idx === state.selectedIndex ? " selected" : "";
-                const watched = isSeriesWatched(it.id);
-                const watchedHtml =
-                    watched && watchedCls
-                        ? `<div class="${escapeHtml(watchedCls)}"><svg class="${escapeHtml(cls.watchedIcon || "")}" viewBox="0 0 512 512"><path d="M421 128 197 384l-96-96" style="stroke: currentcolor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 60; fill: none;"></path></svg></div>`
-                        : "";
-                return `<div class="${escapeHtml(itemCls)}${selected}" data-dsf-idx="${idx}"><a tabindex="0" title="${escapeHtml(it.name)}" data-index="${idx}" class="${escapeHtml(linkCls)}" href="#/detail/series/${encodeURIComponent(it.id)}"><div class="${escapeHtml(cls.posterContainer)}"><div class="${escapeHtml(cls.posterImgLayer)}"><img class="${escapeHtml(cls.posterImg)}" src="${escapeHtml(it.poster)}" alt=" " loading="lazy"></div>${watchedHtml}</div><div class="${escapeHtml(cls.titleBar)}"><div class="${escapeHtml(cls.titleLabel)}">${escapeHtml(it.name)}</div></div></a></div>`;
-            })
-            .join("");
+        if (fullReset) {
+            if (sentinelObserver) {
+                sentinelObserver.disconnect();
+                sentinelObserver = null;
+            }
+            grid.innerHTML = "";
+            grid.scrollTop = 0;
+            state.renderedCount = 0;
+        }
 
+        // Ensure persistent bottom status/infinite-scroll sentinel exists
+        let statusBar = grid.querySelector('[data-imberio-dsf-status-bar="1"]');
+        if (!statusBar) {
+            statusBar = document.createElement("div");
+            statusBar.setAttribute("data-imberio-dsf-status-bar", "1");
+            grid.appendChild(statusBar);
+
+            if (typeof IntersectionObserver === "function") {
+                sentinelObserver = new IntersectionObserver(
+                    (entries) => {
+                        if (!alive || state.loading || state.loadingMore || !state.hasMore) return;
+                        if (entries.some((ent) => ent.isIntersecting)) {
+                            void loadFilteredBatch(false);
+                        }
+                    },
+                    { root: grid, rootMargin: "900px 0px" }
+                );
+                sentinelObserver.observe(statusBar);
+            }
+        }
+
+        // Show clean shimmer skeleton cards ONLY while waiting for the very first matches
+        if (state.items.length === 0 && state.loading) {
+            if (!grid.querySelector('[data-dsf-skel="1"]')) {
+                const skelFrag = document.createDocumentFragment();
+                for (let s = 0; s < 14; s++) {
+                    const sk = document.createElement("div");
+                    sk.className = itemCls;
+                    sk.setAttribute("data-dsf-skel", "1");
+                    sk.innerHTML = `<div class="dsf-skel-box"></div><div class="dsf-skel-line"></div>`;
+                    skelFrag.appendChild(sk);
+                }
+                grid.insertBefore(skelFrag, statusBar);
+            }
+        } else if (state.items.length > 0) {
+            const skels = grid.querySelectorAll('[data-dsf-skel="1"]');
+            if (skels.length) skels.forEach((n) => n.remove());
+        }
+
+        // Append ONLY newly arrived items (zero destruction/re-decode of existing poster images!)
+        if (state.items.length > state.renderedCount) {
+            const frag = document.createDocumentFragment();
+            for (let idx = state.renderedCount; idx < state.items.length; idx++) {
+                frag.appendChild(buildCardElement(state.items[idx], idx, cls, itemCls, linkCls, watchedCls));
+            }
+            grid.insertBefore(frag, statusBar);
+            state.renderedCount = state.items.length;
+        }
+
+        // Update minimal status sentinel (NO "Load more" button — infinite scroll handles pagination silently!)
         const filterParts = [];
         if (state.statusFilter) filterParts.push(state.statusFilter === "ended" ? "Ended" : "Ongoing");
         if (state.seasonFilter) filterParts.push(getSeasonButtonLabel());
         const filterSummary = filterParts.join(" · ");
 
-        let footerHtml = "";
-        if (state.loading || state.loadingMore) {
-            const countTxt = state.items.length > 0 ? ` (${state.items.length} found)` : "";
-            footerHtml = `<div data-imberio-dsf-status-bar="1"><div class="dsf-spinner"></div><span>Filtering ${escapeHtml(filterSummary)}…${countTxt}</span></div>`;
+        let nextStatusHtml = "";
+        if (state.loadingMore) {
+            nextStatusHtml = `<div class="dsf-spinner"></div>`;
         } else if (state.error) {
-            footerHtml = `<div data-imberio-dsf-status-bar="1"><span>${escapeHtml(state.error)}</span><button type="button" class="dsf-btn" data-dsf-load-more="1">Retry</button></div>`;
-        } else if (state.items.length === 0) {
-            footerHtml = `<div data-imberio-dsf-status-bar="1"><span>No matching series found for ${escapeHtml(filterSummary)}.</span>${state.hasMore ? `<button type="button" class="dsf-btn" data-dsf-load-more="1">Scan more</button>` : ""}</div>`;
-        } else if (state.hasMore) {
-            footerHtml = `<div data-imberio-dsf-status-bar="1"><button type="button" class="dsf-btn" data-dsf-load-more="1">Load more (${state.items.length} shown)</button></div>`;
+            nextStatusHtml = `<span>${escapeHtml(state.error)}</span>`;
+        } else if (!state.loading && state.items.length === 0) {
+            nextStatusHtml = `<span>No matching series found for ${escapeHtml(filterSummary)}.</span>`;
         }
 
-        grid.innerHTML = cardsHtml + footerHtml;
-        if (prevScrollTop > 0) grid.scrollTop = prevScrollTop;
+        if (statusBar.innerHTML !== nextStatusHtml) {
+            statusBar.innerHTML = nextStatusHtml;
+        }
 
-        renderFilteredPreview(routeRoot);
+        renderFilteredPreview(routeRoot, false);
     }
 
-    function renderFilteredPreview(routeRoot) {
+    function renderFilteredPreview(routeRoot, force) {
         if (!routeRoot || !hasActiveFilter()) return;
         const nativePreview = routeRoot.querySelector('[class*="meta-preview-"]:not([data-imberio-dsf-preview])');
         const contentHost = nativePreview?.parentElement || routeRoot.querySelector('[class*="discover-content-"]');
         if (!contentHost) return;
 
-        if (nativePreview) nativePreview.setAttribute("data-imberio-dsf-hidden", "1");
+        if (nativePreview && nativePreview.getAttribute("data-imberio-dsf-hidden") !== "1") {
+            nativePreview.setAttribute("data-imberio-dsf-hidden", "1");
+        }
 
         const item = state.items[state.selectedIndex] || state.items[0] || null;
         let preview = contentHost.querySelector('[data-imberio-dsf-preview="1"]');
         if (!item) {
             if (preview) preview.remove();
+            return;
+        }
+        // Skip redundant MetaPreview DOM rebuilds while streaming more cards into the grid!
+        if (!force && preview && preview.dataset.dsfItemId === item.id) {
             return;
         }
 
@@ -1533,6 +1755,7 @@
             preview.className = nativePreview ? nativePreview.className : "";
             contentHost.appendChild(preview);
         }
+        preview.dataset.dsfItemId = item.id;
 
         const inLib = isSeriesInLibrary(item.id);
         const watched = isSeriesWatched(item.id);
@@ -1733,6 +1956,7 @@
             state.statusFilter = null;
             state.seasonFilter = "";
             state.userPickedExtraAfterStatus = false;
+            state.activeRouteOverride = null;
             clearFilteredUI(routeRoot);
         } else if (Date.now() < internalNavUntil) {
             // Preserve active statusFilter & seasonFilter during our automatic year->top genre-bar switch
@@ -1740,6 +1964,7 @@
             // User switched 2nd dropdown natively (e.g. New -> Popular)
             state.statusFilter = null;
             state.userPickedExtraAfterStatus = false;
+            state.activeRouteOverride = null;
             if (hasActiveFilter()) {
                 void loadFilteredBatch(true);
             } else {
@@ -1747,6 +1972,7 @@
             }
         } else if (extraChanged) {
             // User picked a Genre or Year in 3rd dropdown
+            state.activeRouteOverride = null;
             if (state.statusFilter) state.userPickedExtraAfterStatus = true;
             if (hasActiveFilter()) {
                 void loadFilteredBatch(true);
@@ -1756,6 +1982,7 @@
         mountOrUpdateSeasonsDropdown(routeRoot, nativeMenus, true);
         syncSecondDropdownLabel(nativeMenus);
         injectStatusOptionsIntoSecondDropdown(routeRoot, nativeMenus, true);
+        scheduleIdlePrewarm();
 
         if (hasActiveFilter()) {
             const hasCustomGrid = Boolean(routeRoot.querySelector('[data-imberio-dsf-grid="1"]'));
@@ -1764,7 +1991,7 @@
             } else {
                 const nativeGrid = routeRoot.querySelector('[class*="meta-items-container-"]:not([data-imberio-dsf-grid])');
                 if (nativeGrid && nativeGrid.getAttribute("data-imberio-dsf-hidden") !== "1") {
-                    renderFilteredUI(routeRoot);
+                    syncFilteredGridIncremental(routeRoot, false);
                 }
             }
         }
@@ -1823,6 +2050,8 @@
         alive = false;
         fetchGen++;
         if (observer) observer.disconnect();
+        if (sentinelObserver) sentinelObserver.disconnect();
+        if (appendRafId) cancelAnimationFrame(appendRafId);
         if (syncTimer) clearTimeout(syncTimer);
         if (cacheSaveTimer) clearTimeout(cacheSaveTimer);
         document.removeEventListener("mousedown", onDocumentMouseDown, true);
