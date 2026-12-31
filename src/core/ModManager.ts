@@ -200,37 +200,8 @@ class ModManager {
     }
 
     public static async fetchMods(commitSha?: string | null): Promise<{ plugins: unknown[]; themes: unknown[] }> {
-        const [hubResult, officialResult] = await Promise.allSettled([
-            this.fetchCustomHubMods(commitSha),
-            fetch(URLS.REGISTRY, { cache: "no-store", signal: AbortSignal.timeout(12_000) }).then((r) => {
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                return r.json();
-            }),
-        ]);
-
-        const hubData = hubResult.status === "fulfilled" ? hubResult.value : { plugins: [], themes: [] };
-        const officialRaw = officialResult.status === "fulfilled" ? officialResult.value : { plugins: [], themes: [] };
-
-        const mergeLists = (hubItems: unknown[], officialItems: unknown[]): unknown[] => {
-            const seen = new Set<string>();
-            const merged: unknown[] = [];
-            for (const item of [...hubItems, ...officialItems]) {
-                const mod = item as { download?: string; name?: string };
-                const key = (mod?.download ? Helpers.getFileNameFromUrl(mod.download) : mod?.name || "").toLowerCase();
-                if (key && seen.has(key)) continue;
-                if (key) seen.add(key);
-                merged.push(item);
-            }
-            return merged;
-        };
-
-        const officialPlugins = Array.isArray(officialRaw?.plugins) ? officialRaw.plugins : [];
-        const officialThemes = Array.isArray(officialRaw?.themes) ? officialRaw.themes : [];
-
-        return {
-            plugins: mergeLists(hubData.plugins, officialPlugins),
-            themes: mergeLists(hubData.themes, officialThemes),
-        };
+        // Strictly use iiMBdr's official iMBerio Hub registry only (no third-party upstream registry plugins)
+        return this.fetchCustomHubMods(commitSha);
     }
 
     private static computeNormalizedSha256(text: string): string {

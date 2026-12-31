@@ -211,7 +211,6 @@ export const FILE_EXTENSIONS = {
 export const URLS = {
     STREMIO_WEB: 'https://web.stremio.com/',
     STREMIO_WEB_ADD_ADDON: 'https://web.stremio.com/#/addons?addon=',
-    REGISTRY: 'https://raw.githubusercontent.com/REVENGE977/stremio-enhanced-registry/refs/heads/main/registry.json',
     CUSTOM_HUB_REGISTRY: CHANNEL.customHubRegistry,
     CUSTOM_HUB_REPO: CHANNEL.customHubRepo,
     VERSION_CHECK: CHANNEL.versionCheck,
