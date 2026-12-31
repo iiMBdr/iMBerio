@@ -12,6 +12,16 @@
       "default": true
     },
     {
+      "name": "Board Catalogs",
+      "author": "iiMBdr",
+      "description": "Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogs.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogs.plugin.js",
+      "sha256": "c80a35b1620b3a31a1ccfeb2a743ade428e656e36b0b74fb9cfc5f4f19ebedb3",
+      "default": false
+    },
+    {
       "name": "Board Catalog Switcher",
       "author": "iiMBdr",
       "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
@@ -36,11 +46,11 @@
       "name": "Continue Watching Spotlight",
       "author": "iiMBdr",
       "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
-      "version": "1.1.6",
+      "version": "1.1.8",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/continue-watching-spotlight.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js",
-      "sha256": "bb5d97259b9a7d11d831ce05439056ebb3c579d217b145bff85dfb0b35d16b91",
+      "sha256": "c3c06d5bc1bf1f70d051c01025f3d4a36746b7eafd6970ff8ed097174b9f8e20",
       "default": false
     },
     {
@@ -80,11 +90,11 @@
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
-      "version": "3.1.5",
+      "version": "3.4.2",
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/icons/tvtime-calendar.png",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/TVTimeCalendar.plugin.js",
-      "sha256": "a46683d0311a45914eb594916ab82f8f411e2661295e0389f60a374f9fa15d67",
+      "sha256": "e5252adb6875a8d5de3d0223cdd587cd93d69e8686981d51f4519f6c56ef3c68",
       "default": true
     },
     {

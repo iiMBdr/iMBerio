@@ -1,11 +1,11 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.5
+ * @version 3.4.2
  * @author iiMBdr
  * @default true
- * @changelog Switch to approved public Production Trakt Client ID so all users can sign in directly in one click.
- * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
+ * @changelog Added a Season & Episode progress picker when marking a series as watched so you can either mark the entire show complete or pick the exact season and episode you reached.
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/TVTimeCalendar.plugin.js
  */
 
 (function () {
@@ -24,17 +24,35 @@
         FRIEND_TRAKT_MAP: "tvtc_friend_trakt_v1",
         LIKED_COMMENTS: "tvtc_liked_comments_v1",
         DROPPED_SHOWS: "tvtc_dropped_shows_v1",
+        STREAK_CACHE: "tvtc_streak_v1",
+        OFFLINE_QUEUE: "tvtc_offline_queue_v1",
+        HIDDEN_RECENT: "tvtc_hidden_recent_v1",
+        TIER_MEDIA_CLASS: "tvtc_tier_media_class_v1",
+    };
+
+    const VALID_TIER_TABS = new Set(["all", "series", "movie", "anime", "cartoon"]);
+    const TIER_CAT_ORDER = ["series", "movie", "anime", "cartoon"];
+    const TIER_CAT_LABELS = {
+        all: "All",
+        series: "Shows",
+        movie: "Movies",
+        anime: "Anime",
+        cartoon: "Cartoons",
+    };
+    const TIER_CARD_TAG_LABELS = {
+        series: "TV",
+        movie: "Movie",
+        anime: "Anime",
+        cartoon: "Cartoon",
     };
 
     const DEFAULT_STATS_ORDER = [
         "hero",
         "lists",
         "kpis",
-        "monthly",
-        "genres_rhythm",
         "top_shows",
-        "networks_ratings",
-        "history",
+        "recent_networks_genres",
+        "activity_charts",
         "milestones",
     ];
 
@@ -42,11 +60,9 @@
         hero: "Watch Time Summary",
         lists: "My Lists & Tiers",
         kpis: "Key Metrics",
-        monthly: "Last 12 Months Activity",
-        genres_rhythm: "Top Genres & Weekly Rhythm",
-        top_shows: "Most-Watched Series",
-        networks_ratings: "Top Networks & Ratings",
-        history: "Watch History",
+        top_shows: "Most-Watched Series & Movies",
+        recent_networks_genres: "Recently Logged, Networks & Genres",
+        activity_charts: "Decades, Activity & Rhythm",
         milestones: "Milestones",
     };
 
@@ -110,6 +126,8 @@
         star: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
         flame: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>`,
         award: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>`,
+        download: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+        sparkles: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>`,
     };
 
     // -------------------- Storage & State --------------------
@@ -142,7 +160,18 @@
         statsOrder: DEFAULT_STATS_ORDER.slice(),
     };
 
+    const LEGACY_STATS_IDS = new Set([
+        "monthly",
+        "genres_rhythm",
+        "networks_ratings",
+        "history",
+        "decades_ratings",
+        "activity_rhythm",
+    ]);
     function normalizeStatsOrder(order) {
+        if (Array.isArray(order) && order.some((id) => LEGACY_STATS_IDS.has(id))) {
+            return DEFAULT_STATS_ORDER.slice();
+        }
         const out = [];
         if (Array.isArray(order)) {
             for (const id of order) {
@@ -173,6 +202,7 @@
                 ? item.items.slice(0, 200).filter((it) => it && typeof it.imdb === "string" && /^tt\d+$/i.test(it.imdb)).map((it) => ({
                       imdb: it.imdb,
                       type: it.type === "movie" ? "movie" : "series",
+                      category: it.category === "anime" || it.category === "cartoon" ? it.category : "",
                       title: String(it.title || it.imdb).slice(0, 120),
                       year: String(it.year || "").slice(0, 12),
                       poster: typeof it.poster === "string" && /^https?:\/\//i.test(it.poster)
@@ -180,7 +210,8 @@
                           : `https://images.metahub.space/poster/small/${it.imdb}/img`,
                   }))
                 : [];
-            out.push({ id, name, kind, tier, color, items });
+            const defaultTab = typeof item.defaultTab === "string" && VALID_TIER_TABS.has(item.defaultTab) ? item.defaultTab : "";
+            out.push({ id, name, kind, tier, color, defaultTab, items });
         }
         return out;
     }
@@ -189,6 +220,141 @@
     prefs.statsOrder = normalizeStatsOrder(prefs.statsOrder);
     if (prefs.upcomingView !== "show") prefs.upcomingView = "date";
     let customLists = normalizeCustomLists(readJSON(STORAGE_KEYS.CUSTOM_LISTS, []));
+    const tierMediaClassCache = (() => {
+        const raw = readJSON(STORAGE_KEYS.TIER_MEDIA_CLASS, {});
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    })();
+    const tierClassInFlight = new Set();
+
+    function saveTierMediaClassCache() {
+        const keys = Object.keys(tierMediaClassCache);
+        if (keys.length > 3000) {
+            for (const k of keys.slice(0, keys.length - 2500)) delete tierMediaClassCache[k];
+        }
+        writeJSON(STORAGE_KEYS.TIER_MEDIA_CLASS, tierMediaClassCache);
+    }
+
+    function classifyMediaBucket(type, genres, country, language) {
+        const mediaType = type === "movie" ? "movie" : "series";
+        const gList = Array.isArray(genres) ? genres.map((g) => String(g || "").trim().toLowerCase()) : [];
+        const hasAnime = gList.includes("anime");
+        const hasAnimation = gList.includes("animation");
+        if (hasAnime) return "anime";
+        if (hasAnimation) {
+            const cStr = String(country || "").trim();
+            const firstCountry = cStr.split(",")[0].trim().toLowerCase();
+            const langStr = String(language || "").trim().toLowerCase();
+            const isJapanese =
+                /^(jp|jpn|japan)$/.test(firstCountry) ||
+                /^(ja|jpn|japanese)$/.test(langStr);
+            return isJapanese ? "anime" : "cartoon";
+        }
+        return mediaType;
+    }
+
+    function getTierItemCategory(it, showsByImdb = null, moviesByImdb = null) {
+        const mediaType = it?.type === "movie" ? "movie" : "series";
+        const imdb = String(it?.imdb || "").trim().toLowerCase();
+        if (it?.category === "anime" || it?.category === "cartoon") return it.category;
+        const k = imdb ? `${mediaType}:${imdb}` : "";
+        if (k && VALID_TIER_TABS.has(tierMediaClassCache[k]) && tierMediaClassCache[k] !== "all") {
+            return tierMediaClassCache[k];
+        }
+        const meta =
+            mediaType === "movie"
+                ? (moviesByImdb ? moviesByImdb.get(imdb) : state.movies.find((m) => String(m.imdb || "").toLowerCase() === imdb))
+                : (showsByImdb ? showsByImdb.get(imdb) : state.shows.find((s) => String(s.imdb || "").toLowerCase() === imdb));
+        if (meta && Array.isArray(meta.genres) && meta.genres.length > 0) {
+            const bucket = classifyMediaBucket(mediaType, meta.genres, meta.country, meta.language);
+            if (k) tierMediaClassCache[k] = bucket;
+            return bucket;
+        }
+        return mediaType;
+    }
+
+    let tierHydrateRunning = false;
+    async function hydrateMissingTierCategories(lists, readOnly = false) {
+        if (tierHydrateRunning || !Array.isArray(lists) || !lists.length) return;
+        const showsByImdb = new Map(state.shows.map((s) => [String(s.imdb || "").toLowerCase(), s]));
+        const moviesByImdb = new Map(state.movies.map((m) => [String(m.imdb || "").toLowerCase(), m]));
+        const pending = [];
+        const queuedKeys = new Set();
+
+        for (const list of lists) {
+            if (!Array.isArray(list?.items)) continue;
+            for (const it of list.items) {
+                const imdb = String(it?.imdb || "").trim().toLowerCase();
+                if (!/^tt\d+$/i.test(imdb)) continue;
+                const mediaType = it.type === "movie" ? "movie" : "series";
+                const k = `${mediaType}:${imdb}`;
+                if (tierMediaClassCache[k] || tierClassInFlight.has(k) || queuedKeys.has(k)) continue;
+                const meta = mediaType === "movie" ? moviesByImdb.get(imdb) : showsByImdb.get(imdb);
+                if (meta && Array.isArray(meta.genres) && meta.genres.length > 0) {
+                    const bucket = classifyMediaBucket(mediaType, meta.genres, meta.country, meta.language);
+                    tierMediaClassCache[k] = bucket;
+                    if (!readOnly && (bucket === "anime" || bucket === "cartoon") && it.category !== bucket) {
+                        it.category = bucket;
+                    }
+                    continue;
+                }
+                queuedKeys.add(k);
+                pending.push({ imdb, mediaType, key: k });
+            }
+        }
+
+        if (!pending.length) return;
+        tierHydrateRunning = true;
+        let changed = false;
+        let customListsMutated = false;
+        try {
+            const batchSize = 5;
+            for (let i = 0; i < Math.min(pending.length, 40); i += batchSize) {
+                const slice = pending.slice(i, i + batchSize);
+                await Promise.all(
+                    slice.map(async (job) => {
+                        tierClassInFlight.add(job.key);
+                        try {
+                            const res = await fetch(`https://v3-cinemeta.strem.io/meta/${job.mediaType}/${encodeURIComponent(job.imdb)}.json`);
+                            if (!res.ok) {
+                                tierMediaClassCache[job.key] = job.mediaType;
+                                return;
+                            }
+                            const json = await res.json();
+                            const m = json?.meta;
+                            const bucket = m
+                                ? classifyMediaBucket(job.mediaType, m.genres, m.country, m.language)
+                                : job.mediaType;
+                            tierMediaClassCache[job.key] = bucket;
+                            changed = true;
+                            if (!readOnly) {
+                                const tagCat = bucket === "anime" || bucket === "cartoon" ? bucket : "";
+                                for (const cl of customLists) {
+                                    if (!Array.isArray(cl.items)) continue;
+                                    for (const it of cl.items) {
+                                        if (String(it.imdb || "").toLowerCase() === job.imdb && (it.type === "movie" ? "movie" : "series") === job.mediaType) {
+                                            if ((it.category || "") !== tagCat) {
+                                                it.category = tagCat;
+                                                customListsMutated = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch {
+                            // Leave uncached for next visit on transient network error
+                        } finally {
+                            tierClassInFlight.delete(job.key);
+                        }
+                    })
+                );
+            }
+            if (changed) saveTierMediaClassCache();
+            if (customListsMutated) saveCustomLists();
+        } finally {
+            tierHydrateRunning = false;
+        }
+        if (changed && isCalendarRoute() && !state.pickerModal) render();
+    }
     let traktConfig = Object.assign(
         {
             clientId: "",
@@ -213,9 +379,36 @@
     }
 
     let hiddenShows = new Set(readJSON(STORAGE_KEYS.HIDDEN_SHOWS, []));
+    let hiddenRecentItems = new Set(readJSON(STORAGE_KEYS.HIDDEN_RECENT, []));
     let droppedShows = new Set(readJSON(STORAGE_KEYS.DROPPED_SHOWS, []));
     let localWatched = new Set(readJSON(STORAGE_KEYS.LOCAL_WATCHED, []));
     let likedComments = new Set(readJSON(STORAGE_KEYS.LIKED_COMMENTS, []).map(Number).filter(Boolean));
+
+    function saveHiddenRecentItems() {
+        writeJSON(STORAGE_KEYS.HIDDEN_RECENT, Array.from(hiddenRecentItems).slice(-300));
+        notifySnapshotUpdated();
+    }
+
+    function recentFeedTitleKey(f) {
+        if (!f) return "";
+        if (f.imdb) return `t:${f.imdb}`;
+        if (f.link) return `t:${f.link}`;
+        return f.title ? `t:${String(f.title).toLowerCase()}` : "";
+    }
+
+    function recentFeedEntryKey(f) {
+        if (!f) return "";
+        if (f.entryId) return `e:${f.entryId}`;
+        const ts = f.watchedAt ? new Date(f.watchedAt).getTime() : 0;
+        return `e:${f.imdb || f.title || ""}:${Number.isFinite(ts) ? ts : 0}`;
+    }
+
+    function isRecentFeedItemHidden(f) {
+        if (!hiddenRecentItems.size || !f) return false;
+        const tk = recentFeedTitleKey(f);
+        const ek = recentFeedEntryKey(f);
+        return Boolean((tk && hiddenRecentItems.has(tk)) || (ek && hiddenRecentItems.has(ek)));
+    }
 
     function saveDroppedShows() {
         writeJSON(STORAGE_KEYS.DROPPED_SHOWS, Array.from(droppedShows));
@@ -255,9 +448,470 @@
         editingStatsLayout: false,
         listModal: null,
         pickerModal: null,
+        friendListTabs: {}, // listId -> "series" | "movie" (read-only friend view tab overrides)
         expandedUpcomingShows: new Set(),
         dragStatId: null,
+        heroInsightsExpanded: false,
+        originChartMode: "countries", // "countries" | "languages"
+        topMediaTab: "series", // "series" | "movies"
+        historySyncStatus: { syncing: false, complete: false, count: 0, page: 0, totalPages: 0, syncedAt: 0 },
+        lastStatsRawInputs: null,
     };
+
+    // -------------------- Incremental Local Trakt History Cache (IndexedDB) --------------------
+    const HISTORY_IDB_NAME = "tvtc_history_cache_v1";
+    const HISTORY_IDB_STORE = "users";
+    let historyIdbPromise = null;
+    let historySyncPromise = null;
+    let liveStreakData = { count: 0, longest: 0, lastWatchedYmd: "", slug: "", updatedAt: 0 };
+
+    function openHistoryIDB() {
+        if (historyIdbPromise) return historyIdbPromise;
+        historyIdbPromise = new Promise((resolve) => {
+            if (typeof indexedDB === "undefined") {
+                resolve(null);
+                return;
+            }
+            try {
+                const req = indexedDB.open(HISTORY_IDB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(HISTORY_IDB_STORE)) {
+                        db.createObjectStore(HISTORY_IDB_STORE, { keyPath: "slug" });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+        return historyIdbPromise;
+    }
+
+    async function idbGetHistory(slug) {
+        const key = String(slug || "").trim().toLowerCase();
+        if (!key) return null;
+        const db = await openHistoryIDB();
+        if (!db) return null;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(HISTORY_IDB_STORE, "readonly");
+                const req = tx.objectStore(HISTORY_IDB_STORE).get(key);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+    }
+
+    async function idbPutHistory(record) {
+        if (!record || !record.slug) return;
+        const db = await openHistoryIDB();
+        if (!db) return;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(HISTORY_IDB_STORE, "readwrite");
+                tx.objectStore(HISTORY_IDB_STORE).put(record);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            } catch {
+                resolve();
+            }
+        });
+    }
+
+    function normalizeCompactHistoryRow(h) {
+        if (!h) return null;
+        // Already compact format
+        if ((h.t === "e" || h.t === "m") && typeof h.at === "number" && Number.isFinite(h.at)) {
+            return h;
+        }
+        if (!h.watched_at) return null;
+        const ms = Date.parse(h.watched_at);
+        if (!Number.isFinite(ms)) return null;
+        if (h.type === "episode" && h.show && h.episode) {
+            if (Number(h.episode.season) === 0) return null;
+            return {
+                id: h.id ? String(h.id) : `e:${h.show.ids?.imdb || h.show.title || ""}:${h.episode.season}:${h.episode.number}:${ms}`,
+                t: "e",
+                at: ms,
+                s: String(h.show.title || h.show.ids?.imdb || "Show"),
+                im: String(h.show.ids?.imdb || ""),
+                se: Number(h.episode.season || 0),
+                ep: Number(h.episode.number || 0),
+                et: String(h.episode.title || ""),
+            };
+        }
+        if (h.type === "movie" && h.movie) {
+            return {
+                id: h.id ? String(h.id) : `m:${h.movie.ids?.imdb || h.movie.title || ""}:${ms}`,
+                t: "m",
+                at: ms,
+                s: String(h.movie.title || h.movie.ids?.imdb || "Movie"),
+                im: String(h.movie.ids?.imdb || ""),
+                yr: Number(h.movie.year || 0),
+            };
+        }
+        return null;
+    }
+
+    function mergeCompactHistory(existingItems, rawNewRows) {
+        const byId = new Map();
+        for (const it of existingItems || []) {
+            const norm = normalizeCompactHistoryRow(it);
+            if (norm) byId.set(norm.id, norm);
+        }
+        for (const raw of rawNewRows || []) {
+            const norm = normalizeCompactHistoryRow(raw);
+            if (norm) byId.set(norm.id, norm);
+        }
+        const merged = Array.from(byId.values());
+        merged.sort((a, b) => b.at - a.at);
+        return merged;
+    }
+
+    function localDayIndexFromYMD(ymd) {
+        const parts = String(ymd || "").split("-");
+        if (parts.length !== 3) return null;
+        const y = Number(parts[0]);
+        const m = Number(parts[1]);
+        const d = Number(parts[2]);
+        if (!y || !m || !d) return null;
+        return Math.round(new Date(y, m - 1, d, 12, 0, 0, 0).getTime() / 86400000);
+    }
+
+    function computeStreakMetricsFromEvents(events, nowDate = new Date()) {
+        const daySet = new Set();
+        for (const ev of events || []) {
+            const ms = typeof ev.at === "number" ? ev.at : Date.parse(ev.watched_at || "");
+            if (!Number.isFinite(ms)) continue;
+            if (ev.type === "episode" && Number(ev.episode?.season) === 0) continue;
+            daySet.add(toLocalYMD(new Date(ms)));
+        }
+
+        const todayYmd = toLocalYMD(nowDate);
+        const yest = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1, 12);
+        const yesterdayYmd = toLocalYMD(yest);
+
+        // Current active streak: today or yesterday keeps streak alive; missing a full day resets to 0
+        let currentStreak = 0;
+        let lastActiveYmd = "";
+        const cursor = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), 12);
+        if (daySet.has(todayYmd)) {
+            lastActiveYmd = todayYmd;
+        } else if (daySet.has(yesterdayYmd)) {
+            lastActiveYmd = yesterdayYmd;
+            cursor.setDate(cursor.getDate() - 1);
+        }
+        if (lastActiveYmd) {
+            while (daySet.has(toLocalYMD(cursor))) {
+                currentStreak++;
+                cursor.setDate(cursor.getDate() - 1);
+            }
+        }
+
+        // Longest consecutive-day binge streak across all cached history
+        const sortedDays = Array.from(daySet)
+            .map((ymd) => ({ ymd, idx: localDayIndexFromYMD(ymd) }))
+            .filter((x) => x.idx !== null)
+            .sort((a, b) => a.idx - b.idx);
+
+        let longestStreak = 0;
+        let longestStart = "";
+        let longestEnd = "";
+        let runLen = 0;
+        let runStart = "";
+        let prevIdx = null;
+        for (const item of sortedDays) {
+            if (prevIdx !== null && item.idx === prevIdx + 1) {
+                runLen++;
+            } else {
+                runLen = 1;
+                runStart = item.ymd;
+            }
+            prevIdx = item.idx;
+            if (runLen >= longestStreak) {
+                longestStreak = runLen;
+                longestStart = runStart;
+                longestEnd = item.ymd;
+            }
+        }
+
+        return {
+            currentStreak,
+            lastActiveYmd,
+            longestStreak,
+            longestStart,
+            longestEnd,
+            activeDaysSet: daySet,
+        };
+    }
+
+    function loadPersistedStreakSummary() {
+        const saved = readJSON(STORAGE_KEYS.STREAK_CACHE, null);
+        if (!saved || typeof saved !== "object") return;
+        const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!isTraktConnected() || (slug && saved.slug && saved.slug !== slug)) {
+            liveStreakData = { count: 0, longest: 0, lastWatchedYmd: "", slug: "", updatedAt: 0 };
+            return;
+        }
+        const now = new Date();
+        const todayYmd = toLocalYMD(now);
+        const yestYmd = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12));
+        const stillAlive = saved.lastWatchedYmd === todayYmd || saved.lastWatchedYmd === yestYmd;
+        liveStreakData = {
+            count: stillAlive ? Math.max(0, Number(saved.count) || 0) : 0,
+            longest: Math.max(0, Number(saved.longest) || 0),
+            lastWatchedYmd: saved.lastWatchedYmd || "",
+            slug: saved.slug || slug,
+            updatedAt: Number(saved.updatedAt) || 0,
+        };
+    }
+
+    function updateLiveStreak(count, longest, lastWatchedYmd, slug) {
+        const cleanSlug = String(slug || traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        liveStreakData = {
+            count: isTraktConnected() ? Math.max(0, Number(count) || 0) : 0,
+            longest: Math.max(0, Number(longest) || 0),
+            lastWatchedYmd: String(lastWatchedYmd || ""),
+            slug: cleanSlug,
+            updatedAt: Date.now(),
+        };
+        writeJSON(STORAGE_KEYS.STREAK_CACHE, liveStreakData);
+        syncNavbarStreakBadge();
+    }
+
+    async function traktFetchHistoryPageWithBackoff(path) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                return await traktFetchRaw(path);
+            } catch (err) {
+                const m = String(err?.message || "").match(/wait\s+(\d+)s/i);
+                if (m && attempt < 2) {
+                    const waitMs = Math.min(15000, (Number(m[1]) || 3) * 1000 + 350);
+                    await new Promise((r) => setTimeout(r, waitMs));
+                    continue;
+                }
+                throw err;
+            }
+        }
+        return null;
+    }
+
+    async function syncTraktHistoryIncremental(userSlug, opts = {}) {
+        const { forceFull = false, allowBackfill = true } = opts;
+        const slug = String(userSlug || traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!isTraktConnected() || !slug) return { items: [], complete: false, syncedAt: 0 };
+
+        if (historySyncPromise && !forceFull) {
+            return historySyncPromise;
+        }
+
+        const run = (async () => {
+            let record = forceFull ? null : await idbGetHistory(slug);
+            const existingItems = Array.isArray(record?.items) ? record.items : [];
+
+            // Fast path: full history already cached -> pull ONLY newer entries using start_at!
+            if (record && record.complete && record.lastWatchedAt && !forceFull) {
+                state.historySyncStatus = {
+                    syncing: true,
+                    complete: true,
+                    count: existingItems.length,
+                    page: 1,
+                    totalPages: 1,
+                    syncedAt: record.syncedAt || 0,
+                };
+                try {
+                    const startMs = Date.parse(record.lastWatchedAt);
+                    const startIso = Number.isFinite(startMs)
+                        ? new Date(startMs + 1000).toISOString()
+                        : record.lastWatchedAt;
+                    const newRows = await traktFetchAllPages(
+                        `/sync/history?start_at=${encodeURIComponent(startIso)}`,
+                        250,
+                        10
+                    ).catch(() => []);
+                    const merged = newRows.length ? mergeCompactHistory(existingItems, newRows) : existingItems;
+                    const newestAt = merged.length ? new Date(merged[0].at).toISOString() : record.lastWatchedAt;
+                    const nextRecord = {
+                        slug,
+                        version: 1,
+                        complete: true,
+                        lastWatchedAt: newestAt,
+                        syncedAt: Date.now(),
+                        items: merged,
+                    };
+                    await idbPutHistory(nextRecord);
+                    state.historySyncStatus = {
+                        syncing: false,
+                        complete: true,
+                        count: merged.length,
+                        page: 1,
+                        totalPages: 1,
+                        syncedAt: nextRecord.syncedAt,
+                    };
+                    const sm = computeStreakMetricsFromEvents(merged);
+                    updateLiveStreak(sm.currentStreak, sm.longestStreak, sm.lastActiveYmd, slug);
+                    return nextRecord;
+                } catch {
+                    state.historySyncStatus.syncing = false;
+                    const sm = computeStreakMetricsFromEvents(existingItems);
+                    updateLiveStreak(sm.currentStreak, sm.longestStreak, sm.lastActiveYmd, slug);
+                    return record;
+                }
+            }
+
+            // Initial one-time backfill (or manual full resync)
+            state.historySyncStatus = {
+                syncing: true,
+                complete: false,
+                count: existingItems.length,
+                page: 1,
+                totalPages: 1,
+                syncedAt: record?.syncedAt || 0,
+            };
+
+            const limit = 500;
+            const firstResp = await traktFetchHistoryPageWithBackoff(`/sync/history?page=1&limit=${limit}`);
+            if (!firstResp || firstResp.status === 204) {
+                const emptyRec = { slug, version: 1, complete: true, lastWatchedAt: "", syncedAt: Date.now(), items: [] };
+                await idbPutHistory(emptyRec);
+                state.historySyncStatus = { syncing: false, complete: true, count: 0, page: 1, totalPages: 1, syncedAt: emptyRec.syncedAt };
+                updateLiveStreak(0, 0, "", slug);
+                return emptyRec;
+            }
+            const firstRows = await firstResp.json().catch(() => []);
+            const totalPages = Math.min(80, Math.max(1, parseInt(firstResp.headers.get("X-Pagination-Page-Count") || "1", 10) || 1));
+            let merged = mergeCompactHistory(forceFull ? [] : existingItems, Array.isArray(firstRows) ? firstRows : []);
+            const firstSm = computeStreakMetricsFromEvents(merged);
+            updateLiveStreak(firstSm.currentStreak, firstSm.longestStreak, firstSm.lastActiveYmd, slug);
+
+            const baseRec = {
+                slug,
+                version: 1,
+                complete: totalPages <= 1,
+                lastWatchedAt: merged.length ? new Date(merged[0].at).toISOString() : "",
+                syncedAt: Date.now(),
+                items: merged,
+            };
+            await idbPutHistory(baseRec);
+            state.historySyncStatus = {
+                syncing: totalPages > 1 && allowBackfill,
+                complete: totalPages <= 1,
+                count: merged.length,
+                page: 1,
+                totalPages,
+                syncedAt: baseRec.syncedAt,
+            };
+
+            if (totalPages > 1 && allowBackfill) {
+                // Continue full backfill politely in background (2 pages/batch + 220ms pause) so UI stays instant
+                void (async () => {
+                    let allMerged = merged;
+                    let completed = true;
+                    try {
+                        for (let p = 2; p <= totalPages; p += 2) {
+                            const pages = p + 1 <= totalPages ? [p, p + 1] : [p];
+                            const batch = await Promise.all(
+                                pages.map((pg) =>
+                                    traktFetchHistoryPageWithBackoff(`/sync/history?page=${pg}&limit=${limit}`)
+                                        .then((r) => (r && r.status !== 204 ? r.json().catch(() => []) : []))
+                                        .catch(() => {
+                                            completed = false;
+                                            return [];
+                                        })
+                                )
+                            );
+                            const flat = [];
+                            for (const chunk of batch) if (Array.isArray(chunk)) flat.push(...chunk);
+                            allMerged = mergeCompactHistory(allMerged, flat);
+                            state.historySyncStatus = {
+                                syncing: true,
+                                complete: false,
+                                count: allMerged.length,
+                                page: Math.min(totalPages, p + 1),
+                                totalPages,
+                                syncedAt: Date.now(),
+                            };
+                            if (p + 2 <= totalPages) await new Promise((r) => setTimeout(r, 220));
+                        }
+                    } catch {
+                        completed = false;
+                    }
+                    const finalRec = {
+                        slug,
+                        version: 1,
+                        complete: completed,
+                        lastWatchedAt: allMerged.length ? new Date(allMerged[0].at).toISOString() : "",
+                        syncedAt: Date.now(),
+                        items: allMerged,
+                    };
+                    await idbPutHistory(finalRec);
+                    state.historySyncStatus = {
+                        syncing: false,
+                        complete: completed,
+                        count: allMerged.length,
+                        page: totalPages,
+                        totalPages,
+                        syncedAt: finalRec.syncedAt,
+                    };
+                    const finalSm = computeStreakMetricsFromEvents(allMerged);
+                    updateLiveStreak(finalSm.currentStreak, finalSm.longestStreak, finalSm.lastActiveYmd, slug);
+                    if (state.lastStatsRawInputs) {
+                        state.stats = buildTraktStats({
+                            ...state.lastStatsRawInputs,
+                            recentHistory: allMerged,
+                        });
+                        if (isCalendarRoute()) render();
+                    }
+                })();
+            }
+
+            return baseRec;
+        })();
+
+        historySyncPromise = run.finally(() => {
+            if (historySyncPromise === run) historySyncPromise = null;
+        });
+        return historySyncPromise;
+    }
+
+    async function appendLocalHistoryWatchEvent(ep, markAsWatched) {
+        const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!slug) return;
+        const rec = (await idbGetHistory(slug)) || {
+            slug,
+            version: 1,
+            complete: false,
+            lastWatchedAt: "",
+            syncedAt: Date.now(),
+            items: [],
+        };
+        let items = Array.isArray(rec.items) ? rec.items.slice() : [];
+        if (markAsWatched) {
+            const nowMs = Date.now();
+            const ev = ep.type === "movie"
+                ? { id: `local:m:${ep.imdb}:${nowMs}`, t: "m", at: nowMs, s: ep.showName || ep.title || ep.imdb, im: ep.imdb || "", yr: Number(ep.year || 0) }
+                : { id: `local:e:${ep.imdb}:${ep.season}:${ep.episode}:${nowMs}`, t: "e", at: nowMs, s: ep.showName || ep.imdb, im: ep.imdb || "", se: Number(ep.season || 0), ep: Number(ep.episode || 0), et: ep.episodeTitle || "" };
+            items = mergeCompactHistory(items, [ev]);
+        } else {
+            items = items.filter((it) => {
+                if (ep.type === "movie") return !(it.t === "m" && it.im === ep.imdb);
+                return !(it.t === "e" && it.im === ep.imdb && Number(it.se) === Number(ep.season) && Number(it.ep) === Number(ep.episode));
+            });
+        }
+        rec.items = items;
+        if (items.length) rec.lastWatchedAt = new Date(items[0].at).toISOString();
+        rec.syncedAt = Date.now();
+        await idbPutHistory(rec);
+        const sm = computeStreakMetricsFromEvents(items);
+        updateLiveStreak(sm.currentStreak, sm.longestStreak, sm.lastActiveYmd, slug);
+        if (state.lastStatsRawInputs) {
+            state.stats = buildTraktStats({ ...state.lastStatsRawInputs, recentHistory: items });
+        }
+    }
 
     const cinemetaCache = { ts: 0, key: "", metas: [] };
     const commentsCache = new Map(); // cacheKey -> { ts, comments, epInfo, loading, error }
@@ -592,24 +1246,49 @@
             network: ep.network, background: ep.background, poster: ep.poster,
             deepLink: ep.deepLink, showLink: ep.showLink,
         }));
-        const shows = state.shows.map((show) => ({
-            imdb: show.imdb, name: show.name, poster: show.poster,
-            network: show.network, status: show.status, watchedEpisodes: show.watchedEpisodes,
-            airedEpisodes: show.airedEpisodes, firstWatchedAt: show.firstWatchedAt,
-            lastWatchedAt: show.lastWatchedAt, lastAirDate: show.lastAirDate,
-            dropped: Boolean(show.dropped || droppedShows.has(show.imdb)),
-            nextEpisode: show.nextEpisode ? {
-                season: show.nextEpisode.season, episode: show.nextEpisode.episode,
-                airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
-            } : null,
-        }));
+        const shows = state.shows
+            .filter((show) => show && show.imdb && !hiddenShows.has(show.imdb))
+            .map((show) => ({
+                imdb: show.imdb, name: show.name, poster: show.poster,
+                network: show.network, status: show.status, watchedEpisodes: show.watchedEpisodes,
+                airedEpisodes: show.airedEpisodes, firstWatchedAt: show.firstWatchedAt,
+                lastWatchedAt: show.lastWatchedAt, lastAirDate: show.lastAirDate,
+                dropped: Boolean(show.dropped || droppedShows.has(show.imdb)),
+                nextEpisode: show.nextEpisode ? {
+                    season: show.nextEpisode.season, episode: show.nextEpisode.episode,
+                    airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
+                } : null,
+            }));
+        const movies = (Array.isArray(state.movies) ? state.movies : [])
+            .filter((m) => m && m.imdb && !hiddenShows.has(m.imdb))
+            .map((m) => ({
+                imdb: m.imdb,
+                type: "movie",
+                name: m.name || m.imdb,
+                year: m.year ? String(m.year) : "",
+                poster: m.poster || `https://images.metahub.space/poster/small/${m.imdb}/img`,
+                watched: Boolean(m.watched),
+                inWatchlist: Boolean(m.inWatchlist),
+                plays: Number(m.plays || 0),
+                lastWatchedAt: m.lastWatchedAt || "",
+                firstWatchedAt: m.firstWatchedAt || "",
+            }));
+        const shareStats = state.stats
+            ? {
+                  ...state.stats,
+                  recentFeed: Array.isArray(state.stats.recentFeed)
+                      ? state.stats.recentFeed.filter((f) => !isRecentFeedItemHidden(f)).slice(0, 15)
+                      : [],
+              }
+            : null;
         return {
             version: 1,
             fetchedAt: Date.now(),
             traktUsername: traktConfig.username || "",
             episodes,
             shows,
-            stats: state.stats,
+            movies,
+            stats: shareStats,
             customLists: normalizeCustomLists(customLists),
             statsOrder: normalizeStatsOrder(prefs.statsOrder),
         };
@@ -647,8 +1326,40 @@
         });
         data.shows = data.shows.filter((show) => {
             if (show.nextEpisode) show.nextEpisode.airDate = reviveFriendDate(show.nextEpisode.airDate);
+            if (typeof show.imdb === "string" && !show.poster) {
+                show.poster = `https://images.metahub.space/poster/small/${show.imdb}/img`;
+            }
             return typeof show.name === "string" && typeof show.imdb === "string";
         });
+        if (Array.isArray(data.movies)) {
+            data.movies = data.movies
+                .filter((m) => m && typeof m.imdb === "string" && typeof m.name === "string")
+                .map((m) => ({
+                    ...m,
+                    type: "movie",
+                    poster: m.poster || `https://images.metahub.space/poster/small/${m.imdb}/img`,
+                    watched: Boolean(m.watched),
+                    inWatchlist: Boolean(m.inWatchlist),
+                    plays: Number(m.plays || 0),
+                }));
+        } else if (Array.isArray(data.stats?.topMovies)) {
+            data.movies = data.stats.topMovies
+                .filter((m) => m && typeof m.imdb === "string" && typeof m.name === "string")
+                .map((m) => ({
+                    imdb: m.imdb,
+                    type: "movie",
+                    name: m.name,
+                    year: m.year ? String(m.year) : "",
+                    poster: m.poster || `https://images.metahub.space/poster/small/${m.imdb}/img`,
+                    watched: true,
+                    inWatchlist: false,
+                    plays: Number(m.plays || 1),
+                    lastWatchedAt: "",
+                    firstWatchedAt: "",
+                }));
+        } else {
+            data.movies = [];
+        }
         const statArrays = [
             "topGenres", "topNetworks", "weekdayBars", "monthBuckets",
             "decadeBars", "ratingBars", "recentFeed", "milestones", "topShows",
@@ -694,6 +1405,7 @@
                 pub,
                 name: String(name || "Friend").slice(0, 48),
                 tab: old?.pub === pub ? old.tab : "stats",
+                showsTypeFilter: old?.pub === pub ? (old.showsTypeFilter || "series") : "series",
                 searchQuery: "",
                 loading: !cachedData,
                 refreshing: Boolean(cachedData),
@@ -705,6 +1417,9 @@
             };
             location.hash = "#/calendar";
             render();
+            if (!state.shows.length && !state.loading) {
+                void loadCalendarData(false);
+            }
         },
         cacheSnapshot(pub, snapshot, meta = {}) {
             try {
@@ -977,27 +1692,163 @@
         }
     }
 
-    async function traktFetchRaw(path, options = {}, retried = false) {
+    // -------------------- Offline Trakt Write Queue --------------------
+    const MAX_OFFLINE_QUEUE = 100;
+    const MAX_QUEUE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+    let offlineTraktQueue = (() => {
+        const raw = readJSON(STORAGE_KEYS.OFFLINE_QUEUE, []);
+        if (!Array.isArray(raw)) return [];
+        const cutoff = Date.now() - MAX_QUEUE_AGE_MS;
+        return raw.filter((item) => item && typeof item.path === "string" && typeof item.method === "string" && Number(item.queuedAt || 0) > cutoff).slice(-MAX_OFFLINE_QUEUE);
+    })();
+    let offlineQueueFlushing = false;
+
+    function saveOfflineTraktQueue() {
+        writeJSON(STORAGE_KEYS.OFFLINE_QUEUE, offlineTraktQueue.slice(-MAX_OFFLINE_QUEUE));
+    }
+
+    function isQueueableTraktWrite(path, method) {
+        const m = String(method || "GET").toUpperCase();
+        if (m !== "POST" && m !== "PUT" && m !== "DELETE") return false;
+        return /^\/(sync|users\/hidden|scrobble)\b/i.test(path) || /^\/comments\/\d+\/like$/i.test(path);
+    }
+
+    function enqueueOfflineTraktWrite(path, options = {}) {
+        const method = String(options.method || "POST").toUpperCase();
+        const body = typeof options.body === "string" ? options.body : null;
+        const sig = `${method}|${path}|${body || ""}`;
+        const existingIdx = offlineTraktQueue.findIndex((it) => `${it.method}|${it.path}|${it.body || ""}` === sig);
+        if (existingIdx !== -1) {
+            offlineTraktQueue[existingIdx].queuedAt = Date.now();
+        } else {
+            offlineTraktQueue.push({
+                id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                path,
+                method,
+                body,
+                queuedAt: Date.now(),
+                attempts: 0,
+            });
+            if (offlineTraktQueue.length > MAX_OFFLINE_QUEUE) {
+                offlineTraktQueue = offlineTraktQueue.slice(-MAX_OFFLINE_QUEUE);
+            }
+        }
+        saveOfflineTraktQueue();
+        if (isCalendarRoute() && shadowRoot) render();
+        return offlineTraktQueue.length;
+    }
+
+    async function flushOfflineTraktQueue(manual = false) {
+        if (offlineQueueFlushing || !offlineTraktQueue.length || !isTraktConnected()) return 0;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            if (manual) showToast("Still offline — Trakt updates will sync automatically when reconnected", "info");
+            return 0;
+        }
+        offlineQueueFlushing = true;
+        let flushed = 0;
+        const cutoff = Date.now() - MAX_QUEUE_AGE_MS;
+        try {
+            const remaining = [];
+            let stopBatch = false;
+            for (const item of offlineTraktQueue) {
+                if (Number(item.queuedAt || 0) < cutoff || Number(item.attempts || 0) >= 12) continue;
+                if (stopBatch) {
+                    remaining.push(item);
+                    continue;
+                }
+                try {
+                    await traktFetchRaw(
+                        item.path,
+                        { method: item.method, body: item.body ?? undefined },
+                        false,
+                        true
+                    );
+                    flushed++;
+                } catch (err) {
+                    const msg = String(err?.message || "");
+                    if (/HTTP 4(00|04|09|22)\b/.test(msg)) {
+                        // Drop permanently invalid requests so they never block newer scrobbles
+                        continue;
+                    }
+                    item.attempts = Number(item.attempts || 0) + 1;
+                    remaining.push(item);
+                    stopBatch = true;
+                }
+            }
+            offlineTraktQueue = remaining;
+            saveOfflineTraktQueue();
+            if (flushed > 0) {
+                showToast(`Synced ${flushed} queued Trakt ${flushed === 1 ? "update" : "updates"}`, "success");
+                void refreshBackgroundStreakFromTrakt();
+                if (isCalendarRoute() && shadowRoot) render();
+            } else if (manual && offlineTraktQueue.length > 0) {
+                showToast("Could not reach Trakt right now — will retry automatically", "error");
+            }
+        } finally {
+            offlineQueueFlushing = false;
+        }
+        return flushed;
+    }
+
+    async function traktFetchRaw(path, options = {}, retried = false, skipQueue = false) {
         if (!isTraktConnected()) throw new Error("Trakt not connected");
+        const canQueue = !skipQueue && !options._skipOfflineQueue && isQueueableTraktWrite(path, options.method);
+        if (canQueue && typeof navigator !== "undefined" && navigator.onLine === false) {
+            const pendingCount = enqueueOfflineTraktWrite(path, options);
+            showToast(`Offline — queued Trakt update (${pendingCount} pending)`, "info");
+            return new Response(JSON.stringify({ queued: true }), {
+                status: 202,
+                headers: { "Content-Type": "application/json" },
+            });
+        }
         await refreshTraktTokenIfNeeded(false);
-        const resp = await fetch(`${TRAKT_API}${path}`, {
-            ...options,
-            headers: {
-                ...traktHeaders(true),
-                ...(options.headers || {}),
-            },
-        });
+        let resp;
+        try {
+            resp = await fetch(`${TRAKT_API}${path}`, {
+                ...options,
+                headers: {
+                    ...traktHeaders(true),
+                    ...(options.headers || {}),
+                },
+            });
+        } catch (netErr) {
+            if (canQueue) {
+                const pendingCount = enqueueOfflineTraktWrite(path, options);
+                showToast(`Network issue — queued Trakt update (${pendingCount} pending)`, "info");
+                return new Response(JSON.stringify({ queued: true }), {
+                    status: 202,
+                    headers: { "Content-Type": "application/json" },
+                });
+            }
+            throw netErr;
+        }
         if (resp.status === 401 && !retried && traktConfig.refreshToken) {
             const ok = await refreshTraktTokenIfNeeded(true);
-            if (ok) return traktFetchRaw(path, options, true);
+            if (ok) return traktFetchRaw(path, options, true, skipQueue);
         }
         if (resp.status === 429) {
             const retryAfterSec = Math.max(1, Number(resp.headers.get("Retry-After") || 5));
             if (!retried && retryAfterSec <= 4) {
                 await new Promise((r) => setTimeout(r, retryAfterSec * 1000 + 250));
-                return traktFetchRaw(path, options, true);
+                return traktFetchRaw(path, options, true, skipQueue);
+            }
+            if (canQueue) {
+                const pendingCount = enqueueOfflineTraktWrite(path, options);
+                showToast(`Trakt rate-limited — queued update (${pendingCount} pending)`, "info");
+                return new Response(JSON.stringify({ queued: true }), {
+                    status: 202,
+                    headers: { "Content-Type": "application/json" },
+                });
             }
             throw new Error(`Trakt rate limit (HTTP 429) — wait ${retryAfterSec}s and click Refresh`);
+        }
+        if (resp.status >= 500 && canQueue) {
+            const pendingCount = enqueueOfflineTraktWrite(path, options);
+            showToast(`Trakt temporarily unavailable — queued update (${pendingCount} pending)`, "info");
+            return new Response(JSON.stringify({ queued: true }), {
+                status: 202,
+                headers: { "Content-Type": "application/json" },
+            });
         }
         if (!resp.ok) {
             let detail = "";
@@ -1119,10 +1970,12 @@
         const slug = cleanTraktSlug(rawUsername);
         if (!slug) throw new Error("Enter a Trakt username");
         const u = encodeURIComponent(slug);
-        const [stats, watchedShows, watchedMovies, history, ratings, lists] = await Promise.all([
+        const [stats, watchedShows, watchedMovies, watchlistShows, watchlistMovies, history, ratings, lists] = await Promise.all([
             traktPublicFetch(`/users/${u}/stats`),
-            traktPublicFetchAllPages(`/users/${u}/watched/shows?extended=full`, 250, 6).catch(() => []),
-            traktPublicFetchAllPages(`/users/${u}/watched/movies?extended=full`, 250, 6).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watched/shows?extended=full`, 250, 8).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watched/movies?extended=full`, 250, 8).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watchlist/shows?extended=full`, 250, 4).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watchlist/movies?extended=full`, 250, 4).catch(() => []),
             traktPublicFetchAllPages(`/users/${u}/history`, 250, 3).catch(() => []),
             traktPublicFetchAllPages(`/users/${u}/ratings`, 250, 4).catch(() => []),
             traktPublicFetch(`/users/${u}/lists`).catch(() => []),
@@ -1131,17 +1984,19 @@
             userStats: stats,
             watchedShows: Array.isArray(watchedShows) ? watchedShows : [],
             watchedMovies: Array.isArray(watchedMovies) ? watchedMovies : [],
+            watchlistShows: Array.isArray(watchlistShows) ? watchlistShows : [],
+            watchlistMovies: Array.isArray(watchlistMovies) ? watchlistMovies : [],
             recentHistory: Array.isArray(history) ? history : [],
             ratingsList: Array.isArray(ratings) ? ratings : [],
             userLists: Array.isArray(lists) ? lists : [],
         });
-        const shows = [];
+        const showsMap = new Map();
         for (const entry of Array.isArray(watchedShows) ? watchedShows : []) {
             const imdb = entry?.show?.ids?.imdb;
             if (!imdb) continue;
             let eps = 0;
             for (const s of entry.seasons || []) if (s.number > 0) eps += (s.episodes || []).length;
-            shows.push({
+            showsMap.set(imdb, {
                 imdb,
                 name: entry.show.title || imdb,
                 poster: `https://images.metahub.space/poster/small/${imdb}/img`,
@@ -1155,6 +2010,65 @@
                 nextEpisode: null,
             });
         }
+        for (const entry of Array.isArray(watchlistShows) ? watchlistShows : []) {
+            const imdb = entry?.show?.ids?.imdb;
+            if (!imdb || showsMap.has(imdb)) continue;
+            showsMap.set(imdb, {
+                imdb,
+                name: entry.show.title || imdb,
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                network: entry.show.network || "",
+                status: entry.show.status || "",
+                watchedEpisodes: 0,
+                airedEpisodes: Number(entry.show.aired_episodes || 0),
+                firstWatchedAt: "",
+                lastWatchedAt: "",
+                lastAirDate: null,
+                nextEpisode: null,
+            });
+        }
+        const moviesMap = new Map();
+        for (const entry of Array.isArray(watchedMovies) ? watchedMovies : []) {
+            const mv = entry?.movie;
+            const imdb = mv?.ids?.imdb;
+            if (!imdb) continue;
+            moviesMap.set(imdb, {
+                imdb,
+                type: "movie",
+                name: mv.title || imdb,
+                year: mv.year ? String(mv.year) : "",
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                watched: true,
+                inWatchlist: false,
+                plays: Number(entry.plays || 1),
+                lastWatchedAt: entry.last_watched_at || "",
+                firstWatchedAt: entry.last_watched_at || "",
+            });
+        }
+        for (const entry of Array.isArray(watchlistMovies) ? watchlistMovies : []) {
+            const mv = entry?.movie;
+            const imdb = mv?.ids?.imdb;
+            if (!imdb) continue;
+            const prev = moviesMap.get(imdb);
+            if (prev) {
+                prev.inWatchlist = true;
+            } else {
+                moviesMap.set(imdb, {
+                    imdb,
+                    type: "movie",
+                    name: mv.title || imdb,
+                    year: mv.year ? String(mv.year) : "",
+                    poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    watched: false,
+                    inWatchlist: true,
+                    plays: 0,
+                    lastWatchedAt: "",
+                    firstWatchedAt: "",
+                });
+            }
+        }
+        const shows = Array.from(showsMap.values());
+        const movies = Array.from(moviesMap.values());
         if (!statsData) throw new Error("This Trakt profile has no public stats");
         rememberFriendTrakt(pub, slug);
         return {
@@ -1163,6 +2077,7 @@
             traktUsername: slug,
             episodes: [],
             shows,
+            movies,
             stats: statsData,
             customLists: [],
             statsOrder: DEFAULT_STATS_ORDER.slice(),
@@ -1205,9 +2120,9 @@
 
     function applyShowWatchHistory(showsMap, history) {
         for (const item of history) {
-            const imdb = item?.show?.ids?.imdb;
+            const imdb = item?.t === "e" ? item.im : item?.show?.ids?.imdb;
             const show = imdb && showsMap.get(imdb);
-            const watchedMs = showDateMs(item?.watched_at);
+            const watchedMs = typeof item?.at === "number" ? item.at : showDateMs(item?.watched_at);
             if (!show || !watchedMs) continue;
             const firstMs = showDateMs(show.firstWatchedAt);
             const lastMs = showDateMs(show.lastWatchedAt);
@@ -1222,8 +2137,11 @@
         state.loadingWatchHistory = true;
         render();
         try {
-            // The normal stats request reads recent history; this is only needed for an exact first-watch sort.
-            const history = await traktFetchAllPages("/sync/history/shows", 250, 100);
+            const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+            const cached = slug ? await idbGetHistory(slug) : null;
+            const history = cached?.complete && Array.isArray(cached.items) && cached.items.length
+                ? cached.items
+                : await traktFetchAllPages("/sync/history/shows", 250, 100);
             applyShowWatchHistory(new Map(state.shows.map((show) => [show.imdb, show])), history);
             state.watchHistoryAt = Date.now();
         } catch (err) {
@@ -1292,7 +2210,9 @@
                 ? traktFetch(`/users/${encodeURIComponent(userSlug)}/stats`).catch(() => null)
                 : Promise.resolve(null)
             ).then((r) => r || traktFetch("/users/me/stats").catch(() => null)),
-            traktFetchAllPages("/sync/history", 250, 8).catch(() => []),
+            syncTraktHistoryIncremental(userSlug, { allowBackfill: true })
+                .then((rec) => (Array.isArray(rec?.items) ? rec.items : []))
+                .catch(() => traktFetchAllPages("/sync/history", 250, 4).catch(() => [])),
             traktFetchAllPages("/sync/ratings", 250, 10).catch(() => []),
             userSlug
                 ? traktFetch(`/users/${encodeURIComponent(userSlug)}/lists`).catch(() => [])
@@ -1495,7 +2415,7 @@
             }
         }
 
-        const statsData = buildTraktStats({
+        const statsInputs = {
             userStats: userStatsRaw,
             watchedShows: Array.isArray(watchedShowsRaw) ? watchedShowsRaw : [],
             watchedMovies: Array.isArray(watchedMoviesRaw) ? watchedMoviesRaw : [],
@@ -1505,7 +2425,9 @@
             ratingsList: Array.isArray(ratingsRaw) ? ratingsRaw : [],
             userLists: Array.isArray(userListsRaw) ? userListsRaw : [],
             traktDroppedSet,
-        });
+        };
+        state.lastStatsRawInputs = statsInputs;
+        const statsData = buildTraktStats(statsInputs);
 
         const watchlistSet = new Set();
         for (const item of Array.isArray(watchlistShowsRaw) ? watchlistShowsRaw : []) {
@@ -1692,6 +2614,7 @@
             }
         }
 
+        const topMovies = [];
         for (const entry of watchedMovies) {
             const m = entry?.movie;
             if (!m) continue;
@@ -1705,9 +2628,25 @@
                 const dec = Math.floor(Number(m.year) / 10) * 10;
                 if (dec >= 1950 && dec <= 2030) decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
             }
+            const imdb = m.ids?.imdb;
+            if (imdb) {
+                const plays = Math.max(1, Number(entry.plays || 1));
+                const rt = Number(m.runtime || 105);
+                topMovies.push({
+                    imdb,
+                    name: m.title || imdb,
+                    year: m.year || "",
+                    poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    plays,
+                    minutes: plays * rt,
+                    hours: Math.round((plays * rt / 60) * 10) / 10,
+                    lastWatchedMs: showDateMs(entry.last_watched_at) || 0,
+                });
+            }
         }
 
         topShows.sort((a, b) => b.episodes - a.episodes || b.hours - a.hours);
+        topMovies.sort((a, b) => b.plays - a.plays || b.minutes - a.minutes || b.lastWatchedMs - a.lastWatchedMs);
 
         const topGenres = Array.from(genreCounts.entries())
             .sort((a, b) => b[1] - a[1])
@@ -1723,17 +2662,77 @@
             .sort((a, b) => a[0] - b[0])
             .map(([dec, count]) => ({ label: `${dec}s`, count }));
 
-        // Weekly rhythm, 12-month timeline, streak & recent feed from full paginated history
+        // Weekly rhythm, 12-month timeline, streak, peak binge 24h window, graveyard & origin charts
         const now = new Date();
+        const nowMs = now.getTime();
         const currentYear = now.getFullYear();
         const weekdayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
         const hourBuckets = [0, 0, 0, 0];
         let last30Count = 0;
         let thisYearCount = 0;
-        const thirtyDaysAgo = Date.now() - 30 * 86400000;
+        const thirtyDaysAgo = nowMs - 30 * 86400000;
         const recentFeed = [];
-        const activeDaysSet = new Set();
+
+        // Runtime lookup for accurate 24h peak binge hours + Countries/Languages tallies
+        const showRuntimeByImdb = new Map();
+        const movieRuntimeByImdb = new Map();
+        const countryCounts = new Map();
+        const languageCounts = new Map();
+
+        for (const entry of watchedShows) {
+            const s = entry?.show;
+            if (!s) continue;
+            if (s.ids?.imdb) showRuntimeByImdb.set(s.ids.imdb, Number(s.runtime || 42));
+            if (typeof s.country === "string" && s.country.trim()) {
+                const c = s.country.trim().toUpperCase();
+                countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
+            }
+            if (typeof s.language === "string" && s.language.trim()) {
+                const l = s.language.trim().toLowerCase();
+                languageCounts.set(l, (languageCounts.get(l) || 0) + 1);
+            }
+        }
+        for (const entry of watchedMovies) {
+            const m = entry?.movie;
+            if (!m) continue;
+            if (m.ids?.imdb) movieRuntimeByImdb.set(m.ids.imdb, Number(m.runtime || 105));
+            if (typeof m.country === "string" && m.country.trim()) {
+                const c = m.country.trim().toUpperCase();
+                countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
+            }
+            if (typeof m.language === "string" && m.language.trim()) {
+                const l = m.language.trim().toLowerCase();
+                languageCounts.set(l, (languageCounts.get(l) || 0) + 1);
+            }
+        }
+
+        const regionFmt = (() => {
+            try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; }
+        })();
+        const langFmt = (() => {
+            try { return new Intl.DisplayNames(["en"], { type: "language" }); } catch { return null; }
+        })();
+        const totalCountryTitles = Math.max(1, Array.from(countryCounts.values()).reduce((a, b) => a + b, 0));
+        const totalLangTitles = Math.max(1, Array.from(languageCounts.values()).reduce((a, b) => a + b, 0));
+
+        const topCountries = Array.from(countryCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 7)
+            .map(([code, count]) => {
+                let name = code;
+                try { name = regionFmt?.of(code) || code; } catch {}
+                return { code, name, count, pct: Math.round((count / totalCountryTitles) * 100) };
+            });
+
+        const topLanguages = Array.from(languageCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 7)
+            .map(([code, count]) => {
+                let name = code.toUpperCase();
+                try { name = langFmt?.of(code) || code.toUpperCase(); } catch {}
+                return { code: code.toUpperCase(), name: titleCase(name), count, pct: Math.round((count / totalLangTitles) * 100) };
+            });
 
         // Build last 12 months buckets
         const monthBuckets = [];
@@ -1746,59 +2745,205 @@
             monthBuckets.push({ key: mk, label: monthShortFmt.format(d), count: 0 });
         }
 
-        for (const h of recentHistory) {
-            if (!h?.watched_at) continue;
-            if (h.type === "episode" && Number(h.episode?.season) === 0) continue;
-            const dt = new Date(h.watched_at);
-            if (Number.isNaN(dt.getTime())) continue;
+        const normalizedHistory = [];
+        const latestShowHistoryMs = new Map();
+        for (const rawH of recentHistory) {
+            const h = normalizeCompactHistoryRow(rawH);
+            if (!h) continue;
+            normalizedHistory.push(h);
+            const dt = new Date(h.at);
             weekdayCounts[dt.getDay()]++;
             const hr = dt.getHours();
             if (hr < 6) hourBuckets[0]++;
             else if (hr < 12) hourBuckets[1]++;
             else if (hr < 18) hourBuckets[2]++;
             else hourBuckets[3]++;
-            if (dt.getTime() >= thirtyDaysAgo) last30Count++;
+            if (h.at >= thirtyDaysAgo) last30Count++;
             if (dt.getFullYear() === currentYear) thisYearCount++;
-            activeDaysSet.add(toLocalYMD(dt));
+
+            if (h.t === "e" && h.im) {
+                const prev = latestShowHistoryMs.get(h.im) || 0;
+                if (h.at > prev) latestShowHistoryMs.set(h.im, h.at);
+            }
 
             const mk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
             if (monthIndexByKey.has(mk)) {
                 monthBuckets[monthIndexByKey.get(mk)].count++;
             }
 
-            if (recentFeed.length < 8) {
-                if (h.type === "episode" && h.show && h.episode) {
-                    const imdb = h.show.ids?.imdb || "";
+            if (recentFeed.length < 60) {
+                if (h.t === "e") {
                     recentFeed.push({
-                        title: h.show.title,
-                        sub: `S${pad2(h.episode.season)}E${pad2(h.episode.number)} · ${h.episode.title || ""}`,
-                        poster: imdb ? `https://images.metahub.space/poster/small/${imdb}/img` : "",
-                        link: imdb ? `#/detail/series/${imdb}` : "",
+                        entryId: h.id || "",
+                        imdb: h.im || "",
+                        mediaType: "series",
+                        title: h.s,
+                        sub: `S${pad2(h.se)}E${pad2(h.ep)} · ${h.et || ""}`,
+                        poster: h.im ? `https://images.metahub.space/poster/small/${h.im}/img` : "",
+                        link: h.im ? `#/detail/series/${h.im}` : "",
                         watchedAt: dt,
                     });
-                } else if (h.type === "movie" && h.movie) {
-                    const imdb = h.movie.ids?.imdb || "";
+                } else {
                     recentFeed.push({
-                        title: h.movie.title,
-                        sub: `Movie · ${h.movie.year || ""}`,
-                        poster: imdb ? `https://images.metahub.space/poster/small/${imdb}/img` : "",
-                        link: imdb ? `#/detail/movie/${imdb}` : "",
+                        entryId: h.id || "",
+                        imdb: h.im || "",
+                        mediaType: "movie",
+                        title: h.s,
+                        sub: `Movie · ${h.yr || ""}`,
+                        poster: h.im ? `https://images.metahub.space/poster/small/${h.im}/img` : "",
+                        link: h.im ? `#/detail/movie/${h.im}` : "",
                         watchedAt: dt,
                     });
                 }
             }
         }
 
-        // Calculate current daily watch streak (today or yesterday counts as active)
-        let currentStreak = 0;
-        const cursor = startOfLocalDay(now);
-        if (!activeDaysSet.has(toLocalYMD(cursor))) {
-            cursor.setDate(cursor.getDate() - 1);
+        // Current & Longest consecutive-day watch streaks
+        const streakMetrics = computeStreakMetricsFromEvents(normalizedHistory, now);
+        const currentStreak = streakMetrics.currentStreak;
+        const longestStreak = {
+            days: streakMetrics.longestStreak,
+            start: streakMetrics.longestStart,
+            end: streakMetrics.longestEnd,
+        };
+
+        // Peak Binge Day: highest episode/play & hour count in any single 24-hour sliding window
+        let peakBinge = null;
+        if (normalizedHistory.length > 0) {
+            const asc = normalizedHistory.slice().sort((a, b) => a.at - b.at);
+            const showWinCounts = new Map();
+            let left = 0;
+            let winMins = 0;
+            let winEps = 0;
+            let winMovies = 0;
+            let bestScore = -1;
+            let bestMins = -1;
+            let bestSlice = null;
+
+            const minsOf = (ev) =>
+                ev.t === "m"
+                    ? (movieRuntimeByImdb.get(ev.im) || 105)
+                    : (showRuntimeByImdb.get(ev.im) || 42);
+
+            for (let right = 0; right < asc.length; right++) {
+                const rEv = asc[right];
+                winMins += minsOf(rEv);
+                if (rEv.t === "e") winEps++;
+                else winMovies++;
+                const sk = rEv.im || rEv.s;
+                const prevS = showWinCounts.get(sk) || { title: rEv.s, imdb: rEv.im, type: rEv.t, count: 0 };
+                prevS.count++;
+                showWinCounts.set(sk, prevS);
+
+                while (left < right && rEv.at - asc[left].at > 86400000) {
+                    const lEv = asc[left];
+                    winMins -= minsOf(lEv);
+                    if (lEv.t === "e") winEps--;
+                    else winMovies--;
+                    const lk = lEv.im || lEv.s;
+                    const curS = showWinCounts.get(lk);
+                    if (curS) {
+                        curS.count--;
+                        if (curS.count <= 0) showWinCounts.delete(lk);
+                    }
+                    left++;
+                }
+
+                const count = right - left + 1;
+                if (count > bestScore || (count === bestScore && winMins > bestMins)) {
+                    bestScore = count;
+                    bestMins = winMins;
+                    let topItem = null;
+                    for (const v of showWinCounts.values()) {
+                        if (!topItem || v.count > topItem.count) topItem = v;
+                    }
+                    bestSlice = {
+                        count,
+                        episodes: winEps,
+                        movies: winMovies,
+                        hours: Math.round((winMins / 60) * 10) / 10,
+                        dateMs: rEv.at,
+                        topTitle: topItem?.title || "",
+                        topImdb: topItem?.imdb || "",
+                        topType: topItem?.type || "e",
+                        topCount: topItem?.count || 0,
+                        otherTitles: Math.max(0, showWinCounts.size - 1),
+                    };
+                }
+            }
+            peakBinge = bestSlice;
         }
-        while (activeDaysSet.has(toLocalYMD(cursor))) {
-            currentStreak++;
-            cursor.setDate(cursor.getDate() - 1);
+
+        // Dropout Rate / Graveyard (started >=1 ep, incomplete, 6+ months inactive) & Active Completion %
+        const SIX_MONTHS_MS = 180 * 86400000;
+        const graveyardCutoff = nowMs - SIX_MONTHS_MS;
+        let startedShowsCount = 0;
+        const graveyardShows = [];
+        let activeWatchedEps = 0;
+        let activeAiredEps = 0;
+        let activeSeriesCount = 0;
+
+        for (const entry of watchedShows) {
+            const s = entry?.show;
+            const imdb = s?.ids?.imdb;
+            if (!s || !imdb) continue;
+            let uniqueEps = 0;
+            let latestEpMs = showDateMs(entry.last_watched_at) || 0;
+            if (Array.isArray(entry.seasons)) {
+                for (const sea of entry.seasons) {
+                    if (Number(sea.number) === 0 || !Array.isArray(sea.episodes)) continue;
+                    for (const ep of sea.episodes) {
+                        const isW = typeof ep?.completed === "boolean" ? ep.completed : Number(ep?.plays || 0) > 0;
+                        if (!isW) continue;
+                        uniqueEps++;
+                        const epMs = showDateMs(ep.last_watched_at);
+                        if (epMs > latestEpMs) latestEpMs = epMs;
+                    }
+                }
+            }
+            if (uniqueEps < 1) continue;
+            startedShowsCount++;
+
+            const histMs = latestShowHistoryMs.get(imdb) || 0;
+            if (histMs > latestEpMs) latestEpMs = histMs;
+
+            const aired = Number(s.aired_episodes || 0);
+            const isCompleted = aired > 0 && uniqueEps >= aired;
+            const isDropped = allDroppedIds.has(imdb);
+
+            if (!isDropped && aired > 0) {
+                activeSeriesCount++;
+                activeWatchedEps += Math.min(uniqueEps, aired);
+                activeAiredEps += aired;
+            }
+
+            if (!isCompleted && latestEpMs > 0 && latestEpMs <= graveyardCutoff) {
+                const monthsIdle = Math.max(6, Math.floor((nowMs - latestEpMs) / (30 * 86400000)));
+                graveyardShows.push({
+                    imdb,
+                    name: s.title || imdb,
+                    poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    watched: uniqueEps,
+                    aired,
+                    lastWatchedMs: latestEpMs,
+                    monthsIdle,
+                    dropped: isDropped,
+                });
+            }
         }
+        graveyardShows.sort((a, b) => b.watched - a.watched || a.lastWatchedMs - b.lastWatchedMs);
+        const dropoutStats = {
+            count: graveyardShows.length,
+            startedShows: startedShowsCount,
+            rate: startedShowsCount > 0 ? Math.round((graveyardShows.length / startedShowsCount) * 1000) / 10 : 0,
+            shows: graveyardShows.slice(0, 8),
+        };
+        const completionStats = {
+            pct: activeAiredEps > 0 ? Math.round((activeWatchedEps / activeAiredEps) * 1000) / 10 : 0,
+            watchedEps: activeWatchedEps,
+            airedEps: activeAiredEps,
+            activeSeries: activeSeriesCount,
+        };
 
         const weekdayBars = weekdayLabels.map((label, idx) => ({ label, count: weekdayCounts[idx] }));
         const peakWeekdayIdx = weekdayCounts.indexOf(Math.max(...weekdayCounts));
@@ -1813,15 +2958,26 @@
         const flightsAroundWorld = Math.max(1, Math.round(totalHours / 45));
         const workWeeks = Math.max(1, Math.round(totalHours / 40));
 
+        const rewatches = Math.max(0, episodePlays - episodesWatched) + Math.max(0, moviePlays - moviesWatched);
         const milestones = [
             { label: "100 Episodes", current: episodesWatched, target: 100 },
             { label: "1,000 Episodes", current: episodesWatched, target: 1000 },
             { label: "5,000 Episodes", current: episodesWatched, target: 5000 },
             { label: "10,000 Episodes", current: episodesWatched, target: 10000 },
+            { label: "2,500 Hours", current: totalHours, target: 2500 },
+            { label: "5,000 Hours", current: totalHours, target: 5000 },
+            { label: "10,000 Hours", current: totalHours, target: 10000 },
             { label: "50 Series", current: showsWatched, target: 50 },
             { label: "150 Series", current: showsWatched, target: 150 },
+            { label: "300 Series", current: showsWatched, target: 300 },
+            { label: "50 Finished", current: completedShows, target: 50 },
+            { label: "150 Finished", current: completedShows, target: 150 },
             { label: "50 Movies", current: moviesWatched, target: 50 },
-            { label: "2,500 Hours", current: totalHours, target: 2500 },
+            { label: "150 Movies", current: moviesWatched, target: 150 },
+            { label: "100 Rewatches", current: rewatches, target: 100 },
+            { label: "14-Day Streak", current: longestStreak.days, target: 14 },
+            { label: "10-Play Binge", current: peakBinge?.count || 0, target: 10 },
+            { label: "15 Countries", current: countryCounts.size, target: 15 },
         ];
 
         return {
@@ -1837,7 +2993,7 @@
             moviePct: totalMinutes > 0 ? Math.round((movieMinutes / totalMinutes) * 100) : 50,
             episodesWatched,
             episodePlays,
-            rewatches: Math.max(0, episodePlays - episodesWatched) + Math.max(0, moviePlays - moviesWatched),
+            rewatches,
             showsWatched,
             completedShows,
             droppedShowsCount,
@@ -1858,13 +3014,20 @@
             decadeBars,
             monthBuckets,
             topShows: topShows.slice(0, 12),
+            topMovies: topMovies.slice(0, 12),
             weekdayBars,
             peakDay: weekdayLabels[peakWeekdayIdx] || "Fri",
             viewerRhythm: timeOfDayNames[peakBucketIdx] || "Prime-Time Viewer",
             last30Count,
             thisYearCount,
             currentStreak,
-            historySampleSize: recentHistory.length,
+            longestStreak,
+            peakBinge,
+            dropoutStats,
+            completionStats,
+            topCountries,
+            topLanguages,
+            historySampleSize: normalizedHistory.length,
             recentFeed,
             persona,
             funFacts: { lotrMarathons, flightsAroundWorld, workWeeks },
@@ -1887,6 +3050,7 @@
                       ],
                   };
         await traktFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
+        void appendLocalHistoryWatchEvent(ep, markAsWatched);
         return true;
     }
 
@@ -1962,7 +3126,155 @@
         return true;
     }
 
-    async function traktMarkShowCompleted(imdb) {
+    function getStremioCoreTransport() {
+        if (window.services?.core?.transport && (typeof window.services.core.transport.getState === "function" || typeof window.services.core.transport.dispatch === "function")) {
+            return window.services.core.transport;
+        }
+        if (window.core && (typeof window.core.getState === "function" || typeof window.core.dispatch === "function")) {
+            return window.core;
+        }
+        if (window.services?.core && (typeof window.services.core.getState === "function" || typeof window.services.core.dispatch === "function")) {
+            return window.services.core;
+        }
+        if (window.__permanentCore && (typeof window.__permanentCore.getState === "function" || typeof window.__permanentCore.dispatch === "function")) {
+            return window.__permanentCore;
+        }
+        return null;
+    }
+
+    async function syncStremioWatchedState(imdb, type, isWatched, metaHint = null) {
+        const stremioId = String(metaHint?.rawId || imdb || "").trim();
+        const imdbId = String(imdb || "").trim();
+        const stremioCore = getStremioCoreTransport();
+        if (!stremioId || !stremioCore || typeof stremioCore.dispatch !== "function") return false;
+        try {
+            // 1. If currently on this title's Detail page, dispatch MetaDetails actions directly
+            //    so Stremio's Eye button AND series episode checkmarks update immediately.
+            const route = parseDetailRoute();
+            if (route && (route.rawId === stremioId || (imdbId && route.imdb === imdbId)) && typeof stremioCore.getState === "function") {
+                const md = await stremioCore.getState("meta_details").catch(() => null);
+                const mdMeta = md?.metaItem?.content?.type === "Ready" ? md.metaItem.content.content : null;
+                if (mdMeta && (mdMeta.id === stremioId || (imdbId && mdMeta.id === imdbId))) {
+                    stremioCore.dispatch({
+                        action: "MetaDetails",
+                        args: { action: "MarkAsWatched", args: Boolean(isWatched) },
+                    });
+                    if (type === "series" && Array.isArray(mdMeta.videos) && mdMeta.videos.length) {
+                        const nowMs = Date.now();
+                        const seasons = new Set();
+                        for (const v of mdMeta.videos) {
+                            const sNum = Number(v?.season ?? 0);
+                            if (sNum <= 0) continue;
+                            if (v.released) {
+                                const relMs = Date.parse(v.released);
+                                if (!Number.isNaN(relMs) && relMs > nowMs) continue;
+                            }
+                            seasons.add(sNum);
+                        }
+                        for (const sNum of seasons) {
+                            stremioCore.dispatch({
+                                action: "MetaDetails",
+                                args: { action: "MarkSeasonAsWatched", args: [sNum, Boolean(isWatched)] },
+                            });
+                        }
+                    }
+                    if (!isWatched) {
+                        stremioCore.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: mdMeta.id } });
+                    }
+                    return true;
+                }
+            }
+
+            // 2. Otherwise update Ctx library (handles permanent AND temp LibraryItems)
+            const ctx = typeof stremioCore.getState === "function" ? await stremioCore.getState("ctx").catch(() => null) : null;
+            const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[stremioId] : null;
+            const existsInCtx = Boolean(item && !item.removed);
+            if (existsInCtx) {
+                stremioCore.dispatch({
+                    action: "Ctx",
+                    args: {
+                        action: "LibraryItemMarkAsWatched",
+                        args: { id: stremioId, is_watched: Boolean(isWatched) },
+                    },
+                });
+                if (!isWatched) {
+                    stremioCore.dispatch({ action: "Ctx", args: { action: "RewindLibraryItem", args: stremioId } });
+                }
+                return true;
+            }
+            if (isWatched) {
+                const showRef = type === "series" ? state.shows.find((x) => x.imdb === imdbId) : state.movies.find((x) => x.imdb === imdbId);
+                const posterUrl = String(
+                    metaHint?.poster || showRef?.poster || (imdbId ? `https://images.metahub.space/poster/small/${imdbId}/img` : "")
+                ).trim();
+                const metaItem = {
+                    id: stremioId,
+                    type: type === "movie" ? "movie" : "series",
+                    name: String(metaHint?.title || showRef?.name || stremioId),
+                    poster: posterUrl || null,
+                    posterShape: "poster",
+                };
+                stremioCore.dispatch({
+                    action: "Ctx",
+                    args: {
+                        action: "MetaItemMarkAsWatched",
+                        args: { meta_item: metaItem, is_watched: true },
+                    },
+                });
+                return true;
+            }
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Stremio watched sync failed:", err);
+        }
+        return false;
+    }
+
+    let lastReconcileAt = 0;
+    async function reconcileTraktToStremioLibrary() {
+        if (!isTraktConnected()) return;
+        if (Date.now() - lastReconcileAt < 90 * 1000) return;
+        const stremioCore = getStremioCoreTransport();
+        if (!stremioCore || typeof stremioCore.getState !== "function" || typeof stremioCore.dispatch !== "function") return;
+        lastReconcileAt = Date.now();
+        try {
+            const ctx = await stremioCore.getState("ctx").catch(() => null);
+            const items = ctx && ctx.library && ctx.library.items ? ctx.library.items : null;
+            if (!items || typeof items !== "object") return;
+
+            const completedSeries = new Set();
+            for (const s of state.shows) {
+                if (!s?.imdb || s.dropped || droppedShows.has(s.imdb)) continue;
+                const aired = Number(s.airedEpisodes || 0);
+                const watched = Number(s.watchedEpisodes || 0);
+                if (aired > 0 && watched >= aired) completedSeries.add(s.imdb);
+            }
+
+            let synced = 0;
+            for (const [id, item] of Object.entries(items)) {
+                if (synced >= 25) break;
+                if (!item || item.temp || item.removed || !/^tt\d+$/i.test(id)) continue;
+                const st = item.state || {};
+                const stremioMarked = Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
+                if (item.type === "movie" && state.watchedMoviesSet.has(id) && !stremioMarked) {
+                    stremioCore.dispatch({
+                        action: "Ctx",
+                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
+                    });
+                    synced++;
+                } else if (item.type === "series" && completedSeries.has(id) && !stremioMarked) {
+                    stremioCore.dispatch({
+                        action: "Ctx",
+                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
+                    });
+                    synced++;
+                }
+            }
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Trakt->Stremio reconcile skipped:", err);
+        }
+    }
+
+    async function traktMarkShowCompleted(imdb, watchedAt = "now", metaHint = null) {
         if (!isTraktConnected()) throw new Error("Connect Trakt first");
         const ids = buildTraktIdsPayload(imdb);
         if (!ids) throw new Error("Missing show ID");
@@ -1980,6 +3292,7 @@
         const nowMs = Date.now();
         const seasonsPayload = [];
         let totalAired = 0;
+        const explicitWatchedAt = watchedAt && watchedAt !== "now" ? watchedAt : null;
         if (Array.isArray(seasonsRaw)) {
             for (const s of seasonsRaw) {
                 const sNum = Number(s?.number ?? 0);
@@ -1992,7 +3305,9 @@
                         const airMs = new Date(ep.first_aired).getTime();
                         if (!Number.isNaN(airMs) && airMs > nowMs) continue;
                     }
-                    airedEps.push({ number: epNum });
+                    const epEntry = { number: epNum };
+                    if (explicitWatchedAt) epEntry.watched_at = explicitWatchedAt;
+                    airedEps.push(epEntry);
                 }
                 if (airedEps.length) {
                     seasonsPayload.push({ number: sNum, episodes: airedEps });
@@ -2026,13 +3341,194 @@
             aired: totalAired,
             completed: true,
         });
+        void syncStremioWatchedState(imdb, "series", true, metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
         return totalAired;
     }
 
-    async function traktMarkShowUnwatched(imdb) {
+    const showSeasonsPickerCache = new Map(); // imdb -> { ts, seasons }
+
+    async function fetchShowSeasonsForPicker(imdb, rawId = "") {
+        const key = String(imdb || rawId || "").trim().toLowerCase();
+        if (!key) return [];
+        const cached = showSeasonsPickerCache.get(key);
+        if (cached && Date.now() - cached.ts < 10 * 60 * 1000 && cached.seasons.length) {
+            return cached.seasons;
+        }
+        const nowMs = Date.now();
+        let seasons = [];
+
+        if (imdb && isTraktConnected()) {
+            try {
+                const raw = await traktFetch(`/shows/${encodeURIComponent(imdb)}/seasons?extended=episodes`);
+                if (Array.isArray(raw)) {
+                    for (const s of raw) {
+                        const sNum = Number(s?.number ?? 0);
+                        if (sNum <= 0 || !Array.isArray(s.episodes)) continue;
+                        const eps = [];
+                        for (const ep of s.episodes) {
+                            const epNum = Number(ep?.number ?? 0);
+                            if (epNum <= 0) continue;
+                            if (ep.first_aired) {
+                                const airMs = new Date(ep.first_aired).getTime();
+                                if (!Number.isNaN(airMs) && airMs > nowMs) continue;
+                            }
+                            eps.push({ number: epNum, title: String(ep.title || "").trim() });
+                        }
+                        eps.sort((a, b) => a.number - b.number);
+                        if (eps.length) seasons.push({ number: sNum, episodes: eps });
+                    }
+                    seasons.sort((a, b) => a.number - b.number);
+                }
+            } catch {}
+        }
+
+        if (!seasons.length) {
+            const lookupId = imdb || rawId;
+            if (lookupId) {
+                try {
+                    const res = await fetch(`https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(lookupId)}.json`);
+                    if (res.ok) {
+                        const data = await res.json();
+                        const vids = Array.isArray(data?.meta?.videos) ? data.meta.videos : [];
+                        const bySeason = new Map();
+                        for (const v of vids) {
+                            const sNum = Number(v?.season ?? 0);
+                            const epNum = Number(v?.episode ?? 0);
+                            if (sNum <= 0 || epNum <= 0) continue;
+                            if (v.released) {
+                                const relMs = Date.parse(v.released);
+                                if (!Number.isNaN(relMs) && relMs > nowMs) continue;
+                            }
+                            if (!bySeason.has(sNum)) bySeason.set(sNum, []);
+                            bySeason.get(sNum).push({ number: epNum, title: String(v.name || v.title || "").trim() });
+                        }
+                        seasons = Array.from(bySeason.entries())
+                            .sort((a, b) => a[0] - b[0])
+                            .map(([number, episodes]) => ({
+                                number,
+                                episodes: episodes.sort((a, b) => a.number - b.number),
+                            }));
+                    }
+                } catch {}
+            }
+        }
+
+        if (seasons.length) {
+            showSeasonsPickerCache.set(key, { ts: Date.now(), seasons });
+        }
+        return seasons;
+    }
+
+    async function syncStremioPartialProgress(imdb, rawId, targetSeason, targetEpisode, completed, metaHint = null) {
+        if (completed) {
+            return syncStremioWatchedState(rawId || imdb, "series", true, metaHint);
+        }
+        const stremioId = String(rawId || imdb || "").trim();
+        const stremioCore = getStremioCoreTransport();
+        if (!stremioId || !stremioCore || typeof stremioCore.dispatch !== "function") return false;
+        try {
+            const route = parseDetailRoute();
+            if (route && (route.rawId === stremioId || (imdb && route.imdb === imdb)) && typeof stremioCore.getState === "function") {
+                const md = await stremioCore.getState("meta_details").catch(() => null);
+                const mdMeta = md?.metaItem?.content?.type === "Ready" ? md.metaItem.content.content : null;
+                if (mdMeta && Array.isArray(mdMeta.videos)) {
+                    for (let s = 1; s < targetSeason; s++) {
+                        stremioCore.dispatch({
+                            action: "MetaDetails",
+                            args: { action: "MarkSeasonAsWatched", args: [s, true] },
+                        });
+                    }
+                    for (const v of mdMeta.videos) {
+                        if (Number(v?.season) === targetSeason && Number(v?.episode) >= 1 && Number(v?.episode) <= targetEpisode && v?.id) {
+                            stremioCore.dispatch({
+                                action: "MetaDetails",
+                                args: { action: "MarkVideoAsWatched", args: [v, true] },
+                            });
+                        }
+                    }
+                }
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async function traktMarkShowProgress(imdb, targetSeason, targetEpisode, watchedAt = "now", metaHint = null) {
+        if (!isTraktConnected()) throw new Error("Connect Trakt first");
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing show ID");
+
+        const unhideBody = JSON.stringify({ shows: [{ ids }] });
+        await Promise.allSettled([
+            traktFetch("/users/hidden/dropped/remove", { method: "POST", body: unhideBody }),
+            traktFetch("/users/hidden/progress_watched/remove", { method: "POST", body: unhideBody }),
+            traktFetch("/users/hidden/calendar/remove", { method: "POST", body: unhideBody }),
+        ]);
+
+        const seasons = await fetchShowSeasonsForPicker(imdb, metaHint?.rawId || imdb);
+        const explicitWatchedAt = watchedAt && watchedAt !== "now" ? watchedAt : null;
+        const seasonsPayload = [];
+        let markedCount = 0;
+        let totalAired = 0;
+
+        for (const s of seasons) {
+            totalAired += s.episodes.length;
+            if (s.number > targetSeason) continue;
+            const picked = [];
+            for (const ep of s.episodes) {
+                if (s.number < targetSeason || ep.number <= targetEpisode) {
+                    const entry = { number: ep.number };
+                    if (explicitWatchedAt) entry.watched_at = explicitWatchedAt;
+                    picked.push(entry);
+                }
+            }
+            if (picked.length) {
+                seasonsPayload.push({ number: s.number, episodes: picked });
+                markedCount += picked.length;
+            }
+        }
+
+        if (!seasonsPayload.length) {
+            throw new Error("No aired episodes found up to that point");
+        }
+
+        await traktFetch("/sync/history", {
+            method: "POST",
+            body: JSON.stringify({ shows: [{ ids, seasons: seasonsPayload }] }),
+        });
+
+        const completed = totalAired > 0 && markedCount >= totalAired;
+        droppedShows.delete(imdb);
+        hiddenShows.delete(imdb);
+        saveDroppedShows();
+        saveHiddenShows();
+
+        const showObj = state.shows.find((x) => x.imdb === imdb);
+        if (showObj) {
+            showObj.dropped = false;
+            showObj.airedEpisodes = Math.max(Number(showObj.airedEpisodes || 0), totalAired);
+            showObj.watchedEpisodes = Math.max(Number(showObj.watchedEpisodes || 0), markedCount);
+        }
+        detailLiveStatusCache.set(imdb, {
+            ts: Date.now(),
+            dropped: false,
+            watched: markedCount,
+            aired: totalAired,
+            completed,
+        });
+
+        void syncStremioPartialProgress(imdb, metaHint?.rawId || imdb, targetSeason, targetEpisode, completed, metaHint);
+        render();
+        syncDetailStatusButton();
+        scheduleSoftRefresh(6000);
+        return { markedCount, totalAired, completed };
+    }
+
+    async function traktMarkShowUnwatched(imdb, metaHint = null) {
         if (!isTraktConnected()) throw new Error("Connect Trakt first");
         const ids = buildTraktIdsPayload(imdb);
         if (!ids) throw new Error("Missing show ID");
@@ -2058,20 +3554,25 @@
             aired: Number(showObj?.airedEpisodes || 0),
             completed: false,
         });
+        void syncStremioWatchedState(imdb, "series", false, metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
         return true;
     }
 
-    async function traktToggleMovieWatched(imdb, markWatched) {
+    async function traktToggleMovieWatched(imdb, markWatched, watchedAt = "now", metaHint = null) {
         if (!isTraktConnected()) throw new Error("Connect Trakt first");
         const ids = buildTraktIdsPayload(imdb);
         if (!ids) throw new Error("Missing movie ID");
         const endpoint = markWatched ? "/sync/history" : "/sync/history/remove";
+        const movieEntry = { ids };
+        if (markWatched && watchedAt && watchedAt !== "now") {
+            movieEntry.watched_at = watchedAt;
+        }
         await traktFetch(endpoint, {
             method: "POST",
-            body: JSON.stringify({ movies: [{ ids }] }),
+            body: JSON.stringify({ movies: [movieEntry] }),
         });
         if (markWatched) state.watchedMoviesSet.add(imdb);
         else state.watchedMoviesSet.delete(imdb);
@@ -2079,7 +3580,13 @@
         if (existingMv) {
             existingMv.watched = Boolean(markWatched);
             existingMv.plays = markWatched ? Math.max(1, Number(existingMv.plays || 0)) : 0;
-            if (markWatched) existingMv.lastWatchedAt = new Date().toISOString();
+            if (markWatched) {
+                if (!watchedAt || watchedAt === "now") {
+                    existingMv.lastWatchedAt = new Date().toISOString();
+                } else if (/^\d{4}-\d{2}-\d{2}T/.test(watchedAt)) {
+                    existingMv.lastWatchedAt = watchedAt;
+                }
+            }
         }
         const prev = detailLiveStatusCache.get(imdb) || {};
         detailLiveStatusCache.set(imdb, {
@@ -2087,6 +3594,7 @@
             ts: Date.now(),
             movieWatched: Boolean(markWatched),
         });
+        void syncStremioWatchedState(imdb, "movie", Boolean(markWatched), metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(2500);
@@ -2521,20 +4029,20 @@
     function isReallyWatchedStremioItem(it) {
         if (!it || it.removed || it.temp) return false;
         const st = it.state || {};
+        const dur = Number(st.duration || 0);
+        const off = Number(st.timeOffset || 0);
         if (it.type === "series") {
-            // Series: must have completed at least 1 episode
+            // Strictly require real completion (never treat an empty/zeroed state.watched bitfield from a quick preview as watched)
             if (Number(st.timesWatched || 0) >= 1) return true;
             if (Number(st.flaggedWatched || 0) >= 1) return true;
-            if (typeof st.watched === "string" && st.watched.trim().length > 0) return true;
+            if (dur >= 300 && off / dur >= 0.85) return true;
             return false;
         }
         if (it.type === "movie") {
-            // Movie: must be watched fully or >= 75%
+            // Movie: must be explicitly marked watched or >= 85% through a real-length movie (>= 10 min)
             if (Number(st.timesWatched || 0) >= 1) return true;
             if (Number(st.flaggedWatched || 0) >= 1) return true;
-            const dur = Number(st.duration || 0);
-            const off = Number(st.timeOffset || 0);
-            if (dur > 0 && off / dur >= 0.75) return true;
+            if (dur >= 600 && off / dur >= 0.85) return true;
             return false;
         }
         return false;
@@ -2926,6 +4434,7 @@
             state.watchHistoryAt = 0;
             state.lastFetchedAt = Date.now();
             notifySnapshotUpdated();
+            void reconcileTraktToStremioLibrary();
         } catch (err) {
             state.error = err?.message || "Failed to load schedule";
         } finally {
@@ -3320,7 +4829,9 @@
         saveTrakt(false);
         void saveTraktToStremioCloud(true);
         state.stats = null;
+        state.lastStatsRawInputs = null;
         state.showTraktModal = false;
+        updateLiveStreak(0, 0, "", "");
         loadCalendarData(true);
     }
 
@@ -3346,51 +4857,80 @@
                 overflow: hidden;
                 display: block;
             }
-            /* Native-matched Detail Page Trakt Comments & Status Action Buttons */
+            /* Native-matched Detail Page Trakt Comments & Status Merged Pill Group */
+            .tvtc-detail-pill-group {
+                position: relative;
+                flex: none;
+                display: inline-flex;
+                align-items: center;
+                border-radius: 999px;
+                overflow: visible;
+                transform: none !important;
+            }
+            .tvtc-detail-pill-group.tvtc-fallback-group {
+                height: 3.5rem;
+                background-color: var(--surface-background-color, rgba(255, 255, 255, 0.05));
+                backdrop-filter: blur(5px);
+                -webkit-backdrop-filter: blur(5px);
+            }
+            .tvtc-detail-pill-item,
             .tvtc-detail-comments-btn,
             .tvtc-detail-status-btn {
                 position: relative;
                 flex: none;
+                width: 3.5rem;
+                height: 3.5rem;
+                padding: 0;
+                margin: 0;
+                border: 0 !important;
+                border-radius: 999px !important;
+                background: transparent !important;
+                backdrop-filter: none !important;
+                -webkit-backdrop-filter: none !important;
+                box-shadow: none !important;
+                transform: none !important;
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
                 cursor: pointer;
                 user-select: none;
                 outline: none;
-                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.92));
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
+                transition: background-color 0.15s cubic-bezier(0.2, 0.7, 0.2, 1), color 0.15s ease;
             }
-            .tvtc-detail-comments-btn.tvtc-fallback-round,
-            .tvtc-detail-status-btn.tvtc-fallback-round {
-                width: 3.5rem;
-                height: 3.5rem;
-                padding: 0;
-                border-radius: 999px;
-                background-color: var(--surface-background-color, rgba(255, 255, 255, 0.08));
-                backdrop-filter: blur(5px);
-                transition: background-color 0.15s ease;
-            }
-            .tvtc-detail-comments-btn.tvtc-fallback-round:hover,
-            .tvtc-detail-comments-btn.tvtc-fallback-round:focus-visible,
-            .tvtc-detail-status-btn.tvtc-fallback-round:hover,
-            .tvtc-detail-status-btn.tvtc-fallback-round:focus-visible {
-                background-color: rgba(255, 255, 255, 0.16);
+            .tvtc-detail-pill-item:hover,
+            .tvtc-detail-pill-item:focus-visible,
+            .tvtc-detail-comments-btn:hover,
+            .tvtc-detail-comments-btn:focus-visible,
+            .tvtc-detail-status-btn:hover,
+            .tvtc-detail-status-btn:focus-visible {
+                background-color: color-mix(in srgb, var(--foreground-color-primary, #ffffff) 10%, transparent) !important;
+                transform: none !important;
+                box-shadow: none !important;
             }
             .tvtc-detail-comments-btn svg,
             .tvtc-detail-status-btn svg {
                 flex: none;
                 width: 1.375rem;
                 height: 1.375rem;
-                opacity: 0.9;
-                transition: opacity 0.15s ease, transform 0.15s ease;
+                opacity: 0.82;
+                pointer-events: none;
+                transition: opacity 0.15s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.15s cubic-bezier(0.2, 0.7, 0.2, 1);
             }
             .tvtc-detail-comments-btn:hover svg,
-            .tvtc-detail-status-btn:hover svg {
+            .tvtc-detail-comments-btn:focus-visible svg,
+            .tvtc-detail-status-btn:hover svg,
+            .tvtc-detail-status-btn:focus-visible svg {
                 opacity: 1;
+            }
+            .tvtc-detail-comments-btn:active svg,
+            .tvtc-detail-status-btn:active svg {
+                transform: scale(0.86);
             }
             .tvtc-status-indicator {
                 position: absolute;
-                top: 7px;
-                right: 7px;
+                top: 10px;
+                right: 10px;
                 width: 9px;
                 height: 9px;
                 border-radius: 50%;
@@ -3402,42 +4942,92 @@
             .tvtc-status-indicator.is-watching { background: #a78bfa; box-shadow: 0 0 8px rgba(167, 139, 250, 0.75); }
             .tvtc-status-indicator.is-watchlist { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); }
             .tvtc-status-indicator.is-dropped { background: #fb7185; box-shadow: 0 0 8px rgba(251, 113, 133, 0.75); }
-            .tvtc-detail-comments-btn .tvtc-native-tip,
-            .tvtc-detail-status-btn .tvtc-native-tip {
-                position: absolute;
-                bottom: calc(100% + 10px);
-                left: 50%;
-                transform: translateX(-50%) translateY(4px);
-                padding: 5px 10px;
-                border-radius: 7px;
-                background: rgba(14, 14, 24, 0.94);
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                color: #f3f4f6;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-                font-size: 12px;
-                font-weight: 600;
+            @media only screen and (max-width: 800px), only screen and (min-width: 801px) and (max-height: 500px) {
+                .tvtc-detail-pill-group.tvtc-fallback-group {
+                    height: 3rem;
+                }
+                .tvtc-detail-pill-item,
+                .tvtc-detail-comments-btn,
+                .tvtc-detail-status-btn {
+                    width: 3rem;
+                    height: 3rem;
+                }
+                .tvtc-status-indicator {
+                    top: 8px;
+                    right: 8px;
+                }
+            }
+            #imberio-native-tooltip {
+                position: fixed;
+                top: -9999px;
+                left: -9999px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                height: 2.5rem;
+                padding: 0 1.5rem;
+                background-color: var(--modal-background-color, #0f0d20);
+                border-radius: var(--border-radius, 0.75rem);
+                box-shadow: var(--outer-glow, 0px 0px 15px color-mix(in srgb, var(--accent-background-color, #7b5bf5) 37%, transparent));
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
+                font-family: inherit;
+                font-size: 1rem;
+                font-weight: 400;
+                line-height: 1;
                 white-space: nowrap;
                 pointer-events: none;
+                user-select: none;
+                z-index: 99990;
                 opacity: 0;
-                box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
-                transition: opacity 0.15s ease, transform 0.15s ease;
-                z-index: 50;
+                transition: opacity 0.1s ease-out;
             }
-            .tvtc-detail-comments-btn:hover .tvtc-native-tip,
-            .tvtc-detail-comments-btn:focus-visible .tvtc-native-tip,
-            .tvtc-detail-status-btn:hover .tvtc-native-tip,
-            .tvtc-detail-status-btn:focus-visible .tvtc-native-tip {
+            #imberio-native-tooltip.is-active {
                 opacity: 1;
-                transform: translateX(-50%) translateY(0);
+            }
+            @media only screen and (max-width: 1000px) {
+                #imberio-native-tooltip {
+                    display: none !important;
+                }
             }
             #tvtc-status-popover-host {
                 position: fixed;
                 inset: 0;
-                z-index: 99998;
+                z-index: 2147483644;
                 pointer-events: none;
             }
-            #tvtc-status-popover-host.is-open {
-                pointer-events: auto;
+            #tvtc-global-toast {
+                position: fixed;
+                right: 20px;
+                bottom: 22px;
+                z-index: 2147483645;
+                max-width: min(360px, calc(100vw - 40px));
+                padding: 10px 15px;
+                border-radius: 14px;
+                background: rgba(15, 13, 30, 0.88);
+                backdrop-filter: blur(18px) saturate(160%);
+                -webkit-backdrop-filter: blur(18px) saturate(160%);
+                border: 1px solid rgba(164, 128, 242, 0.42);
+                box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+                color: #f4f3fa;
+                font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif;
+                font-size: 12.5px;
+                font-weight: 600;
+                pointer-events: none;
+                opacity: 0;
+                transform: translateY(8px);
+                transition: opacity 0.16s ease, transform 0.16s ease;
+            }
+            #tvtc-global-toast.is-show {
+                opacity: 1;
+                transform: translateY(0);
+            }
+            #tvtc-global-toast.is-success {
+                border-color: rgba(52, 211, 153, 0.55);
+                color: #a7f3d0;
+            }
+            #tvtc-global-toast.is-error {
+                border-color: rgba(251, 113, 133, 0.58);
+                color: #fecdd3;
             }
             #tvtc-detail-modal-host {
                 position: fixed;
@@ -3480,6 +5070,51 @@
                 border-color: rgba(255, 255, 255, 0.24) !important;
                 color: #ffffff !important;
             }
+            /* Top-right navbar Fire Watch Streak Badge (borderless icon + count, left of fullscreen) */
+            .tvtc-streak-badge {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                height: 30px;
+                padding: 0 6px;
+                margin-right: 6px;
+                border: 0;
+                background: transparent;
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.9));
+                opacity: 0.36;
+                font-family: inherit;
+                font-size: 13.5px;
+                font-weight: 700;
+                font-variant-numeric: tabular-nums;
+                line-height: 1;
+                cursor: pointer;
+                user-select: none;
+                flex: none;
+                transition: transform 0.14s ease, opacity 0.14s ease;
+                outline: none;
+            }
+            .tvtc-streak-badge:hover {
+                opacity: 0.8;
+                transform: scale(1.06);
+            }
+            .tvtc-streak-badge svg {
+                width: 20px;
+                height: 20px;
+                display: block;
+                flex: none;
+            }
+            @keyframes tvtcStreakPulse {
+                0%, 100% { filter: drop-shadow(0 0 3px rgba(251, 191, 36, 0.45)); transform: scale(1); }
+                50% { filter: drop-shadow(0 0 9px rgba(245, 158, 11, 0.92)); transform: scale(1.06); }
+            }
+            .tvtc-streak-badge.tvtc-streak-at-risk {
+                color: #fbbf24 !important;
+                opacity: 0.94 !important;
+                animation: tvtcStreakPulse 2.1s ease-in-out infinite;
+            }
+            .tvtc-streak-badge.tvtc-streak-at-risk:hover {
+                opacity: 1 !important;
+            }
         `;
         document.head.appendChild(st);
     }
@@ -3490,16 +5125,20 @@
             width: 100%;
             height: 100%;
             color: #f3f4f6;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
             -webkit-font-smoothing: antialiased;
-            --surface: rgba(12, 16, 20, 0.44);
-            --surface-2: rgba(255, 255, 255, 0.04);
-            --surface-hover: rgba(255, 255, 255, 0.075);
-            --line: rgba(255, 255, 255, 0.08);
-            --line-strong: rgba(255, 255, 255, 0.16);
+            --surface: #19172C;
+            --surface-shell: rgba(25, 23, 44, 0.34);
+            --surface-mini: rgba(26, 24, 46, 0.76);
+            --surface-2: rgba(255, 255, 255, 0.045);
+            --surface-hover: #211F3A;
+            --line: rgba(255, 255, 255, 0.055);
+            --line-strong: rgba(255, 255, 255, 0.11);
             --text: #f3f4f6;
-            --text-2: rgba(243, 244, 246, 0.68);
-            --text-3: rgba(243, 244, 246, 0.44);
+            --text-2: rgba(243, 244, 246, 0.7);
+            --text-3: rgba(243, 244, 246, 0.46);
             --accent: #8b5cf6;
             --accent-light: #a78bfa;
             --accent-soft: rgba(139, 92, 246, 0.16);
@@ -3514,11 +5153,14 @@
             overflow-y: auto;
             overflow-x: hidden;
             padding: 18px 34px 72px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255,255,255,0.16) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
-        .wrap::-webkit-scrollbar { width: 7px; }
-        .wrap::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 99px; }
+        .wrap::-webkit-scrollbar { width: 6px; }
+        .wrap::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .wrap::-webkit-scrollbar-track { background: transparent; }
+        .wrap::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 999px; }
+        .wrap::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.45); }
         .container {
             width: 100%;
             max-width: none;
@@ -3558,8 +5200,8 @@
             justify-content: center;
             gap: 7px;
             height: 34px;
-            padding: 0 13px;
-            border-radius: 8px;
+            padding: 0 14px;
+            border-radius: 999px;
             border: 1px solid var(--line);
             background: var(--surface);
             color: var(--text-2);
@@ -3681,11 +5323,11 @@
         }
         .search-input {
             width: 100%;
-            height: 32px;
-            padding: 0 10px 0 32px;
-            border-radius: 7px;
+            height: 34px;
+            padding: 0 12px 0 34px;
+            border-radius: 999px;
             border: 1px solid var(--line);
-            background: rgba(0, 0, 0, 0.22);
+            background: var(--surface);
             color: var(--text);
             font-family: inherit;
             font-size: 12.5px;
@@ -3694,16 +5336,16 @@
         }
         .search-input:focus {
             border-color: var(--line-strong);
-            background: rgba(0, 0, 0, 0.34);
+            background: var(--surface-hover);
         }
         .search-input::placeholder { color: var(--text-3); }
         .show-sort {
-            height: 32px;
+            height: 34px;
             max-width: 205px;
-            padding: 0 10px;
-            border-radius: 7px;
+            padding: 0 12px;
+            border-radius: 999px;
             border: 1px solid var(--line);
-            background: var(--surface-2);
+            background: var(--surface);
             color: var(--text);
             font-family: inherit;
             font-size: 12.5px;
@@ -3711,12 +5353,12 @@
             outline: none;
         }
         .show-sort:focus { border-color: var(--line-strong); }
-        .show-sort option { background: #171526; color: #fff; }
+        .show-sort option { background: #19172C; color: #fff; }
 
         .toggle-btn {
-            height: 30px;
-            padding: 0 10px;
-            border-radius: 6px;
+            height: 32px;
+            padding: 0 12px;
+            border-radius: 999px;
             border: 1px solid transparent;
             background: transparent;
             color: var(--text-3);
@@ -3741,10 +5383,10 @@
         }
         .ep-banner {
             position: relative;
-            border-radius: 14px;
+            border-radius: 16px;
             overflow: hidden;
             border: 1px solid var(--line);
-            background: #0d1018;
+            background: #19172C;
             min-height: 136px;
             display: flex;
             align-items: stretch;
@@ -3780,8 +5422,8 @@
         .ep-banner-scrim {
             position: absolute;
             inset: 0;
-            background: linear-gradient(90deg, rgba(10, 10, 20, 0.96) 0%, rgba(10, 10, 20, 0.78) 46%, rgba(10, 10, 20, 0.52) 78%, rgba(10, 10, 20, 0.86) 100%),
-                        linear-gradient(0deg, rgba(10, 10, 20, 0.84) 0%, transparent 60%);
+            background: linear-gradient(90deg, rgba(20, 18, 36, 0.96) 0%, rgba(20, 18, 36, 0.78) 46%, rgba(20, 18, 36, 0.54) 78%, rgba(20, 18, 36, 0.88) 100%),
+                        linear-gradient(0deg, rgba(20, 18, 36, 0.86) 0%, transparent 60%);
             pointer-events: none;
         }
         .ep-banner-left {
@@ -4315,11 +5957,13 @@
             max-height: clamp(275px, 43vh, 375px);
             overflow-y: auto;
             padding: 2px 6px 2px 1px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(139, 92, 246, 0.3) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
         .comments-grid::-webkit-scrollbar { width: 5px; }
-        .comments-grid::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.3); border-radius: 99px; }
+        .comments-grid::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .comments-grid::-webkit-scrollbar-track { background: transparent; }
+        .comments-grid::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.3); border-radius: 999px; }
         @media (max-width: 680px) { .comments-grid { grid-template-columns: 1fr; } }
 
         .c-card {
@@ -4424,11 +6068,13 @@
             display: flex;
             flex-direction: column;
             gap: 9px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
         .c-body-scroll::-webkit-scrollbar { width: 3.5px; }
-        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
+        .c-body-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .c-body-scroll::-webkit-scrollbar-track { background: transparent; }
+        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
         .c-body-scroll::-webkit-scrollbar-thumb:hover { background: rgba(139, 92, 246, 0.45); }
 
         .c-body {
@@ -4615,7 +6261,7 @@
             gap: 18px;
         }
         .show-card {
-            border-radius: 10px;
+            border-radius: 14px;
             overflow: hidden;
             border: 1px solid var(--line);
             background: var(--surface);
@@ -4750,14 +6396,312 @@
         .stats-hero {
             position: relative;
             border-radius: 16px;
-            border: 1px solid var(--line-strong);
-            background: radial-gradient(circle at 85% 20%, rgba(139, 92, 246, 0.16), transparent 48%),
-                        radial-gradient(circle at 12% 85%, rgba(52, 211, 153, 0.08), transparent 45%),
-                        rgba(10, 14, 18, 0.72);
-            padding: 28px 30px;
-            margin-bottom: 18px;
+            border: 1px solid var(--line);
+            background: radial-gradient(circle at 86% 18%, rgba(116, 82, 235, 0.08), transparent 52%),
+                        radial-gradient(circle at 14% 86%, rgba(82, 54, 175, 0.06), transparent 54%),
+                        #19172C;
+            padding: 22px 24px 12px;
+            margin-bottom: 12px;
             overflow: hidden;
         }
+        .hero-expand-wrap {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-top: 16px;
+        }
+        .hero-expand-handle {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            padding: 6px 36px 2px;
+            border: 0;
+            background: transparent;
+            cursor: pointer;
+            outline: none;
+            color: rgba(196, 181, 253, 0.52);
+            transition: color 0.18s ease;
+        }
+        .hero-expand-bar {
+            width: 48px;
+            height: 3.5px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, rgba(139, 92, 246, 0.28), rgba(196, 181, 253, 0.72), rgba(139, 92, 246, 0.28));
+            transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, box-shadow 0.2s ease;
+        }
+        .hero-expand-chev {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0.55;
+            transition: transform 0.22s ease, opacity 0.18s ease;
+        }
+        .hero-expand-chev svg {
+            width: 13px;
+            height: 13px;
+            display: block;
+        }
+        .hero-expand-handle:hover .hero-expand-bar,
+        .hero-expand-handle:focus-visible .hero-expand-bar {
+            width: 76px;
+            background: linear-gradient(90deg, rgba(139, 92, 246, 0.55), #ddd6fe, rgba(139, 92, 246, 0.55));
+            box-shadow: 0 0 12px rgba(167, 139, 250, 0.5);
+        }
+        .hero-expand-handle:hover .hero-expand-chev,
+        .hero-expand-handle:focus-visible .hero-expand-chev {
+            opacity: 0.95;
+            color: #e9d5ff;
+        }
+        .hero-expand-handle.is-open .hero-expand-chev {
+            transform: rotate(180deg);
+        }
+        .hero-insights-body {
+            margin-top: 18px;
+            padding-top: 18px;
+            border-top: 1px solid rgba(139, 92, 246, 0.14);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            animation: tvtcFadeIn 180ms ease;
+        }
+        @keyframes tvtcFadeIn {
+            from { opacity: 0; transform: translateY(-4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .hi-top-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .hi-bot-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+        @media (max-width: 860px) {
+            .hi-top-grid, .hi-bot-grid { grid-template-columns: 1fr; }
+        }
+        .hi-card {
+            border-radius: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            background: rgba(13, 11, 26, 0.44);
+            padding: 15px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-width: 0;
+        }
+        .hi-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .hi-kicker {
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--accent-light);
+        }
+        .hi-big {
+            font-size: 24px;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            color: #fff;
+            line-height: 1.15;
+            font-variant-numeric: tabular-nums;
+        }
+        .hi-sub {
+            font-size: 12px;
+            color: var(--text-2);
+            line-height: 1.45;
+        }
+        .hi-link {
+            color: #c4b5fd;
+            cursor: pointer;
+            font-weight: 600;
+        }
+        .hi-link:hover { text-decoration: underline; color: #fff; }
+        .hi-prog-track {
+            height: 7px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.08);
+            overflow: hidden;
+            margin-top: 2px;
+        }
+        .hi-prog-fill {
+            height: 100%;
+            border-radius: 99px;
+            background: linear-gradient(90deg, #6d28d9, #a78bfa);
+        }
+        .hi-grave-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 4px;
+            max-height: 196px;
+            overflow-y: auto;
+            padding-right: 4px;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
+        }
+        .hi-grave-list::-webkit-scrollbar { width: 4px; }
+        .hi-grave-list::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .hi-grave-list::-webkit-scrollbar-track { background: transparent; }
+        .hi-grave-list::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.25); border-radius: 999px; }
+        .hi-grave-list::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.55); }
+        .hi-grave-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 6px 8px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            cursor: pointer;
+            transition: background 0.14s ease, border-color 0.14s ease;
+        }
+        .hi-grave-row:hover {
+            background: rgba(139, 92, 246, 0.14);
+            border-color: rgba(167, 139, 250, 0.32);
+        }
+        .hi-grave-name {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #f3f4f6;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+        }
+        .hi-grave-meta {
+            font-size: 11px;
+            color: var(--text-3);
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+            flex: none;
+        }
+        .hi-mode-tabs {
+            display: inline-flex;
+            padding: 2px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            gap: 2px;
+        }
+        .hi-mode-btn {
+            border: 0;
+            background: transparent;
+            color: var(--text-3);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 3px 9px;
+            border-radius: 999px;
+            cursor: pointer;
+            transition: background 0.14s, color 0.14s;
+        }
+        .hi-mode-btn.active {
+            background: rgba(124, 58, 237, 0.45);
+            color: #fff;
+        }
+        .hi-origin-list {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            margin-top: 4px;
+        }
+        .hi-origin-row {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .hi-origin-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+        }
+        .hi-origin-lbl {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            color: #f3f4f6;
+            font-weight: 600;
+            min-width: 0;
+        }
+        .hi-code-chip {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 26px;
+            height: 18px;
+            padding: 0 5px;
+            border-radius: 4px;
+            background: rgba(124, 58, 237, 0.24);
+            border: 1px solid rgba(167, 139, 250, 0.28);
+            color: #ddd6fe;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            flex-shrink: 0;
+        }
+        .hi-flag-img {
+            width: 22px;
+            height: 15px;
+            border-radius: 3px;
+            object-fit: cover;
+            display: block;
+            flex-shrink: 0;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+            background: rgba(255, 255, 255, 0.06);
+        }
+        .hi-origin-val {
+            font-size: 11.5px;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .hi-origin-track {
+            height: 6px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.07);
+            overflow: hidden;
+        }
+        .hi-origin-bar {
+            height: 100%;
+            border-radius: 99px;
+            background: linear-gradient(90deg, #5b21b6, #8b5cf6);
+        }
+        .hi-cache-foot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding-top: 6px;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            font-size: 11px;
+            color: var(--text-3);
+        }
+        .hi-resync-btn {
+            border: 1px solid rgba(139, 92, 246, 0.28);
+            background: rgba(109, 40, 217, 0.14);
+            color: #c4b5fd;
+            border-radius: 999px;
+            padding: 3px 10px;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .hi-resync-btn:hover { background: rgba(109, 40, 217, 0.28); color: #fff; }
         .stats-hero-top {
             display: flex;
             flex-wrap: wrap;
@@ -4807,7 +6751,7 @@
             padding: 12px 16px;
             border-radius: 12px;
             border: 1px solid var(--line);
-            background: rgba(255, 255, 255, 0.03);
+            background: rgba(13, 11, 26, 0.36);
         }
         .persona-kicker {
             font-size: 10.5px;
@@ -4872,31 +6816,34 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* 4 KPI Bento Cards */
+        /* Compact 6-card KPI Strip */
         .kpi-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 12px;
-            margin-bottom: 18px;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 10px;
+            margin-bottom: 0;
         }
-        @media (max-width: 860px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+        @media (max-width: 1120px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 680px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         .kpi-card {
-            padding: 18px 20px;
-            border-radius: 13px;
+            padding: 13px 15px;
+            border-radius: 14px;
             border: 1px solid var(--line);
             background: var(--surface);
+            min-width: 0;
         }
         .kpi-head {
             display: flex;
             align-items: center;
             justify-content: space-between;
             color: var(--text-3);
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 600;
-            margin-bottom: 10px;
+            margin-bottom: 7px;
+            gap: 6px;
         }
         .kpi-val {
-            font-size: 30px;
+            font-size: 24px;
             font-weight: 800;
             letter-spacing: -0.03em;
             line-height: 1.1;
@@ -4904,58 +6851,143 @@
             color: #fff;
         }
         .kpi-sub {
-            margin-top: 6px;
-            font-size: 12px;
+            margin-top: 5px;
+            font-size: 11px;
             color: var(--text-3);
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
-        /* 2-Column Visual Charts Grid */
+        /* Visual Charts Grids */
         .charts-grid {
             display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 14px;
-            margin-bottom: 18px;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 0;
         }
-        @media (max-width: 860px) { .charts-grid { grid-template-columns: 1fr; } }
+        .charts-grid-3 {
+            display: grid;
+            grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.38fr) minmax(0, 1fr);
+            gap: 12px;
+            margin-bottom: 0;
+        }
+        .charts-grid-4 {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 0;
+        }
+        @media (min-width: 1540px) {
+            .charts-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        }
+        .charts-grid-3 > .panel,
+        .charts-grid-4 > .panel {
+            min-width: 0;
+            padding: 14px 16px;
+        }
+        .charts-grid-3 .vchart,
+        .charts-grid-4 .vchart {
+            height: 98px;
+            gap: 4px;
+            padding-top: 8px;
+        }
+        .charts-grid-3 .vbar,
+        .charts-grid-4 .vbar { max-width: 24px; }
+        .charts-grid-3 .vval,
+        .charts-grid-4 .vval { font-size: 10px; }
+        .charts-grid-3 .vlbl,
+        .charts-grid-4 .vlbl { font-size: 10.5px; }
+        @media (max-width: 1120px) {
+            .charts-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 860px) {
+            .charts-grid, .charts-grid-3, .charts-grid-4 { grid-template-columns: 1fr; }
+        }
+
+        /* 3-Panel Asymmetric Bento Grid: Left Recently Logged (wider) + Right Stack (Top Networks over Top Genres) */
+        .stats-trio-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+            gap: 12px;
+            align-items: stretch;
+        }
+        .stats-trio-left {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }
+        .stats-trio-left > .panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+        }
+        .stats-trio-left .feed-list {
+            flex: 1;
+            justify-content: space-between;
+        }
+        .stats-trio-right {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            min-width: 0;
+        }
+        .stats-trio-right > .panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
+        }
+        .stats-trio-right .hbar-list { gap: 7px; }
+        .stats-trio-right .hbar-item { gap: 3px; }
+        .stats-trio-right .hbar-track { height: 5px; }
+        @media (max-width: 860px) {
+            .stats-trio-grid { grid-template-columns: 1fr; }
+        }
 
         .panel {
-            padding: 20px 22px;
-            border-radius: 14px;
+            padding: 16px 18px;
+            border-radius: 16px;
             border: 1px solid var(--line);
             background: var(--surface);
         }
+        .panel.panel-shell {
+            background: var(--surface-shell);
+            border-color: rgba(255, 255, 255, 0.055);
+        }
         .panel-head {
             display: flex;
-            align-items: baseline;
+            align-items: center;
             justify-content: space-between;
             gap: 10px;
-            margin-bottom: 16px;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
         }
         .panel-title {
-            font-size: 14.5px;
+            font-size: 14px;
             font-weight: 700;
             color: var(--text);
             letter-spacing: -0.01em;
         }
         .panel-sub {
-            font-size: 12px;
+            font-size: 11.5px;
             color: var(--text-3);
         }
 
         /* Horizontal Weighted Bars (Genres & Networks) */
-        .hbar-list { display: flex; flex-direction: column; gap: 11px; }
-        .hbar-item { display: flex; flex-direction: column; gap: 5px; }
+        .hbar-list { display: flex; flex-direction: column; gap: 8px; }
+        .hbar-item { display: flex; flex-direction: column; gap: 4px; }
         .hbar-top {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            font-size: 12.5px;
+            font-size: 12px;
         }
         .hbar-name { font-weight: 600; color: var(--text-2); }
-        .hbar-count { font-variant-numeric: tabular-nums; color: var(--text-3); font-size: 12px; }
+        .hbar-count { font-variant-numeric: tabular-nums; color: var(--text-3); font-size: 11.5px; }
         .hbar-track {
-            height: 7px;
+            height: 6px;
             border-radius: 99px;
             background: rgba(255,255,255,0.06);
             overflow: hidden;
@@ -4971,9 +7003,9 @@
         .vchart {
             display: flex;
             align-items: flex-end;
-            gap: 8px;
-            height: 154px;
-            padding-top: 18px;
+            gap: 7px;
+            height: 118px;
+            padding-top: 12px;
         }
         .vcol {
             flex: 1;
@@ -5013,18 +7045,18 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* Top Most-Watched Shows Poster Leaderboard */
+        /* Top Most-Watched Shows / Movies Poster Leaderboard */
         .top-shows-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
-            gap: 14px;
+            grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+            gap: 10px;
         }
         .top-show {
             position: relative;
-            border-radius: 10px;
+            border-radius: 12px;
             overflow: hidden;
             border: 1px solid var(--line);
-            background: rgba(0,0,0,0.28);
+            background: var(--surface-mini);
             cursor: pointer;
             transition: transform 0.15s, border-color 0.15s;
         }
@@ -5071,33 +7103,45 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* Milestones Grid */
+        /* Milestones Grid (Compact 6-column grid) */
         .milestones-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-            gap: 10px;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 7px;
         }
+        @media (max-width: 1180px) { .milestones-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+        @media (max-width: 860px) { .milestones-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 560px) { .milestones-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         .milestone {
-            padding: 12px 14px;
+            padding: 8px 10px;
             border-radius: 10px;
             border: 1px solid var(--line);
-            background: rgba(255,255,255,0.02);
+            background: var(--surface-mini);
+            min-width: 0;
         }
         .milestone.done {
-            border-color: rgba(52, 211, 153, 0.35);
+            border-color: rgba(52, 211, 153, 0.32);
             background: rgba(52, 211, 153, 0.06);
         }
         .ms-top {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            font-size: 12.5px;
+            gap: 5px;
+            font-size: 11.5px;
             font-weight: 700;
-            margin-bottom: 8px;
+            margin-bottom: 5px;
         }
+        .ms-top > span:first-child {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+        }
+        .ms-top svg { width: 12px; height: 12px; flex-shrink: 0; }
         .milestone.done .ms-top { color: var(--emerald); }
         .ms-bar {
-            height: 5px;
+            height: 4px;
             border-radius: 99px;
             background: rgba(255,255,255,0.08);
             overflow: hidden;
@@ -5109,29 +7153,32 @@
         }
         .milestone.done .ms-fill { background: var(--emerald); }
         .ms-sub {
-            margin-top: 6px;
-            font-size: 11px;
+            margin-top: 4px;
+            font-size: 10px;
             color: var(--text-3);
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         /* Recent Watch Feed */
-        .feed-list { display: flex; flex-direction: column; gap: 9px; }
+        .feed-list { display: flex; flex-direction: column; gap: 6px; }
         .feed-row {
             display: flex;
             align-items: center;
-            gap: 11px;
-            padding: 7px 9px;
-            border-radius: 9px;
+            gap: 10px;
+            padding: 5px 8px;
+            border-radius: 10px;
             border: 1px solid transparent;
-            background: rgba(255,255,255,0.025);
+            background: rgba(26, 24, 46, 0.56);
             cursor: pointer;
             transition: background 0.15s, border-color 0.15s;
         }
         .feed-row:hover { background: var(--surface-hover); border-color: var(--line); }
         .feed-poster {
-            width: 34px;
-            height: 50px;
+            width: 30px;
+            height: 44px;
             border-radius: 5px;
             object-fit: cover;
             background: rgba(255,255,255,0.06);
@@ -5146,9 +7193,9 @@
         .empty {
             text-align: center;
             padding: 68px 20px;
-            border-radius: 14px;
-            border: 1px dashed var(--line-strong);
-            background: rgba(0, 0, 0, 0.16);
+            border-radius: 16px;
+            border: 1px solid var(--line);
+            background: var(--surface);
         }
         .empty h3 { margin: 0 0 8px; font-size: 17px; font-weight: 700; }
         .empty p { margin: 0 auto 18px; max-width: 440px; font-size: 13px; color: var(--text-3); line-height: 1.6; }
@@ -5187,9 +7234,9 @@
             max-width: 500px;
             max-height: 90vh;
             overflow-y: auto;
-            border-radius: 14px;
+            border-radius: 16px;
             border: 1px solid var(--line-strong);
-            background: #11161b;
+            background: #19172C;
             box-shadow: 0 24px 70px rgba(0,0,0,0.65);
             padding: 22px 24px;
         }
@@ -5268,8 +7315,8 @@
             right: 24px;
             z-index: 100000;
             padding: 10px 15px;
-            border-radius: 9px;
-            background: #131920;
+            border-radius: 12px;
+            background: #19172C;
             border: 1px solid var(--line-strong);
             color: var(--text);
             font-size: 12.5px;
@@ -5284,7 +7331,7 @@
             display: inline-flex;
             align-items: center;
             padding: 3px;
-            border-radius: 9px;
+            border-radius: 999px;
             background: var(--surface);
             border: 1px solid var(--line);
             gap: 2px;
@@ -5295,8 +7342,8 @@
             color: var(--text-3);
             font-size: 12px;
             font-weight: 600;
-            padding: 5px 11px;
-            border-radius: 6px;
+            padding: 5px 12px;
+            border-radius: 999px;
             cursor: pointer;
             transition: background 0.15s, color 0.15s;
             white-space: nowrap;
@@ -5314,7 +7361,7 @@
             gap: 12px;
         }
         .show-group {
-            border-radius: 14px;
+            border-radius: 16px;
             border: 1px solid var(--line);
             background: var(--surface);
             overflow: hidden;
@@ -5526,12 +7573,12 @@
             gap: 5px;
         }
         .icon-sq {
-            width: 26px;
-            height: 26px;
+            width: 28px;
+            height: 28px;
             padding: 0;
-            border-radius: 6px;
-            border: 1px solid var(--line-strong);
-            background: rgba(255, 255, 255, 0.05);
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(255, 255, 255, 0.06);
             color: var(--text-2);
             display: inline-flex;
             align-items: center;
@@ -5540,8 +7587,8 @@
             transition: background 0.15s, color 0.15s, border-color 0.15s;
         }
         .icon-sq:hover:not(:disabled) {
-            background: rgba(139, 92, 246, 0.22);
-            border-color: rgba(139, 92, 246, 0.55);
+            background: rgba(139, 92, 246, 0.24);
+            border-color: rgba(167, 139, 250, 0.55);
             color: #fff;
         }
         .icon-sq:disabled {
@@ -5549,7 +7596,7 @@
             cursor: default;
         }
         .icon-sq.danger:hover:not(:disabled) {
-            background: rgba(244, 63, 94, 0.2);
+            background: rgba(244, 63, 94, 0.22);
             border-color: rgba(244, 63, 94, 0.55);
             color: #fecdd3;
         }
@@ -5564,12 +7611,12 @@
         .clist-stack {
             display: flex;
             flex-direction: column;
-            gap: 12px;
+            gap: 10px;
         }
         .clist-card {
-            border-radius: 12px;
+            border-radius: 14px;
             border: 1px solid var(--line);
-            background: rgba(10, 12, 18, 0.55);
+            background: var(--surface-mini);
             overflow: hidden;
         }
         .clist-card-head {
@@ -5577,15 +7624,88 @@
             align-items: center;
             justify-content: space-between;
             gap: 12px;
-            padding: 10px 14px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            padding: 11px 14px 4px;
             flex-wrap: wrap;
+        }
+        .clist-add-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            height: 28px;
+            padding: 0 12px;
+            border-radius: 999px;
+            border: 1px solid rgba(167, 139, 250, 0.48);
+            background: rgba(139, 92, 246, 0.24);
+            color: #f5f3ff;
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            white-space: nowrap;
+        }
+        .clist-add-btn:hover {
+            background: var(--accent);
+            border-color: var(--accent-light);
+            color: #fff;
         }
         .clist-card-left {
             display: flex;
             align-items: center;
             gap: 10px;
             min-width: 0;
+            flex-wrap: wrap;
+        }
+        .clist-type-tabs {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            padding: 2px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            flex-shrink: 0;
+        }
+        .clist-type-tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            height: 24px;
+            padding: 0 10px;
+            border-radius: 999px;
+            border: 0;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.62);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+            white-space: nowrap;
+        }
+        .clist-type-tab:hover:not(.active) {
+            color: rgba(255, 255, 255, 0.92);
+            background: rgba(255, 255, 255, 0.07);
+        }
+        .clist-type-tab.active {
+            background: linear-gradient(135deg, #7b5bf5, #9f7aea);
+            color: #ffffff;
+            box-shadow: 0 2px 10px rgba(123, 91, 245, 0.36);
+        }
+        .clist-type-tab.is-drop-dest {
+            background: rgba(52, 211, 153, 0.28);
+            color: #a7f3d0;
+            box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.72);
+        }
+        .clist-type-tab-num {
+            font-size: 10px;
+            font-weight: 700;
+            opacity: 0.78;
+            font-variant-numeric: tabular-nums;
+        }
+        .clist-type-tab.active .clist-type-tab-num {
+            opacity: 0.96;
         }
         .clist-tier-badge {
             min-width: 34px;
@@ -5624,17 +7744,74 @@
         .clist-strip {
             display: flex;
             gap: 10px;
-            padding: 12px 14px;
+            padding: 6px 14px 10px;
             overflow-x: auto;
             align-items: flex-start;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
-        .clist-strip::-webkit-scrollbar { height: 5px; }
-        .clist-strip::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.35); border-radius: 99px; }
+        .clist-strip::-webkit-scrollbar { height: 4px; }
+        .clist-strip::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .clist-strip::-webkit-scrollbar-track { background: transparent; margin: 0 14px; }
+        .clist-strip::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.22); border-radius: 999px; }
+        .clist-card:hover .clist-strip::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.42); }
+        .clist-strip::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.72); }
+        .clist-strip::-webkit-scrollbar-corner { background: transparent; }
         .clist-item {
             position: relative;
             width: 96px;
             flex-shrink: 0;
             cursor: pointer;
+        }
+        .clist-item[data-clist-item] {
+            cursor: grab;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        .clist-item.is-drag-source {
+            opacity: 0.24;
+            transform: scale(0.94);
+            transition: opacity 0.14s ease, transform 0.14s ease;
+        }
+        .clist-card {
+            transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        .clist-card.is-drop-target {
+            border-color: rgba(167, 139, 250, 0.72) !important;
+            background: rgba(123, 91, 245, 0.12) !important;
+            box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.32), 0 12px 32px rgba(6, 5, 18, 0.45);
+        }
+        .clist-drag-ghost {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 96px;
+            pointer-events: none;
+            z-index: 99999;
+            will-change: transform;
+            filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.72));
+        }
+        .clist-drag-ghost .clist-poster-wrap {
+            border: 1.5px solid rgba(196, 181, 253, 0.85);
+            box-shadow: 0 0 22px rgba(123, 91, 245, 0.42);
+            transform: scale(1.06) rotate(-2deg);
+        }
+        .clist-drag-ghost .clist-rm {
+            display: none !important;
+        }
+        .clist-drop-caret {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 3px;
+            height: 140px;
+            border-radius: 99px;
+            background: linear-gradient(180deg, #ddd6fe, #7b5bf5);
+            box-shadow: 0 0 14px rgba(167, 139, 250, 0.95);
+            pointer-events: none;
+            z-index: 99998;
+            display: none;
         }
         .clist-poster-wrap {
             position: relative;
@@ -5655,6 +7832,9 @@
             height: 100%;
             object-fit: cover;
             display: block;
+            -webkit-user-drag: none;
+            user-select: none;
+            pointer-events: none;
         }
         .clist-type-tag {
             position: absolute;
@@ -5812,9 +7992,71 @@
             cursor: pointer;
             transition: border-color 0.14s, transform 0.14s;
             position: relative;
+            content-visibility: auto;
+            contain-intrinsic-size: 144px 258px;
         }
         .picker-card:hover { border-color: rgba(139, 92, 246, 0.5); transform: translateY(-1px); }
         .picker-card.selected { border-color: var(--emerald); background: rgba(52, 211, 153, 0.09); }
+        .picker-tier-tag {
+            position: absolute;
+            top: 6px;
+            left: 6px;
+            padding: 2px 7px;
+            border-radius: 99px;
+            background: rgba(17, 15, 31, 0.86);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            color: #e9d5ff;
+            font-size: 10px;
+            font-weight: 700;
+            backdrop-filter: blur(8px);
+            pointer-events: none;
+        }
+        .picker-filter-select {
+            height: 30px;
+            padding: 0 10px;
+            border-radius: 99px;
+            border: 1px solid var(--line);
+            background: rgba(16, 15, 30, 0.85);
+            color: var(--text);
+            font-size: 11.5px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            outline: none;
+        }
+        .picker-filter-select:hover,
+        .picker-filter-select:focus {
+            border-color: rgba(139, 92, 246, 0.6);
+        }
+        .picker-filter-select option {
+            background: #141226;
+            color: #f5f3ff;
+        }
+        .picker-load-more-wrap {
+            display: flex;
+            justify-content: center;
+            padding: 16px 0 8px;
+        }
+        .picker-load-more-btn {
+            padding: 7px 18px;
+            border-radius: 99px;
+            border: 1px solid rgba(139, 92, 246, 0.42);
+            background: rgba(123, 91, 245, 0.16);
+            color: #ede9fe;
+            font-size: 12px;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+        .picker-load-more-btn:hover:not(:disabled) {
+            background: rgba(123, 91, 245, 0.3);
+            border-color: rgba(167, 139, 250, 0.72);
+        }
+        .picker-load-more-btn:disabled {
+            opacity: 0.6;
+            cursor: default;
+        }
         .picker-poster-wrap {
             position: relative;
             width: 100%;
@@ -5919,6 +8161,53 @@
             border: 1px solid rgba(139, 92, 246, 0.32);
             color: #ddd6fe;
         }
+        .profile-hero-row {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            min-width: 0;
+        }
+        .profile-spotlight-av {
+            width: 88px;
+            height: 88px;
+            min-width: 88px;
+            min-height: 88px;
+            border-radius: 9999px;
+            padding: 3.5px;
+            border: 2px solid rgba(255, 255, 255, 0.22);
+            background: var(--bg, #100e24);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+            position: relative;
+            flex-shrink: 0;
+            transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        .profile-spotlight-av.is-clickable {
+            cursor: pointer;
+        }
+        .profile-spotlight-av.is-clickable:hover {
+            transform: scale(1.03);
+            border-color: rgba(167, 139, 250, 0.62);
+            box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58), 0 0 22px rgba(123, 91, 245, 0.22);
+        }
+        .profile-spotlight-img,
+        .profile-spotlight-fallback {
+            width: 100%;
+            height: 100%;
+            border-radius: 9999px;
+            display: block;
+            object-fit: cover;
+        }
+        .profile-spotlight-fallback {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, rgba(123, 91, 245, 0.55), rgba(56, 189, 248, 0.35));
+            color: #f8fafc;
+            font-size: 30px;
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            user-select: none;
+        }
         .friend-status-badge.offline {
             background: rgba(245, 158, 11, 0.12);
             border-color: rgba(245, 158, 11, 0.32);
@@ -5979,6 +8268,255 @@
             gap: 10px;
         }
         .show-group-right .ep-banner-date-box { text-align: right; align-items: flex-end; }
+
+        /* Offline Trakt Sync Queue Pill */
+        .btn-queue {
+            border-color: rgba(251, 191, 36, 0.45) !important;
+            background: rgba(251, 191, 36, 0.12) !important;
+            color: #fde68a !important;
+        }
+        .btn-queue:hover {
+            background: rgba(251, 191, 36, 0.22) !important;
+            border-color: rgba(251, 191, 36, 0.72) !important;
+        }
+        .queue-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #fbbf24;
+            box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+            flex: none;
+        }
+
+        /* Friend Taste Match % Card */
+        .tm-card {
+            margin-bottom: 18px;
+            padding: 18px 20px;
+            border-radius: 18px;
+            background: linear-gradient(135deg, rgba(139, 92, 246, 0.14), rgba(32, 30, 55, 0.94) 55%, rgba(25, 23, 44, 0.98));
+            border: 1px solid rgba(164, 128, 242, 0.28);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+        }
+        .tm-top {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            flex-wrap: wrap;
+        }
+        .tm-ring-wrap {
+            position: relative;
+            width: 74px;
+            height: 74px;
+            flex: none;
+            display: grid;
+            place-items: center;
+        }
+        .tm-ring-svg {
+            width: 74px;
+            height: 74px;
+            transform: rotate(-90deg);
+        }
+        .tm-ring-bg {
+            fill: none;
+            stroke: rgba(255, 255, 255, 0.09);
+            stroke-width: 6.5;
+        }
+        .tm-ring-fg {
+            fill: none;
+            stroke: #a78bfa;
+            stroke-width: 6.5;
+            stroke-linecap: round;
+        }
+        .tm-ring-val {
+            position: absolute;
+            font-size: 17px;
+            font-weight: 800;
+            color: #fff;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.02em;
+        }
+        .tm-summary {
+            flex: 1;
+            min-width: 220px;
+        }
+        .tm-kicker {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #c4b5fd;
+        }
+        .tm-headline {
+            margin-top: 4px;
+            font-size: 18px;
+            font-weight: 800;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            flex-wrap: wrap;
+        }
+        .tm-verdict {
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 700;
+            background: rgba(139, 92, 246, 0.24);
+            border: 1px solid rgba(164, 128, 242, 0.42);
+            color: #ede9fe;
+        }
+        .tm-sub {
+            margin-top: 5px;
+            font-size: 12.5px;
+            color: var(--text-3);
+            line-height: 1.45;
+        }
+        .tm-cols {
+            margin-top: 16px;
+            padding-top: 14px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 16px;
+        }
+        .tm-col-title {
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--text-3);
+            margin-bottom: 9px;
+        }
+        .tm-strip {
+            display: flex;
+            gap: 9px;
+            overflow-x: auto;
+            padding-bottom: 3px;
+            scrollbar-width: thin;
+        }
+        .tm-item {
+            width: 72px;
+            flex: none;
+            cursor: pointer;
+            transition: transform 0.14s ease;
+        }
+        .tm-item:hover { transform: translateY(-2px); }
+        .tm-poster-box {
+            position: relative;
+            width: 72px;
+            height: 106px;
+            border-radius: 9px;
+            overflow: hidden;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .tm-poster-box img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .tm-tier-pill {
+            position: absolute;
+            top: 5px;
+            left: 5px;
+            padding: 1px 6px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: 800;
+            color: #111;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+        }
+        .tm-item-name {
+            margin-top: 5px;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-2);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .feed-head-right {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .feed-restore-btn {
+            border: 1px solid rgba(164, 128, 242, 0.34);
+            background: rgba(139, 92, 246, 0.14);
+            color: #d8ccff;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 9px;
+            border-radius: 999px;
+            cursor: pointer;
+            transition: background 0.14s, border-color 0.14s, color 0.14s;
+        }
+        .feed-restore-btn:hover {
+            background: rgba(139, 92, 246, 0.28);
+            border-color: rgba(164, 128, 242, 0.65);
+            color: #fff;
+        }
+        .feed-ctx-menu {
+            position: fixed;
+            z-index: 2147483646;
+            min-width: 232px;
+            max-width: 278px;
+            padding: 7px;
+            border-radius: 16px;
+            background: rgba(15, 13, 30, 0.88);
+            backdrop-filter: blur(22px) saturate(160%);
+            -webkit-backdrop-filter: blur(22px) saturate(160%);
+            border: 1px solid rgba(164, 128, 242, 0.36);
+            box-shadow: 0 20px 52px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            color: #f4f3fa;
+        }
+        .feed-ctx-head {
+            padding: 6px 10px 7px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            margin-bottom: 3px;
+        }
+        .feed-ctx-title {
+            font-size: 12.5px;
+            font-weight: 700;
+            color: #fff;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .feed-ctx-sub {
+            font-size: 11px;
+            color: rgba(255, 255, 255, 0.5);
+            margin-top: 2px;
+        }
+        .feed-ctx-item {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            width: 100%;
+            padding: 8px 10px;
+            border: 0;
+            border-radius: 10px;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 12.5px;
+            font-weight: 600;
+            font-family: inherit;
+            text-align: left;
+            cursor: pointer;
+            transition: background 0.13s, color 0.13s;
+        }
+        .feed-ctx-item:hover {
+            background: rgba(139, 92, 246, 0.28);
+            color: #fff;
+        }
+        .feed-ctx-item svg { flex: none; opacity: 0.85; }
     `;
 
     // -------------------- Rendering Sections --------------------
@@ -6504,10 +9042,13 @@
         return sorted;
     }
 
-    function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery) {
+    function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery, moviesOverride = null) {
         const q = query.trim().toLowerCase();
-        const typeFilter = readOnly ? "series" : (state.showsTypeFilter === "movie" ? "movie" : "series");
-        const movies = readOnly ? [] : (Array.isArray(state.movies) ? state.movies : []);
+        const movies = readOnly
+            ? (Array.isArray(moviesOverride) ? moviesOverride : [])
+            : (Array.isArray(state.movies) ? state.movies : []);
+        const rawFilter = readOnly ? (state.friendView?.showsTypeFilter || "series") : state.showsTypeFilter;
+        const typeFilter = rawFilter === "movie" && movies.length > 0 ? "movie" : "series";
 
         const filteredSeries = shows.filter((s) => !q || String(s.name || "").toLowerCase().includes(q));
         const filteredMovies = movies.filter((m) => !q || String(m.name || "").toLowerCase().includes(q));
@@ -6518,7 +9059,7 @@
         const visibleItems = sortShows(readOnly ? activeSource : activeSource.filter((s) => !hiddenShows.has(s.imdb)));
         const hiddenList = readOnly ? [] : sortShows(activeSource.filter((s) => hiddenShows.has(s.imdb)));
 
-        const filterBarHtml = !readOnly && movies.length > 0
+        const filterBarHtml = movies.length > 0
             ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
                 <div class="view-seg">
                     <button type="button" class="view-seg-btn ${typeFilter === "series" ? "active" : ""}" data-shows-type="series">Series (${visSeriesCount})</button>
@@ -6539,8 +9080,8 @@
 
         const renderCard = (s, isHidden) => {
             if (s.type === "movie") {
-                const isWatched = Boolean(s.watched || state.watchedMoviesSet.has(s.imdb));
-                const isWl = Boolean(s.inWatchlist || state.watchlistSet.has(`movie:${s.imdb}`));
+                const isWatched = Boolean(readOnly ? s.watched : (s.watched || state.watchedMoviesSet.has(s.imdb)));
+                const isWl = Boolean(readOnly ? s.inWatchlist : (s.inWatchlist || state.watchlistSet.has(`movie:${s.imdb}`)));
                 const statusCls = isWatched ? "is-done" : "is-watching";
                 const cardStatusCls = isWatched ? "status-done" : "status-watching";
                 const pct = isWatched ? 100 : isWl ? 35 : 0;
@@ -6664,16 +9205,162 @@
         `;
     }
 
+    const PICKER_GENRES = [
+        "Action", "Adventure", "Animation", "Biography", "Comedy", "Crime",
+        "Documentary", "Drama", "Family", "Fantasy", "History", "Horror",
+        "Mystery", "Romance", "Sci-Fi", "Sport", "Thriller", "War", "Western",
+    ];
+    const PICKER_YEARS = (() => {
+        const cur = new Date().getFullYear();
+        const yrs = [];
+        for (let y = Math.max(2026, cur); y >= 1970; y--) yrs.push(String(y));
+        return yrs;
+    })();
+    const PICKER_CATALOG_CACHE = new Map();
+    const MAX_PICKER_CACHE_KEYS = 24;
+    let pickerCatalogReqSeq = 0;
+    let pickerSearchReqSeq = 0;
+
+    function getPickerCatalogCacheKey(pm) {
+        return `${pm.typeFilter || "all"}|${pm.catalogSort || "top"}|${pm.genreFilter || ""}|${pm.yearFilter || ""}`;
+    }
+
+    function normalizeCinemetaCatalogMeta(m, fallbackType) {
+        const imdb = m?.imdb_id || m?.id;
+        if (!imdb || !/^tt\d+$/i.test(imdb)) return null;
+        const type = m.type === "movie" ? "movie" : m.type === "series" ? "series" : fallbackType;
+        const genres = Array.isArray(m.genres) ? m.genres.map((g) => String(g)) : [];
+        return {
+            imdb,
+            type,
+            title: m.name || imdb,
+            year: m.releaseInfo ? String(m.releaseInfo).slice(0, 9) : "",
+            poster: m.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
+            genres,
+            _remote: true,
+        };
+    }
+
+    function buildCinemetaCatalogUrl(type, sortId, genre, year, skip) {
+        const catalogId = year ? "year" : (sortId === "imdbRating" ? "imdbRating" : "top");
+        const extras = [];
+        if (year) {
+            extras.push(`genre=${encodeURIComponent(year)}`);
+        } else if (genre) {
+            extras.push(`genre=${encodeURIComponent(genre)}`);
+        }
+        if (skip > 0) extras.push(`skip=${skip}`);
+        const extraPath = extras.length ? `/${extras.join("&")}` : "";
+        return `${CINEMETA_BASE}/catalog/${type}/${catalogId}${extraPath}.json`;
+    }
+
+    async function loadPickerPublicCatalog(reset = false) {
+        const pm = state.pickerModal;
+        if (!pm || pm.source !== "public") return;
+        const cacheKey = getPickerCatalogCacheKey(pm);
+
+        if (reset) {
+            const cached = PICKER_CATALOG_CACHE.get(cacheKey);
+            if (cached && cached.items.length > 0) {
+                pm.publicItems = cached.items.slice();
+                pm.publicSkip = cached.skip;
+                pm.publicHasMore = cached.hasMore;
+                pm.loadingPublic = false;
+                render();
+                return;
+            }
+            pm.publicItems = [];
+            pm.publicSkip = 0;
+            pm.publicHasMore = true;
+        } else if (pm.loadingPublic || !pm.publicHasMore) {
+            return;
+        }
+
+        const reqId = ++pickerCatalogReqSeq;
+        pm.loadingPublic = true;
+        render();
+
+        const skip = pm.publicSkip || 0;
+        const sortId = pm.catalogSort || "top";
+        const genre = pm.genreFilter || "";
+        const year = pm.yearFilter || "";
+        const types = pm.typeFilter === "series" ? ["series"] : pm.typeFilter === "movie" ? ["movie"] : ["series", "movie"];
+
+        try {
+            const responses = await Promise.all(
+                types.map((t) =>
+                    fetch(buildCinemetaCatalogUrl(t, sortId, genre, year, skip))
+                        .then((r) => (r.ok ? r.json() : { metas: [] }))
+                        .catch(() => ({ metas: [] }))
+                )
+            );
+            if (!state.pickerModal || reqId !== pickerCatalogReqSeq || getPickerCatalogCacheKey(state.pickerModal) !== cacheKey) {
+                return;
+            }
+
+            const existingKeys = new Set((state.pickerModal.publicItems || []).map((x) => `${x.type}:${x.imdb}`));
+            const lists = responses.map((res, idx) => {
+                const metas = Array.isArray(res?.metas) ? res.metas : [];
+                return metas.map((m) => normalizeCinemetaCatalogMeta(m, types[idx])).filter(Boolean);
+            });
+
+            const interleaved = [];
+            const maxLen = lists.reduce((m, arr) => Math.max(m, arr.length), 0);
+            for (let i = 0; i < maxLen; i++) {
+                for (const arr of lists) {
+                    if (i < arr.length) interleaved.push(arr[i]);
+                }
+            }
+
+            const added = [];
+            for (const item of interleaved) {
+                if (year && genre && item.genres.length > 0 && !item.genres.some((g) => g.toLowerCase() === genre.toLowerCase())) {
+                    continue;
+                }
+                const k = `${item.type}:${item.imdb}`;
+                if (existingKeys.has(k)) continue;
+                existingKeys.add(k);
+                added.push(item);
+            }
+
+            const rawFetchedMax = responses.reduce((m, r) => Math.max(m, Array.isArray(r?.metas) ? r.metas.length : 0), 0);
+            const nextItems = [...(state.pickerModal.publicItems || []), ...added];
+            const nextSkip = skip + Math.max(25, rawFetchedMax || 50);
+            const hasMore = rawFetchedMax >= 20 && nextItems.length < 600;
+
+            state.pickerModal.publicItems = nextItems;
+            state.pickerModal.publicSkip = nextSkip;
+            state.pickerModal.publicHasMore = hasMore;
+
+            if (PICKER_CATALOG_CACHE.has(cacheKey)) {
+                PICKER_CATALOG_CACHE.delete(cacheKey);
+            } else if (PICKER_CATALOG_CACHE.size >= MAX_PICKER_CACHE_KEYS) {
+                const oldest = PICKER_CATALOG_CACHE.keys().next().value;
+                if (oldest) PICKER_CATALOG_CACHE.delete(oldest);
+            }
+            PICKER_CATALOG_CACHE.set(cacheKey, { items: nextItems.slice(), skip: nextSkip, hasMore });
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Public catalog load failed:", err);
+        } finally {
+            if (state.pickerModal && reqId === pickerCatalogReqSeq) {
+                state.pickerModal.loadingPublic = false;
+                render();
+            }
+        }
+    }
+
     async function searchPickerTitles(query) {
         const pm = state.pickerModal;
         if (!pm) return;
         const q = String(query || "").trim();
-        if (q.length < 2) {
+        if (q.length < 1) {
+            pickerSearchReqSeq++;
             pm.remoteResults = [];
             pm.searching = false;
             render();
             return;
         }
+        const reqId = ++pickerSearchReqSeq;
         pm.searching = true;
         render();
         const encoded = encodeURIComponent(q);
@@ -6685,7 +9372,7 @@
             ];
             if (traktConfig?.clientId) {
                 reqs.push(
-                    fetch(`${TRAKT_API}/search/show,movie?query=${encoded}&limit=24`, {
+                    fetch(`${TRAKT_API}/search/show,movie?query=${encoded}&limit=28`, {
                         headers: {
                             "trakt-api-version": "2",
                             "trakt-api-key": traktConfig.clientId,
@@ -6696,12 +9383,11 @@
                 );
             }
             const [seriesRes, movieRes, traktSearchRes] = await Promise.all(reqs);
-            if (!state.pickerModal || state.pickerModal.query.trim() !== curQuery) return;
+            if (!state.pickerModal || reqId !== pickerSearchReqSeq || state.pickerModal.query.trim() !== curQuery) return;
             const out = [];
             const seen = new Set();
             const sMetas = Array.isArray(seriesRes?.metas) ? seriesRes.metas : [];
             const mMetas = Array.isArray(movieRes?.metas) ? movieRes.metas : [];
-            // Interleave series & movie Cinemeta hits so both appear near the top when "All" is selected
             const interleaved = [];
             const maxLen = Math.max(sMetas.length, mMetas.length);
             for (let i = 0; i < maxLen; i++) {
@@ -6709,20 +9395,12 @@
                 if (i < mMetas.length) interleaved.push(mMetas[i]);
             }
             for (const m of interleaved) {
-                const imdb = m?.imdb_id || m?.id;
-                if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
-                const type = m.type === "movie" ? "movie" : "series";
-                const k = `${type}:${imdb}`;
+                const norm = normalizeCinemetaCatalogMeta(m, "series");
+                if (!norm) continue;
+                const k = `${norm.type}:${norm.imdb}`;
                 if (seen.has(k)) continue;
                 seen.add(k);
-                out.push({
-                    imdb,
-                    type,
-                    title: m.name || imdb,
-                    year: m.releaseInfo ? String(m.releaseInfo).slice(0, 9) : "",
-                    poster: m.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
-                    _remote: true,
-                });
+                out.push(norm);
             }
             if (Array.isArray(traktSearchRes)) {
                 for (const row of traktSearchRes) {
@@ -6740,42 +9418,95 @@
                         title: obj.title || imdb,
                         year: obj.year ? String(obj.year) : "",
                         poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                        genres: [],
                         _remote: true,
                     });
                 }
             }
-            state.pickerModal.remoteResults = out.slice(0, 60);
+            state.pickerModal.remoteResults = out.slice(0, 80);
         } catch (err) {
             console.warn("[TVTimeCalendar] Picker search failed:", err);
         } finally {
-            if (state.pickerModal && state.pickerModal.query.trim() === curQuery) {
+            if (state.pickerModal && reqId === pickerSearchReqSeq && state.pickerModal.query.trim() === curQuery) {
                 state.pickerModal.searching = false;
                 render();
             }
         }
     }
 
+    const LANG_TO_FLAG_CC = {
+        en: "us", ja: "jp", ko: "kr", es: "es", fr: "fr", de: "de", it: "it",
+        ar: "sa", zh: "cn", hi: "in", pt: "br", tr: "tr", ru: "ru", sv: "se",
+        da: "dk", no: "no", nb: "no", nn: "no", nl: "nl", pl: "pl", th: "th",
+        tl: "ph", he: "il", iw: "il", uk: "ua", cs: "cz", el: "gr", fi: "fi",
+        id: "id", vi: "vn", fa: "ir", hu: "hu", ro: "ro", is: "is", ms: "my",
+        ur: "pk", bn: "bd", ta: "in", te: "in", ml: "in", pa: "in", sr: "rs",
+        hr: "hr", sk: "sk", bg: "bg", et: "ee", lv: "lv", lt: "lt", sl: "si",
+        ka: "ge", sq: "al", mk: "mk", bs: "ba", ca: "es", eu: "es", gl: "es",
+        cy: "gb", ga: "ie", af: "za", sw: "ke",
+    };
+
+    function renderOriginBadge(code, mode) {
+        const raw = String(code || "").trim().toLowerCase();
+        let cc = "";
+        if (mode === "languages") {
+            cc = LANG_TO_FLAG_CC[raw] || "";
+        } else {
+            const norm = raw === "uk" ? "gb" : raw;
+            if (/^[a-z]{2}$/.test(norm)) cc = norm;
+        }
+        if (cc) {
+            return `<img class="hi-flag-img" src="https://flagcdn.com/w40/${cc}.png" srcset="https://flagcdn.com/w80/${cc}.png 2x" width="22" height="15" loading="lazy" decoding="async" alt="" data-flag-fallback="${escapeHtml(String(code || "").toUpperCase())}" />`;
+        }
+        return `<span class="hi-code-chip">${escapeHtml(String(code || "").toUpperCase())}</span>`;
+    }
+
+    function resolveListTabState(list, readOnly = false, showsByImdb = null, moviesByImdb = null) {
+        const items = Array.isArray(list?.items) ? list.items : [];
+        const buckets = { series: [], movie: [], anime: [], cartoon: [] };
+        for (const it of items) {
+            const cat = getTierItemCategory(it, showsByImdb, moviesByImdb);
+            if (buckets[cat]) buckets[cat].push(it);
+            else buckets[it.type === "movie" ? "movie" : "series"].push(it);
+        }
+        const populated = TIER_CAT_ORDER.filter((cat) => buckets[cat].length > 0);
+        if (populated.length <= 1) {
+            return { buckets, populated, showTabs: false, activeTab: "all", visibleItems: items };
+        }
+        const saved = readOnly
+            ? (state.friendListTabs[list.id] || list?.defaultTab || "")
+            : (list?.defaultTab || "");
+        const activeTab = saved === "all" || populated.includes(saved) ? saved : "all";
+        const visibleItems = activeTab === "all" ? items : buckets[activeTab];
+        return { buckets, populated, showTabs: true, activeTab, visibleItems };
+    }
+
     function renderListsSection(lists = customLists, readOnly = false, username = "", showsRef = state.shows) {
         const safeLists = Array.isArray(lists) ? lists : [];
         const totalItems = safeLists.reduce((sum, l) => sum + (Array.isArray(l.items) ? l.items.length : 0), 0);
         const titleText = readOnly ? `${username ? `${username}'s ` : ""}Lists & Tiers` : "My Lists & Tiers";
-        const showsByImdb = new Map((Array.isArray(showsRef) ? showsRef : []).map((s) => [s.imdb, s]));
+        const showsByImdb = new Map((Array.isArray(showsRef) ? showsRef : []).map((s) => [String(s.imdb || "").toLowerCase(), s]));
+        const moviesByImdb = readOnly
+            ? new Map()
+            : new Map((Array.isArray(state.movies) ? state.movies : []).map((m) => [String(m.imdb || "").toLowerCase(), m]));
+        void hydrateMissingTierCategories(safeLists, readOnly);
 
         return `
-            <div class="panel">
+            <div class="panel panel-shell">
                 <div class="panel-head" style="align-items:center;flex-wrap:wrap;">
                     <div>
                         <div class="panel-title" style="display:inline-flex;align-items:center;gap:8px;">${ICONS.list}<span>${escapeHtml(titleText)}</span></div>
                         <div class="panel-sub" style="margin-top:2px;">${safeLists.length} ${safeLists.length === 1 ? "list" : "lists"} · ${totalItems} titles</div>
                     </div>
-                    ${
-                        readOnly
-                            ? ""
-                            : `<div class="clist-head-acts">
-                                <button type="button" class="btn" data-add-tier-preset="1" title="Create S, A, B, C tier lists">${ICONS.plus}<span>Tier Preset</span></button>
-                                <button type="button" class="btn btn-solid" data-open-list-modal="create">${ICONS.plus}<span>New List</span></button>
-                            </div>`
-                    }
+                    <div class="clist-head-acts">
+                        ${totalItems > 0 ? `<button type="button" class="btn" data-export-tiers-png="${readOnly ? "friend" : "mine"}" title="Download &amp; copy Tier List PNG">${ICONS.download}<span>Export PNG</span></button>` : ""}
+                        ${
+                            readOnly
+                                ? ""
+                                : `<button type="button" class="btn" data-add-tier-preset="1" title="Create S, A, B, C tier lists">${ICONS.plus}<span>Tier Preset</span></button>
+                                   <button type="button" class="btn btn-solid" data-open-list-modal="create">${ICONS.plus}<span>New List</span></button>`
+                        }
+                    </div>
                 </div>
                 ${
                     !safeLists.length
@@ -6792,38 +9523,62 @@
                                             ? `<span class="clist-tier-badge" style="background:${escapeHtml(list.color)}">${escapeHtml(list.tier || "S")}</span>`
                                             : `<span class="clist-custom-dot" style="background:${escapeHtml(list.color)}"></span>`;
                                     const items = Array.isArray(list.items) ? list.items : [];
+                                    const { buckets, populated, showTabs, activeTab, visibleItems } = resolveListTabState(
+                                        list,
+                                        readOnly,
+                                        showsByImdb,
+                                        moviesByImdb
+                                    );
+                                    const tabsHtml = showTabs
+                                        ? `<div class="clist-type-tabs" role="tablist" aria-label="Tier categories">
+                                            <button type="button" role="tab" aria-selected="${activeTab === "all" ? "true" : "false"}" class="clist-type-tab ${activeTab === "all" ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|all|${readOnly ? "1" : "0"}" data-tab-type="all">
+                                                <span>All</span><span class="clist-type-tab-num">${items.length}</span>
+                                            </button>
+                                            ${populated
+                                                .map(
+                                                    (cat) => `
+                                                <button type="button" role="tab" aria-selected="${activeTab === cat ? "true" : "false"}" class="clist-type-tab ${activeTab === cat ? "active" : ""}" data-clist-tab="${escapeHtml(list.id)}|${cat}|${readOnly ? "1" : "0"}" data-tab-type="${cat}">
+                                                    <span>${TIER_CAT_LABELS[cat]}</span><span class="clist-type-tab-num">${buckets[cat].length}</span>
+                                                </button>`
+                                                )
+                                                .join("")}
+                                        </div>`
+                                        : "";
                                     return `
-                                        <div class="clist-card">
+                                        <div class="clist-card" data-clist-key="${escapeHtml(list.id)}" data-active-tab="${activeTab}"${readOnly ? "" : ` data-clist-id="${escapeHtml(list.id)}"`}>
                                             <div class="clist-card-head">
                                                 <div class="clist-card-left">
                                                     ${badge}
                                                     <span class="clist-name">${escapeHtml(list.name)}</span>
-                                                    <span class="clist-count">${items.length} ${items.length === 1 ? "title" : "titles"}</span>
+                                                    ${tabsHtml}
+                                                    ${showTabs ? "" : `<span class="clist-count">${items.length} ${items.length === 1 ? "title" : "titles"}</span>`}
                                                 </div>
                                                 ${
                                                     readOnly
                                                         ? ""
                                                         : `<div class="clist-acts">
-                                                            <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px;" data-open-picker="${escapeHtml(list.id)}">${ICONS.plus}<span>Add</span></button>
-                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:up" title="Move list up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
-                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:down" title="Move list down" ${idx === safeLists.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
-                                                            <button type="button" class="icon-sq" data-open-list-modal="rename:${escapeHtml(list.id)}" title="Rename list">${ICONS.edit}</button>
-                                                            <button type="button" class="icon-sq danger" data-delete-list="${escapeHtml(list.id)}" title="Delete list">${ICONS.close}</button>
+                                                            <button type="button" class="clist-add-btn" data-open-picker="${escapeHtml(list.id)}">${ICONS.plus}<span>Add</span></button>
+                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:up" aria-label="Move list up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
+                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:down" aria-label="Move list down" ${idx === safeLists.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
+                                                            <button type="button" class="icon-sq" data-open-list-modal="rename:${escapeHtml(list.id)}" aria-label="Rename list">${ICONS.edit}</button>
+                                                            <button type="button" class="icon-sq danger" data-delete-list="${escapeHtml(list.id)}" aria-label="Delete list">${ICONS.close}</button>
                                                         </div>`
                                                 }
                                             </div>
                                             ${
-                                                items.length
+                                                visibleItems.length
                                                     ? `<div class="clist-strip">
-                                                        ${items
+                                                        ${visibleItems
                                                             .map((it) => {
+                                                                const itemCat = getTierItemCategory(it, showsByImdb, moviesByImdb);
+                                                                const tagLabel = TIER_CARD_TAG_LABELS[itemCat] || (it.type === "movie" ? "Movie" : "TV");
                                                                 let progHtml = "";
                                                                 if (it.type === "movie") {
                                                                     if (!readOnly && state.watchedMoviesSet.has(it.imdb)) {
                                                                         progHtml = `<div class="clist-prog-track" title="Watched · 100%"><div class="clist-prog-fill is-done" style="width:100%"></div></div>`;
                                                                     }
                                                                 } else {
-                                                                    const s = showsByImdb.get(it.imdb);
+                                                                    const s = showsByImdb.get(String(it.imdb || "").toLowerCase());
                                                                     const isDropped = Boolean(readOnly ? s?.dropped : (s?.dropped || droppedShows.has(it.imdb)));
                                                                     const watched = Number(s?.watchedEpisodes || 0);
                                                                     const aired = Number(s?.airedEpisodes || 0);
@@ -6859,10 +9614,10 @@
                                                                     }
                                                                 }
                                                                 return `
-                                                                <div class="clist-item" data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
+                                                                <div class="clist-item"${readOnly ? "" : ` data-clist-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}|${itemCat}"`} data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
                                                                     <div class="clist-poster-wrap">
-                                                                        <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
-                                                                        <span class="clist-type-tag">${it.type === "movie" ? "Movie" : "TV"}</span>
+                                                                        <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" draggable="false" alt="" />
+                                                                        <span class="clist-type-tag">${tagLabel}</span>
                                                                         ${progHtml}
                                                                         ${readOnly ? "" : `<button type="button" class="clist-rm" data-remove-list-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}" title="Remove">×</button>`}
                                                                     </div>
@@ -6873,7 +9628,7 @@
                                                             .join("")}
                                                     </div>`
                                                     : `<div class="clist-empty-row">
-                                                        <span>No titles in this list yet.</span>
+                                                        <span>No titles in this ${list.kind === "tier" ? "tier" : "list"} yet.</span>
                                                         ${readOnly ? "" : `<button type="button" class="mini-link" style="color:#c4b5fd" data-open-picker="${escapeHtml(list.id)}">+ Add show or movie</button>`}
                                                     </div>`
                                             }
@@ -6952,8 +9707,23 @@
         if (!list) return "";
 
         const selectedSet = new Set(list.items.map((it) => `${it.type}:${it.imdb}`));
+        const rankedMap = new Map();
+        for (const cl of customLists) {
+            if (!Array.isArray(cl.items)) continue;
+            const tag = cl.kind === "tier" && cl.tier ? `${cl.tier}-Tier` : cl.name;
+            for (const it of cl.items) {
+                const k = `${it.type}:${it.imdb}`;
+                if (!rankedMap.has(k)) rankedMap.set(k, { listId: cl.id, label: tag, color: cl.color || "#8b5cf6" });
+            }
+        }
+
         const showsByImdb = new Map(state.shows.map((s) => [s.imdb, s]));
+        const source = pm.source === "tracked" ? "tracked" : "public";
         const statusFilter = pm.statusFilter || "all";
+        const catalogSort = pm.catalogSort || "top";
+        const genreFilter = pm.genreFilter || "";
+        const yearFilter = pm.yearFilter || "";
+        const hideRanked = Boolean(pm.hideRanked);
         const q = pm.query.trim().toLowerCase();
         const combined = [];
         const seen = new Set();
@@ -6983,27 +9753,42 @@
             return { status: "none", pct: 0, cls: "", tip: "" };
         };
 
-        // Only include unwatched remote search results when the user is actively searching (q.length >= 2)
-        const sourceItems = q.length >= 2
-            ? [...state.watchedCatalog, ...(pm.remoteResults || [])]
-            : state.watchedCatalog;
+        const sourceItems = q.length >= 1
+            ? (source === "tracked"
+                ? [...state.watchedCatalog, ...(pm.remoteResults || [])]
+                : [...(pm.remoteResults || []), ...(pm.publicItems || []), ...state.watchedCatalog])
+            : (source === "public" ? (pm.publicItems || []) : state.watchedCatalog);
 
         for (const item of sourceItems) {
             if (pm.typeFilter !== "all" && item.type !== pm.typeFilter) continue;
             const isRemote = Boolean(item._remote);
-            if (q && !isRemote && !item.title.toLowerCase().includes(q) && !item.imdb.toLowerCase().includes(q)) {
+            if (q && !(pm.remoteResults && pm.remoteResults.includes(item))) {
+                const matchTitle = item.title.toLowerCase().includes(q) || item.imdb.toLowerCase().includes(q);
+                if (!matchTitle) continue;
+            }
+            if (q && genreFilter && Array.isArray(item.genres) && item.genres.length > 0) {
+                if (!item.genres.some((g) => g.toLowerCase() === genreFilter.toLowerCase())) continue;
+            }
+            if (q && yearFilter && item.year && !String(item.year).startsWith(yearFilter)) {
                 continue;
             }
             const stInfo = getPickerStatus(item);
-            // When searching globally, never hide unwatched search results behind a watched-status pill
-            if (statusFilter !== "all" && !isRemote && stInfo.status !== statusFilter) continue;
+            if (source === "tracked" && statusFilter !== "all" && !isRemote && stInfo.status !== statusFilter) continue;
             const k = `${item.type}:${item.imdb}`;
+            if (hideRanked && rankedMap.has(k) && !selectedSet.has(k)) continue;
             if (seen.has(k)) continue;
             seen.add(k);
-            combined.push({ ...item, _st: stInfo, _isUnwatchedSearch: isRemote && stInfo.status === "none" });
+            combined.push({ ...item, _st: stInfo, _rank: rankedMap.get(k) || null });
         }
 
         const displayItems = combined;
+        const canLoadMore = source === "public" && !q && Boolean(pm.publicHasMore);
+
+        const subSummary = q.length >= 1
+            ? `${displayItems.length} ${displayItems.length === 1 ? "result" : "results"} across all shows & movies`
+            : source === "public"
+                ? `${displayItems.length} public ${displayItems.length === 1 ? "title" : "titles"} loaded · Scroll to browse more`
+                : `${displayItems.length} tracked ${displayItems.length === 1 ? "title" : "titles"}`;
 
         return `
             <div class="modal-backdrop" data-close-picker="1">
@@ -7011,18 +9796,18 @@
                     <div class="modal-head" style="flex:0 0 auto;">
                         <div>
                             <div class="modal-title">Add Titles to ${escapeHtml(list.name)}</div>
-                            <div class="modal-sub">${
-                                q.length >= 2
-                                    ? `${displayItems.length} ${displayItems.length === 1 ? "result" : "results"} · Includes unwatched shows & movies`
-                                    : `${displayItems.length} watched ${displayItems.length === 1 ? "title" : "titles"} · Search to add any unwatched show or movie`
-                            }</div>
+                            <div class="modal-sub">${subSummary}</div>
                         </div>
                         <button class="circle-btn" data-close-picker="1" title="Close">${ICONS.close}</button>
                     </div>
                     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+                        <div class="view-seg">
+                            <button type="button" class="view-seg-btn ${source === "public" ? "active" : ""}" data-picker-source="public">Public Catalog</button>
+                            <button type="button" class="view-seg-btn ${source === "tracked" ? "active" : ""}" data-picker-source="tracked">My Tracked</button>
+                        </div>
                         <div class="search-wrap" style="flex:1;min-width:200px;">
                             ${ICONS.search}
-                            <input id="tvtc-picker-search" class="search-input" style="width:100%;" type="search" value="${escapeHtml(pm.query)}" placeholder="Search shows or movies..." />
+                            <input id="tvtc-picker-search" class="search-input" style="width:100%;" type="search" value="${escapeHtml(pm.query)}" placeholder="Search any show or movie (instant)..." />
                         </div>
                         <div class="view-seg">
                             <button type="button" class="view-seg-btn ${pm.typeFilter === "all" ? "active" : ""}" data-picker-type="all">All</button>
@@ -7031,12 +9816,30 @@
                         </div>
                     </div>
                     <div class="picker-status-bar">
-                        <button type="button" class="picker-status-pill ${statusFilter === "all" ? "active" : ""}" data-picker-status="all">All Status</button>
-                        <button type="button" class="picker-status-pill is-done ${statusFilter === "done" ? "active" : ""}" data-picker-status="done"><span class="picker-dot" style="background:#34d399"></span>Completed (100%)</button>
-                        <button type="button" class="picker-status-pill is-watching ${statusFilter === "watching" ? "active" : ""}" data-picker-status="watching"><span class="picker-dot" style="background:#a78bfa"></span>Watching</button>
-                        <button type="button" class="picker-status-pill is-dropped ${statusFilter === "dropped" ? "active" : ""}" data-picker-status="dropped"><span class="picker-dot" style="background:#fb7185"></span>Dropped</button>
+                        ${
+                            source === "public"
+                                ? `
+                                    <button type="button" class="picker-status-pill ${catalogSort === "top" ? "active" : ""}" data-picker-sort="top">Popular</button>
+                                    <button type="button" class="picker-status-pill ${catalogSort === "imdbRating" ? "active" : ""}" data-picker-sort="imdbRating">Top Rated</button>
+                                    <select id="tvtc-picker-genre" class="picker-filter-select" aria-label="Filter by genre">
+                                        <option value="">All Genres</option>
+                                        ${PICKER_GENRES.map((g) => `<option value="${escapeHtml(g)}" ${genreFilter === g ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
+                                    </select>
+                                    <select id="tvtc-picker-year" class="picker-filter-select" aria-label="Filter by year">
+                                        <option value="">Any Year</option>
+                                        ${PICKER_YEARS.map((y) => `<option value="${y}" ${yearFilter === y ? "selected" : ""}>${y}</option>`).join("")}
+                                    </select>
+                                `
+                                : `
+                                    <button type="button" class="picker-status-pill ${statusFilter === "all" ? "active" : ""}" data-picker-status="all">All Status</button>
+                                    <button type="button" class="picker-status-pill is-done ${statusFilter === "done" ? "active" : ""}" data-picker-status="done"><span class="picker-dot" style="background:#34d399"></span>Completed (100%)</button>
+                                    <button type="button" class="picker-status-pill is-watching ${statusFilter === "watching" ? "active" : ""}" data-picker-status="watching"><span class="picker-dot" style="background:#a78bfa"></span>Watching</button>
+                                    <button type="button" class="picker-status-pill is-dropped ${statusFilter === "dropped" ? "active" : ""}" data-picker-status="dropped"><span class="picker-dot" style="background:#fb7185"></span>Dropped</button>
+                                `
+                        }
+                        <button type="button" class="picker-status-pill ${hideRanked ? "active" : ""}" data-picker-hide-ranked="1" style="margin-left:auto;">${hideRanked ? "Hiding Already Ranked" : "Hide Already Ranked"}</button>
                     </div>
-                    ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching Cinemeta…</div>` : ""}
+                    ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching catalog…</div>` : ""}
                     ${
                         displayItems.length
                             ? `<div class="picker-grid"><div class="picker-grid-inner">
@@ -7044,12 +9847,14 @@
                                     .map((it) => {
                                         const isSel = selectedSet.has(`${it.type}:${it.imdb}`);
                                         const st = it._st;
+                                        const otherRank = it._rank && it._rank.listId !== list.id ? it._rank : null;
                                         const cleanItem = { imdb: it.imdb, type: it.type, title: it.title, year: it.year, poster: it.poster };
                                         const payload = escapeHtml(JSON.stringify(cleanItem));
                                         return `
                                             <div class="picker-card ${isSel ? "selected" : ""}" data-toggle-picker-item="${payload}">
                                                 <div class="picker-poster-wrap">
-                                                    <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                    <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" decoding="async" alt="" />
+                                                    ${otherRank ? `<span class="picker-tier-tag" style="border-color:${escapeHtml(otherRank.color)}66;">${escapeHtml(otherRank.label)}</span>` : ""}
                                                     ${
                                                         st && st.pct > 0
                                                             ? `<div class="clist-prog-track" title="${escapeHtml(st.tip)}"><div class="clist-prog-fill ${st.cls}" style="width:${st.pct}%"></div></div>`
@@ -7059,14 +9864,20 @@
                                                 ${isSel ? `<span class="picker-check">${ICONS.check}</span>` : ""}
                                                 <div class="picker-meta">
                                                     <div class="picker-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
-                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}${it._isUnwatchedSearch ? " · Unwatched" : ""}</div>
+                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}</div>
                                                 </div>
                                             </div>
                                         `;
                                     })
                                     .join("")}
-                            </div></div>`
-                            : `<div class="empty" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
+                            </div>
+                            ${
+                                canLoadMore
+                                    ? `<div class="picker-load-more-wrap"><button type="button" class="picker-load-more-btn" data-picker-load-more="1" ${pm.loadingPublic ? "disabled" : ""}>${pm.loadingPublic ? "Loading more…" : "Load More"}</button></div>`
+                                    : ""
+                            }
+                            </div>`
+                            : `<div class="empty" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;margin-top:14px;padding:28px 16px;"><h3>${pm.loadingPublic || pm.searching ? "Loading titles…" : "No matching titles"}</h3><p>${pm.loadingPublic || pm.searching ? "Fetching public shows and movies…" : "Try another filter, genre, year, or search term."}</p></div>`
                     }
                     <div style="flex:0 0 auto;display:flex;justify-content:flex-end;margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.07);">
                         <button type="button" class="btn btn-solid" data-close-picker="1" data-picker-done-btn="1">Done (${list.items.length})</button>
@@ -7147,7 +9958,7 @@
                     <div class="persona-pill">
                         <span class="persona-kicker">Viewer Profile</span>
                         <span class="persona-name">${escapeHtml(st.persona)}</span>
-                        <span class="persona-sub">${escapeHtml(st.viewerRhythm)} · Peak: ${escapeHtml(st.peakDay)}${st.currentStreak > 1 ? ` · ${st.currentStreak}d streak` : ""}</span>
+                        <span class="persona-sub">${escapeHtml(st.viewerRhythm)} · Peak: ${escapeHtml(st.peakDay)}${st.currentStreak >= 1 ? ` · ${st.currentStreak}d streak` : ""}</span>
                     </div>
                 </div>
 
@@ -7167,45 +9978,395 @@
                     <div class="fun-fact">You could have binged the entire Lord of the Rings extended trilogy <strong>${formatNum(st.funFacts.lotrMarathons)}×</strong>.</div>
                     <div class="fun-fact">Enough watch time to fly non-stop around the Earth <strong>${formatNum(st.funFacts.flightsAroundWorld)}×</strong>.</div>
                 </div>
+
+                ${(() => {
+                    const fmtShortDate = (ymdOrMs) => {
+                        if (!ymdOrMs) return "";
+                        const d = typeof ymdOrMs === "number" ? new Date(ymdOrMs) : new Date(`${ymdOrMs}T12:00:00`);
+                        if (Number.isNaN(d.getTime())) return String(ymdOrMs);
+                        return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+                    };
+                    const expanded = Boolean(state.heroInsightsExpanded);
+                    const pb = st.peakBinge;
+                    const ls = st.longestStreak || { days: 0, start: "", end: "" };
+                    const dr = st.dropoutStats || { count: 0, startedShows: 0, rate: 0, shows: [] };
+                    const cp = st.completionStats || { pct: 0, watchedEps: 0, airedEps: 0, activeSeries: 0 };
+                    const originMode = state.originChartMode === "languages" ? "languages" : "countries";
+                    const originRows = originMode === "languages" ? (st.topLanguages || []) : (st.topCountries || []);
+                    const maxOrigin = Math.max(1, ...originRows.map((x) => x.count));
+                    const hs = state.historySyncStatus;
+                    const cacheLabel = readOnly
+                        ? `Computed from ${formatNum(st.historySampleSize || 0)} recent history plays`
+                        : hs.syncing
+                          ? `Syncing full Trakt history (page ${hs.page}/${hs.totalPages} · ${formatNum(hs.count)} cached)…`
+                          : hs.complete
+                            ? `${formatNum(hs.count || st.historySampleSize || 0)} Trakt history events cached locally · Instant mode`
+                            : `${formatNum(st.historySampleSize || 0)} history events loaded`;
+
+                    return `
+                        ${
+                            expanded
+                                ? `
+                            <div class="hero-insights-body">
+                                <div class="hi-top-grid">
+                                    <div class="hi-card">
+                                        <div class="hi-head"><span class="hi-kicker">Peak Binge Day (24h)</span></div>
+                                        ${
+                                            pb
+                                                ? `
+                                            <div class="hi-big">${formatNum(pb.count)} ${pb.count === 1 ? "play" : "plays"} · ${pb.hours}h</div>
+                                            <div class="hi-sub">
+                                                ${pb.topTitle ? `<span class="hi-link" ${pb.topImdb ? `data-open-link="#/detail/${pb.topType === "m" ? "movie" : "series"}/${escapeHtml(pb.topImdb)}"` : ""}>${escapeHtml(pb.topTitle)}</span>${pb.otherTitles > 0 ? ` + ${pb.otherTitles} more` : ""}` : "Mixed session"}
+                                                <br><span style="color:var(--text-3);">${escapeHtml(fmtShortDate(pb.dateMs))}</span>
+                                            </div>
+                                        `
+                                                : `<div class="hi-big">—</div><div class="hi-sub">Sync history to detect your biggest 24h marathon.</div>`
+                                        }
+                                    </div>
+
+                                    <div class="hi-card">
+                                        <div class="hi-head"><span class="hi-kicker">Longest Binge Streak</span></div>
+                                        <div class="hi-big">${formatNum(ls.days)} ${ls.days === 1 ? "day" : "days"}</div>
+                                        <div class="hi-sub">
+                                            ${ls.days > 0 ? `${escapeHtml(fmtShortDate(ls.start))}${ls.end && ls.end !== ls.start ? ` – ${escapeHtml(fmtShortDate(ls.end))}` : ""}` : "No consecutive streak yet"}
+                                            <br><span style="color:var(--text-3);">Current streak: ${st.currentStreak > 0 ? `${st.currentStreak}d active` : "Inactive"}</span>
+                                        </div>
+                                    </div>
+
+                                    <div class="hi-card">
+                                        <div class="hi-head"><span class="hi-kicker">Active Completion</span></div>
+                                        <div class="hi-big">${cp.pct}%</div>
+                                        <div class="hi-prog-track"><div class="hi-prog-fill" style="width:${Math.min(100, cp.pct)}%"></div></div>
+                                        <div class="hi-sub">${formatNum(cp.watchedEps)} / ${formatNum(cp.airedEps)} aired eps across ${formatNum(cp.activeSeries)} active series</div>
+                                    </div>
+                                </div>
+
+                                <div class="hi-bot-grid">
+                                    <div class="hi-card">
+                                        <div class="hi-head">
+                                            <span class="hi-kicker">Dropout Rate / Graveyard</span>
+                                            <span style="font-size:12px;font-weight:700;color:#fda4af;">${dr.rate}% (${formatNum(dr.count)}/${formatNum(dr.startedShows)})</span>
+                                        </div>
+                                        <div class="hi-sub">Started shows (≥1 ep) with no watch activity in 6+ months.</div>
+                                        ${
+                                            dr.shows.length
+                                                ? `
+                                            <div class="hi-grave-list">
+                                                ${dr.shows
+                                                    .map(
+                                                        (g) => `
+                                                    <div class="hi-grave-row" data-open-link="#/detail/series/${escapeHtml(g.imdb)}">
+                                                        <span class="hi-grave-name">${escapeHtml(g.name)}</span>
+                                                        <span class="hi-grave-meta">${g.watched}${g.aired ? `/${g.aired}` : ""} eps · ${g.monthsIdle >= 12 ? `${Math.floor(g.monthsIdle / 12)}y+ idle` : `${g.monthsIdle}m idle`}</span>
+                                                    </div>
+                                                `
+                                                    )
+                                                    .join("")}
+                                            </div>
+                                        `
+                                                : `<div class="hi-sub" style="color:var(--text-3);margin-top:4px;">No abandoned shows — everything started is either finished or active!</div>`
+                                        }
+                                    </div>
+
+                                    <div class="hi-card">
+                                        <div class="hi-head">
+                                            <span class="hi-kicker">Top ${originMode === "languages" ? "Languages" : "Countries"}</span>
+                                            <div class="hi-mode-tabs">
+                                                <button type="button" class="hi-mode-btn ${originMode === "countries" ? "active" : ""}" data-origin-mode="countries">Countries</button>
+                                                <button type="button" class="hi-mode-btn ${originMode === "languages" ? "active" : ""}" data-origin-mode="languages">Languages</button>
+                                            </div>
+                                        </div>
+                                        ${
+                                            originRows.length
+                                                ? `
+                                            <div class="hi-origin-list">
+                                                ${originRows
+                                                    .map((row) => {
+                                                        const wPct = Math.max(6, Math.round((row.count / maxOrigin) * 100));
+                                                        return `
+                                                            <div class="hi-origin-row">
+                                                                <div class="hi-origin-top">
+                                                                    <span class="hi-origin-lbl">${renderOriginBadge(row.code, originMode)}<span>${escapeHtml(row.name)}</span></span>
+                                                                    <span class="hi-origin-val">${formatNum(row.count)} · ${row.pct}%</span>
+                                                                </div>
+                                                                <div class="hi-origin-track"><div class="hi-origin-bar" style="width:${wPct}%"></div></div>
+                                                            </div>
+                                                        `;
+                                                    })
+                                                    .join("")}
+                                            </div>
+                                        `
+                                                : `<div class="hi-sub" style="color:var(--text-3);">No origin metadata found yet.</div>`
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="hi-cache-foot">
+                                    <span>${escapeHtml(cacheLabel)}</span>
+                                    ${readOnly ? "" : `<button type="button" class="hi-resync-btn" data-resync-history="1" ${hs.syncing ? "disabled" : ""}>${hs.syncing ? "Syncing…" : "Resync Full History"}</button>`}
+                                </div>
+                            </div>
+                        `
+                                : ""
+                        }
+                        <div class="hero-expand-wrap">
+                            <button type="button" class="hero-expand-handle ${expanded ? "is-open" : ""}" data-toggle-hero-insights="1" aria-expanded="${expanded ? "true" : "false"}" aria-label="${expanded ? "Collapse insights" : "Show more watch insights"}">
+                                <span class="hero-expand-bar"></span>
+                                <span class="hero-expand-chev">${ICONS.chevronDown}</span>
+                            </button>
+                        </div>
+                    `;
+                })()}
             </div>
         `;
 
         sections.kpis = `
-            <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));">
+            <div class="kpi-grid">
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Episodes Watched</span>${ICONS.tv}</div>
                     <div class="kpi-val">${formatNum(st.episodesWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.episodePlays)} plays · ${formatNum(Math.round(st.epMinutes / 60))}h total</div>
+                    <div class="kpi-sub">${formatNum(st.episodePlays)} plays · ${formatNum(Math.round(st.epMinutes / 60))}h</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Series Tracked</span>${ICONS.award}</div>
                     <div class="kpi-val">${formatNum(st.showsWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.completedShows)} completed${Number(st.droppedShowsCount || 0) > 0 ? ` · ${formatNum(st.droppedShowsCount)} dropped` : ""} · ${formatNum(st.showsWatchlist)} in watchlist</div>
+                    <div class="kpi-sub">${formatNum(st.completedShows)} done${Number(st.droppedShowsCount || 0) > 0 ? ` · ${formatNum(st.droppedShowsCount)} dropped` : ""} · ${formatNum(st.showsWatchlist)} saved</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Movies Watched</span>${ICONS.film}</div>
                     <div class="kpi-val">${formatNum(st.moviesWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.moviePlays)} plays · ${formatNum(st.moviesWatchlist)} in watchlist</div>
+                    <div class="kpi-sub">${formatNum(st.moviePlays)} plays · ${formatNum(st.moviesWatchlist)} saved</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Activity &amp; Pace</span>${ICONS.flame}</div>
-                    <div class="kpi-val">${formatNum(st.last30Count)}<span style="font-size:13px;color:var(--text-3);font-weight:600;"> / 30d</span></div>
-                    <div class="kpi-sub">${formatNum(st.thisYearCount)} this year · ${formatNum(st.rewatches)} rewatches</div>
+                    <div class="kpi-val">${formatNum(st.last30Count)}<span style="font-size:12px;color:var(--text-3);font-weight:600;"> / 30d</span></div>
+                    <div class="kpi-sub">${formatNum(st.thisYearCount)} this yr · ${formatNum(st.rewatches)} rewatches</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Average Rating</span>${ICONS.star}</div>
-                    <div class="kpi-val">${st.ratingsTotal > 0 ? st.avgRating.toFixed(1) : "—"}<span style="font-size:15px;color:var(--text-3);font-weight:600;">${st.ratingsTotal > 0 ? " / 10" : ""}</span></div>
-                    <div class="kpi-sub">${st.ratingsTotal > 0 ? `${formatNum(st.ratingsTotal)} titles rated` : "No ratings on Trakt yet"}</div>
+                    <div class="kpi-val">${st.ratingsTotal > 0 ? st.avgRating.toFixed(1) : "—"}<span style="font-size:13px;color:var(--text-3);font-weight:600;">${st.ratingsTotal > 0 ? " / 10" : ""}</span></div>
+                    <div class="kpi-sub">${st.ratingsTotal > 0 ? `${formatNum(st.ratingsTotal)} rated` : "No ratings yet"}</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Trakt Profile</span>${ICONS.clock}</div>
-                    <div class="kpi-val">${formatNum(st.showsWatchlist + st.moviesWatchlist)}<span style="font-size:13px;color:var(--text-3);font-weight:600;"> saved</span></div>
-                    <div class="kpi-sub">${formatNum(st.listsCount)} lists · ${formatNum(st.followersCount)} followers · ${formatNum(st.followingCount)} following</div>
+                    <div class="kpi-val">${formatNum(st.showsWatchlist + st.moviesWatchlist)}<span style="font-size:12px;color:var(--text-3);font-weight:600;"> saved</span></div>
+                    <div class="kpi-sub">${formatNum(st.listsCount)} lists · ${formatNum(st.followersCount)} flwrs</div>
                 </div>
             </div>
         `;
 
-        sections.monthly =
+        const topMoviesList = Array.isArray(st.topMovies) ? st.topMovies : [];
+        const activeMediaTab = state.topMediaTab === "movies" && topMoviesList.length ? "movies" : "series";
+        sections.top_shows = st.topShows.length || topMoviesList.length
+            ? `
+                <div class="panel panel-shell">
+                    <div class="panel-head">
+                        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                            <div class="panel-title">Most-Watched ${activeMediaTab === "movies" ? "Movies" : "Series"}</div>
+                            <div class="hi-mode-tabs">
+                                <button type="button" class="hi-mode-btn ${activeMediaTab === "series" ? "active" : ""}" data-top-media-tab="series">Series</button>
+                                <button type="button" class="hi-mode-btn ${activeMediaTab === "movies" ? "active" : ""}" data-top-media-tab="movies">Movies</button>
+                            </div>
+                        </div>
+                        <div class="panel-sub">${activeMediaTab === "movies" ? `Top ${topMoviesList.length} by plays & runtime` : `Top ${st.topShows.length} by episodes watched`}</div>
+                    </div>
+                    <div class="top-shows-grid">
+                        ${
+                            activeMediaTab === "movies"
+                                ? topMoviesList.length
+                                    ? topMoviesList
+                                          .map(
+                                              (m, idx) => `
+                                              <div class="top-show" data-open-link="#/detail/movie/${escapeHtml(m.imdb)}">
+                                                  <div class="top-show-poster-wrap">
+                                                      <img class="top-show-poster" src="${escapeHtml(m.poster)}" loading="lazy" alt="" />
+                                                      <span class="rank-badge">${idx + 1}</span>
+                                                  </div>
+                                                  <div class="top-show-info">
+                                                      <div class="top-show-name">${escapeHtml(m.name)}</div>
+                                                      <div class="top-show-stat">${formatNum(m.plays)} ${m.plays === 1 ? "play" : "plays"} · ~${m.hours}h${m.year ? ` · ${escapeHtml(m.year)}` : ""}</div>
+                                                  </div>
+                                              </div>
+                                          `
+                                          )
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No watched movies logged yet.</div>`
+                                : st.topShows
+                                      .map(
+                                          (s, idx) => `
+                                          <div class="top-show" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
+                                              <div class="top-show-poster-wrap">
+                                                  <img class="top-show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
+                                                  <span class="rank-badge">${idx + 1}</span>
+                                              </div>
+                                              <div class="top-show-info">
+                                                  <div class="top-show-name">${escapeHtml(s.name)}</div>
+                                                  <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
+                                                  ${
+                                                      s.completion > 0
+                                                          ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
+                                                          : ""
+                                                  }
+                                              </div>
+                                          </div>
+                                      `
+                                      )
+                                      .join("")
+                        }
+                    </div>
+                </div>
+            `
+            : "";
+
+        const topNetRows = (st.topNetworks || []).slice(0, 8);
+        const topGenreRows = (st.topGenres || []).slice(0, 8);
+        const visibleRecentFeed = (Array.isArray(st.recentFeed) ? st.recentFeed : [])
+            .filter((f) => readOnly || !isRecentFeedItemHidden(f))
+            .slice(0, 9);
+        const hiddenRecentCount = !readOnly ? hiddenRecentItems.size : 0;
+        sections.recent_networks_genres = `
+            <div class="stats-trio-grid">
+                <div class="stats-trio-left">
+                    <div class="panel panel-shell">
+                        <div class="panel-head">
+                            <div class="panel-title">Recently Logged</div>
+                            <div class="feed-head-right">
+                                ${hiddenRecentCount > 0 ? `<button type="button" class="feed-restore-btn" data-restore-hidden-recent="1" title="Restore all hidden Recently Logged items">${hiddenRecentCount} hidden · Restore</button>` : ""}
+                                <div class="panel-sub">Latest watch history</div>
+                            </div>
+                        </div>
+                        <div class="feed-list">
+                            ${
+                                visibleRecentFeed.length
+                                    ? visibleRecentFeed
+                                          .map(
+                                              (f) => `
+                                              <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}${!readOnly ? ` data-feed-key="${escapeHtml(recentFeedTitleKey(f))}" data-feed-entry="${escapeHtml(recentFeedEntryKey(f))}" data-feed-title="${escapeHtml(f.title)}" data-feed-type="${escapeHtml(f.mediaType || (String(f.sub || "").startsWith("Movie") ? "movie" : "series"))}"` : ""}>
+                                                  <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
+                                                  <div class="feed-info">
+                                                      <div class="feed-title">${escapeHtml(f.title)}</div>
+                                                      <div class="feed-sub">${escapeHtml(f.sub)}</div>
+                                                  </div>
+                                                  <span class="feed-when">${escapeHtml(formatCountdown(f.watchedAt))}</span>
+                                              </div>
+                                          `
+                                          )
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">${hiddenRecentCount > 0 ? "All recent items are hidden. Click Restore above to show them." : "No recent watch history yet."}</div>`
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="stats-trio-right">
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div class="panel-title">Top Networks</div>
+                            <div class="panel-sub">Watched series</div>
+                        </div>
+                        <div class="hbar-list">
+                            ${
+                                topNetRows.length
+                                    ? topNetRows
+                                          .map((n) => {
+                                              const pct = Math.max(8, Math.round((n.count / maxNet) * 100));
+                                              return `
+                                                  <div class="hbar-item">
+                                                      <div class="hbar-top">
+                                                          <span class="hbar-name">${escapeHtml(n.name)}</span>
+                                                          <span class="hbar-count">${formatNum(n.count)} shows</span>
+                                                      </div>
+                                                      <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:var(--sky)"></div></div>
+                                                  </div>
+                                              `;
+                                          })
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No network data yet.</div>`
+                            }
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div class="panel-title">Top Genres</div>
+                            <div class="panel-sub">Shows &amp; movies</div>
+                        </div>
+                        <div class="hbar-list">
+                            ${
+                                topGenreRows.length
+                                    ? topGenreRows
+                                          .map((g, i) => {
+                                              const pct = Math.max(6, Math.round((g.count / maxGenre) * 100));
+                                              const color = genreColors[i % genreColors.length];
+                                              return `
+                                                  <div class="hbar-item">
+                                                      <div class="hbar-top">
+                                                          <span class="hbar-name">${escapeHtml(g.genre)}</span>
+                                                          <span class="hbar-count">${formatNum(g.count)} titles</span>
+                                                      </div>
+                                                      <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:${color}"></div></div>
+                                                  </div>
+                                              `;
+                                          })
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No genre data yet.</div>`
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const decadesPanel = `
+            <div class="panel">
+                <div class="panel-head">
+                    <div class="panel-title">Release Decades</div>
+                    <div class="panel-sub">All watched titles</div>
+                </div>
+                <div class="vchart">
+                    ${(st.decadeBars || [])
+                        .map((d) => {
+                            const hPct = d.count > 0 ? Math.max(10, Math.round((d.count / maxDecade) * 100)) : 4;
+                            const isPeak = d.count > 0 && d.count === maxDecade;
+                            return `
+                                <div class="vcol ${isPeak ? "peak" : ""}">
+                                    <span class="vval">${d.count || ""}</span>
+                                    <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                    <span class="vlbl">${escapeHtml(d.label)}</span>
+                                </div>
+                            `;
+                        })
+                        .join("")}
+                </div>
+            </div>
+        `;
+        const ratingsPanel =
+            st.ratingsTotal > 0
+                ? `
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div class="panel-title">Rating Distribution</div>
+                            <div class="panel-sub">Avg ${st.avgRating.toFixed(2)} / 10</div>
+                        </div>
+                        <div class="vchart">
+                            ${st.ratingBars
+                                .map((r) => {
+                                    const hPct = r.count > 0 ? Math.max(10, Math.round((r.count / maxRating) * 100)) : 4;
+                                    const isPeak = r.count > 0 && r.count === maxRating;
+                                    return `
+                                        <div class="vcol ${isPeak ? "peak" : ""}">
+                                            <span class="vval">${r.count || ""}</span>
+                                            <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                            <span class="vlbl">${r.score}</span>
+                                        </div>
+                                    `;
+                                })
+                                .join("")}
+                        </div>
+                    </div>
+                `
+                : "";
+        const monthlyPanel =
             st.monthBuckets && st.monthBuckets.some((m) => m.count > 0)
                 ? `
                     <div class="panel">
@@ -7231,195 +10392,44 @@
                     </div>
                 `
                 : "";
-
-        sections.genres_rhythm = `
-            <div class="charts-grid">
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Top Genres</div>
-                        <div class="panel-sub">All Shows &amp; Movies</div>
-                    </div>
-                    <div class="hbar-list">
-                        ${
-                            st.topGenres.length
-                                ? st.topGenres
-                                      .map((g, i) => {
-                                          const pct = Math.max(6, Math.round((g.count / maxGenre) * 100));
-                                          const color = genreColors[i % genreColors.length];
-                                          return `
-                                              <div class="hbar-item">
-                                                  <div class="hbar-top">
-                                                      <span class="hbar-name">${escapeHtml(g.genre)}</span>
-                                                      <span class="hbar-count">${formatNum(g.count)} titles</span>
-                                                  </div>
-                                                  <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:${color}"></div></div>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                                : `<div style="color:var(--text-3);font-size:12.5px;">Watch a few shows or movies to populate genres.</div>`
-                        }
-                    </div>
-                </div>
-
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Weekly Watch Rhythm</div>
-                        <div class="panel-sub">Peak: ${escapeHtml(st.peakDay)} (${formatNum(st.historySampleSize)} plays)</div>
-                    </div>
-                    <div class="vchart">
-                        ${st.weekdayBars
-                            .map((w) => {
-                                const hPct = w.count > 0 ? Math.max(10, Math.round((w.count / maxWeekday) * 100)) : 4;
-                                const isPeak = w.count > 0 && w.count === maxWeekday;
-                                return `
-                                    <div class="vcol ${isPeak ? "peak" : ""}">
-                                        <span class="vval">${w.count || ""}</span>
-                                        <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                        <span class="vlbl">${escapeHtml(w.label)}</span>
-                                    </div>
-                                `;
-                            })
-                            .join("")}
-                    </div>
-                </div>
-            </div>
-        `;
-
-        sections.top_shows = st.topShows.length
-            ? `
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Most-Watched Series</div>
-                        <div class="panel-sub">Top ${st.topShows.length} by episodes watched</div>
-                    </div>
-                    <div class="top-shows-grid">
-                        ${st.topShows
-                            .map(
-                                (s, idx) => `
-                                <div class="top-show" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
-                                    <div class="top-show-poster-wrap">
-                                        <img class="top-show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
-                                        <span class="rank-badge">${idx + 1}</span>
-                                    </div>
-                                    <div class="top-show-info">
-                                        <div class="top-show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-                                        <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
-                                        ${
-                                            s.completion > 0
-                                                ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
-                                                : ""
-                                        }
-                                    </div>
-                                </div>
-                            `
-                            )
-                            .join("")}
-                    </div>
-                </div>
-            `
-            : "";
-
-        sections.networks_ratings = `
-            <div class="charts-grid">
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Top Networks</div>
-                        <div class="panel-sub">All watched series</div>
-                    </div>
-                    <div class="hbar-list">
-                        ${
-                            st.topNetworks.length
-                                ? st.topNetworks
-                                      .map((n) => {
-                                          const pct = Math.max(8, Math.round((n.count / maxNet) * 100));
-                                          return `
-                                              <div class="hbar-item">
-                                                  <div class="hbar-top">
-                                                      <span class="hbar-name">${escapeHtml(n.name)}</span>
-                                                      <span class="hbar-count">${formatNum(n.count)} shows</span>
-                                                  </div>
-                                                  <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:var(--sky)"></div></div>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                                : `<div style="color:var(--text-3);font-size:12.5px;">No network data available yet.</div>`
-                        }
-                    </div>
-                </div>
-
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">${st.ratingsTotal > 0 ? "Rating Distribution" : "Release Decades"}</div>
-                        <div class="panel-sub">${st.ratingsTotal > 0 ? `Avg ${st.avgRating.toFixed(2)} / 10` : "All watched titles"}</div>
-                    </div>
-                    <div class="vchart">
-                        ${
-                            st.ratingsTotal > 0
-                                ? st.ratingBars
-                                      .map((r) => {
-                                          const hPct = r.count > 0 ? Math.max(10, Math.round((r.count / maxRating) * 100)) : 4;
-                                          const isPeak = r.count > 0 && r.count === maxRating;
-                                          return `
-                                              <div class="vcol ${isPeak ? "peak" : ""}">
-                                                  <span class="vval">${r.count || ""}</span>
-                                                  <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                                  <span class="vlbl">${r.score}</span>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                                : (st.decadeBars || [])
-                                      .map((d) => {
-                                          const hPct = d.count > 0 ? Math.max(10, Math.round((d.count / maxDecade) * 100)) : 4;
-                                          const isPeak = d.count > 0 && d.count === maxDecade;
-                                          return `
-                                              <div class="vcol ${isPeak ? "peak" : ""}">
-                                                  <span class="vval">${d.count || ""}</span>
-                                                  <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                                  <span class="vlbl">${escapeHtml(d.label)}</span>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                        }
-                    </div>
-                </div>
-            </div>
-        `;
-
-        sections.history = `
+        const weeklyPanel = `
             <div class="panel">
                 <div class="panel-head">
-                    <div class="panel-title">Recently Logged (Watch History)</div>
-                    <div class="panel-sub">Latest activity</div>
+                    <div class="panel-title">Weekly Watch Rhythm</div>
+                    <div class="panel-sub">Peak: ${escapeHtml(st.peakDay)} (${formatNum(st.historySampleSize)} plays)</div>
                 </div>
-                <div class="feed-list">
-                    ${
-                        st.recentFeed.length
-                            ? st.recentFeed
-                                  .map(
-                                      (f) => `
-                                      <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}>
-                                          <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
-                                          <div class="feed-info">
-                                              <div class="feed-title">${escapeHtml(f.title)}</div>
-                                              <div class="feed-sub">${escapeHtml(f.sub)}</div>
-                                          </div>
-                                          <span class="feed-when">${escapeHtml(formatCountdown(f.watchedAt))}</span>
-                                      </div>
-                                  `
-                                  )
-                                  .join("")
-                            : `<div style="color:var(--text-3);font-size:12.5px;">No recent watch history yet.</div>`
-                    }
+                <div class="vchart">
+                    ${st.weekdayBars
+                        .map((w) => {
+                            const hPct = w.count > 0 ? Math.max(10, Math.round((w.count / maxWeekday) * 100)) : 4;
+                            const isPeak = w.count > 0 && w.count === maxWeekday;
+                            return `
+                                <div class="vcol ${isPeak ? "peak" : ""}">
+                                    <span class="vval">${w.count || ""}</span>
+                                    <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                    <span class="vlbl">${escapeHtml(w.label)}</span>
+                                </div>
+                            `;
+                        })
+                        .join("")}
                 </div>
             </div>
         `;
+        const chartPanels = [decadesPanel, monthlyPanel, weeklyPanel, ratingsPanel].filter(Boolean);
+        const chartGridCls =
+            chartPanels.length >= 4
+                ? "charts-grid-4"
+                : chartPanels.length === 3
+                  ? "charts-grid-3"
+                  : chartPanels.length === 2
+                    ? "charts-grid"
+                    : "";
+        sections.activity_charts = chartGridCls
+            ? `<div class="${chartGridCls}">${chartPanels.join("")}</div>`
+            : chartPanels[0] || "";
 
         sections.milestones = `
-            <div class="panel">
+            <div class="panel panel-shell">
                 <div class="panel-head">
                     <div class="panel-title" style="display:inline-flex;align-items:center;gap:7px;">${ICONS.award}<span>Milestones</span></div>
                     <div class="panel-sub">${st.milestones.filter((m) => m.current >= m.target).length} / ${st.milestones.length} unlocked</div>
@@ -7591,6 +10601,635 @@
         }
     }
 
+    function resolveProfileAvatarUrl(code) {
+        if (typeof code === "string") {
+            const trimmed = code.trim();
+            if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{16,60000}$/i.test(trimmed)) return trimmed;
+            if (/^https?:\/\//i.test(trimmed)) return trimmed;
+            if (/^\d{1,2}$/.test(trimmed)) {
+                const n = Number(trimmed);
+                if (n >= 0 && n <= 11) return `https://www.stremio.com/images/avatars/avatar-${n}.png`;
+            }
+            return "";
+        }
+        if (Number.isInteger(code) && code >= 0 && code <= 11) {
+            return `https://www.stremio.com/images/avatars/avatar-${code}.png`;
+        }
+        return "";
+    }
+
+    function readStremioSyncStore() {
+        try {
+            const raw = localStorage.getItem("stremiosync:v1");
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function getMyHeaderAvatarUrl() {
+        const ss = readStremioSyncStore();
+        if (ss && typeof ss === "object") {
+            const custom = resolveProfileAvatarUrl(ss.customAvatar);
+            if (custom) return custom;
+            const synced = resolveProfileAvatarUrl(ss.avatar);
+            if (synced) return synced;
+        }
+        try {
+            const navImg = document.querySelector(
+                '[class*="trigger-avatar-"] img, [class*="menu-button-container-"] img, [class*="user-info-container-"] [class*="avatar-container-"] img'
+            );
+            const src = navImg?.getAttribute("src") || "";
+            if (src && !/anonymous\.png$/i.test(src)) {
+                const resolved = resolveProfileAvatarUrl(src);
+                if (resolved) return resolved;
+            }
+        } catch {}
+        const prof = getStremioProfile();
+        const stremioAv = resolveProfileAvatarUrl(prof?.auth?.user?.avatar);
+        if (stremioAv) return stremioAv;
+        return "";
+    }
+
+    function getFriendHeaderAvatarUrl(view) {
+        if (!view) return "";
+        const ss = readStremioSyncStore();
+        if (ss && Array.isArray(ss.friends)) {
+            const hit = ss.friends.find((f) => f && f.pub === view.pub);
+            if (hit) {
+                const resolved = resolveProfileAvatarUrl(hit.avatar);
+                if (resolved) return resolved;
+            }
+        }
+        const direct = resolveProfileAvatarUrl(view.avatar || view.data?.avatar);
+        if (direct) return direct;
+        return "";
+    }
+
+    function renderSpotlightAvatar(avatarUrl, labelName) {
+        const cleanName = String(labelName || "U").trim();
+        const initial = escapeHtml((cleanName[0] || "U").toUpperCase());
+        if (avatarUrl) {
+            return `<div class="profile-spotlight-av is-clickable" data-zoom-img="${escapeHtml(avatarUrl)}" role="button" tabindex="0" aria-label="View profile photo"><img class="profile-spotlight-img" src="${escapeHtml(avatarUrl)}" alt="" data-av-fallback="${initial}" /></div>`;
+        }
+        return `<div class="profile-spotlight-av"><span class="profile-spotlight-fallback">${initial}</span></div>`;
+    }
+
+    const TIER_POINTS = {
+        S: 5,
+        A: 4,
+        B: 3,
+        C: 2,
+        D: 1,
+        F: 0,
+    };
+
+    function computeFriendTasteMatch(friendData) {
+        if (!friendData) return null;
+        const myMap = new Map();
+        const addTitle = (map, imdb, name, poster, type, weight = 1, tier = "", tierColor = "", dropped = false) => {
+            const id = String(imdb || "").trim();
+            if (!id || !id.startsWith("tt")) return;
+            const prev = map.get(id);
+            const resolvedPoster = poster || `https://images.metahub.space/poster/small/${id}/img`;
+            const normTier = tier && Object.prototype.hasOwnProperty.call(TIER_POINTS, tier) ? tier : "";
+            if (!prev) {
+                map.set(id, {
+                    imdb: id,
+                    name: name || id,
+                    poster: resolvedPoster,
+                    type: type === "movie" ? "movie" : "series",
+                    weight,
+                    tier: normTier,
+                    tierColor: normTier ? (tierColor || TIER_COLORS[normTier] || "") : "",
+                    watched: weight > 0 && !normTier,
+                    dropped: Boolean(dropped),
+                });
+            } else {
+                if (!normTier) {
+                    prev.weight = Math.max(prev.weight, weight);
+                    if (weight > 0) prev.watched = true;
+                } else {
+                    if (!prev.tier || TIER_POINTS[normTier] < TIER_POINTS[prev.tier]) {
+                        prev.tier = normTier;
+                        prev.tierColor = tierColor || TIER_COLORS[normTier] || "";
+                    }
+                }
+                if (dropped) prev.dropped = true;
+                if (name && prev.name === prev.imdb) prev.name = name;
+            }
+        };
+
+        for (const s of Array.isArray(state.shows) ? state.shows : []) {
+            if (hiddenShows.has(s.imdb)) continue;
+            const isDropped = Boolean(s.dropped || droppedShows.has(s.imdb));
+            addTitle(myMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)), "", "", isDropped);
+        }
+        for (const m of Array.isArray(state.movies) ? state.movies : []) {
+            if (hiddenShows.has(m.imdb)) continue;
+            addTitle(myMap, m.imdb, m.name || m.title, m.poster, "movie", Math.max(2, Number(m.plays || 1) * 2));
+        }
+        for (const m of Array.isArray(state.stats?.topMovies) ? state.stats.topMovies : []) {
+            addTitle(myMap, m.imdb, m.name, m.poster, "movie", 3);
+        }
+        for (const list of Array.isArray(customLists) ? customLists : []) {
+            const tierCode = list.kind === "tier" ? String(list.tier || "").toUpperCase() : "";
+            const pts = tierCode && Object.prototype.hasOwnProperty.call(TIER_POINTS, tierCode) ? TIER_POINTS[tierCode] : 3;
+            for (const it of Array.isArray(list.items) ? list.items : []) {
+                addTitle(myMap, it.imdb, it.title, it.poster, it.type, pts * 10, tierCode, list.color || "");
+            }
+        }
+
+        const friendMap = new Map();
+        const friendPickCandidates = [];
+        for (const s of Array.isArray(friendData.shows) ? friendData.shows : []) {
+            addTitle(friendMap, s.imdb, s.name, s.poster, "series", Math.max(1, Number(s.watchedEpisodes || 1)), "", "", Boolean(s.dropped));
+        }
+        for (const m of Array.isArray(friendData.movies) ? friendData.movies : []) {
+            addTitle(friendMap, m.imdb, m.name, m.poster, "movie", Math.max(2, Number(m.plays || 1) * 2));
+        }
+        for (const m of Array.isArray(friendData.stats?.topMovies) ? friendData.stats.topMovies : []) {
+            addTitle(friendMap, m.imdb, m.name, m.poster, "movie", 3);
+        }
+        for (const list of Array.isArray(friendData.customLists) ? friendData.customLists : []) {
+            const tierCode = list.kind === "tier" ? String(list.tier || "").toUpperCase() : "";
+            const pts = tierCode && Object.prototype.hasOwnProperty.call(TIER_POINTS, tierCode) ? TIER_POINTS[tierCode] : 3;
+            for (const it of Array.isArray(list.items) ? list.items : []) {
+                addTitle(friendMap, it.imdb, it.title, it.poster, it.type, pts * 10, tierCode, list.color || "");
+                if ((tierCode === "S" || tierCode === "A" || tierCode === "B") && it.imdb) {
+                    friendPickCandidates.push({ id: it.imdb, pts });
+                }
+            }
+        }
+
+        if (myMap.size === 0 || friendMap.size === 0) return null;
+
+        // Effective positive preference score (0..5) for any item
+        const prefPoints = (item) => {
+            if (item.tier) return TIER_POINTS[item.tier];
+            if (item.dropped) return 1;
+            return 3; // watched / saved without explicit tier rank
+        };
+        const isBadItem = (item) => item.tier === "F" || item.tier === "D" || item.dropped;
+
+        const sharedFavorites = [];
+        let positiveSharedCount = 0;
+        let myPositiveTotal = 0;
+        let frPositiveTotal = 0;
+        for (const item of myMap.values()) {
+            if (item.tier !== "F") myPositiveTotal++;
+        }
+        for (const item of friendMap.values()) {
+            if (item.tier !== "F") frPositiveTotal++;
+        }
+
+        let tierEarnedPts = 0;
+        let tierPossiblePts = 0;
+        let tierClashPts = 0;
+        let tierClashCount = 0;
+        let tierRankedPairs = 0;
+
+        for (const [id, fItem] of friendMap.entries()) {
+            const mItem = myMap.get(id);
+            if (!mItem) continue;
+
+            const hasAnyTier = Boolean(mItem.tier || fItem.tier);
+            const mPts = prefPoints(mItem);
+            const fPts = prefPoints(fItem);
+            const eitherF = mItem.tier === "F" || fItem.tier === "F";
+
+            if (hasAnyTier) {
+                tierRankedPairs++;
+                if (eitherF) {
+                    // F-tier adds ZERO points to match; if the other person liked/ranked it positively, it counts as a clash
+                    const otherPts = Math.max(mPts, fPts);
+                    if (otherPts > 0) {
+                        tierPossiblePts += otherPts;
+                        if (otherPts >= 3) {
+                            tierClashPts += otherPts;
+                            tierClashCount++;
+                        }
+                    }
+                } else {
+                    const maxPts = Math.max(mPts, fPts);
+                    const diff = Math.abs(mPts - fPts);
+                    const closeness = Math.max(0, 1 - diff / 4);
+                    tierPossiblePts += maxPts;
+                    tierEarnedPts += maxPts * closeness;
+                    if (diff >= 3) {
+                        tierClashPts += maxPts * 0.75;
+                        tierClashCount++;
+                    }
+                }
+            }
+
+            // Never count F-tier titles as positive shared overlap
+            if (eitherF) continue;
+            positiveSharedCount++;
+
+            // Only surface genuinely liked titles (no D/F/dropped and no severe rank mismatch) in Shared Favorites
+            if (isBadItem(mItem) || isBadItem(fItem)) continue;
+            if (hasAnyTier && Math.abs(mPts - fPts) >= 3) continue;
+
+            const displayTier = fItem.tier || mItem.tier || "";
+            const displayTierColor = fItem.tier ? fItem.tierColor : (mItem.tier ? mItem.tierColor : "");
+            const favScore = (mPts + fPts) * 40 + (mItem.tier && fItem.tier ? 60 : 0) + Math.min(mItem.weight, fItem.weight);
+            sharedFavorites.push({
+                ...fItem,
+                tier: displayTier,
+                tierColor: displayTierColor,
+                score: favScore,
+            });
+        }
+        sharedFavorites.sort((a, b) => b.score - a.score);
+
+        // Genre cosine similarity
+        const myGenres = new Map((state.stats?.topGenres || []).map((g) => [String(g.genre || "").toLowerCase(), Number(g.count || 0)]));
+        const frGenres = new Map((friendData.stats?.topGenres || []).map((g) => [String(g.genre || "").toLowerCase(), Number(g.count || 0)]));
+        let dot = 0, normA = 0, normB = 0;
+        const sharedGenreNames = [];
+        for (const [g, va] of myGenres.entries()) {
+            normA += va * va;
+            const vb = frGenres.get(g) || 0;
+            if (vb > 0) {
+                dot += va * vb;
+                sharedGenreNames.push({ name: g, weight: Math.min(va, vb) });
+            }
+        }
+        for (const vb of frGenres.values()) normB += vb * vb;
+        const genreSim = normA > 0 && normB > 0 ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+        sharedGenreNames.sort((a, b) => b.weight - a.weight);
+
+        const minSize = Math.max(1, Math.min(Math.max(1, myPositiveTotal), Math.max(1, frPositiveTotal)));
+        const unionSize = Math.max(1, myPositiveTotal + frPositiveTotal - positiveSharedCount);
+        const overlapRatio = positiveSharedCount / minSize;
+        const jaccardRatio = positiveSharedCount / unionSize;
+        const titleSim = Math.min(1, overlapRatio * 0.72 + jaccardRatio * 0.28);
+
+        const baseSim = normA > 0 && normB > 0
+            ? titleSim * 0.64 + genreSim * 0.36
+            : titleSim;
+
+        let combinedSim = baseSim;
+        if (tierPossiblePts > 0) {
+            const tierSim = tierEarnedPts / tierPossiblePts;
+            // Scale tier authority from 0.32 (1 ranked shared title) up to 0.65 (4+ ranked shared titles)
+            const tierWeight = Math.min(0.65, 0.24 + Math.min(4, tierRankedPairs) * 0.1025);
+            const clashRatio = Math.min(1, tierClashPts / tierPossiblePts);
+            const clashDampener = 1 - clashRatio * 0.55;
+            combinedSim = (tierSim * tierWeight + baseSim * (1 - tierWeight)) * clashDampener;
+        } else if (tierRankedPairs > 0 && positiveSharedCount === 0) {
+            // Only overlap was mutual F-tier trash -> zero positive points from F
+            combinedSim = baseSim * 0.5;
+        }
+
+        const pct = Math.max(0, Math.min(99, Math.round(combinedSim * 100)));
+
+        // Unseen recommendations from friend's S -> A -> B tiers first, then non-D/F topShows
+        friendPickCandidates.sort((a, b) => b.pts - a.pts);
+        const unseen = [];
+        const seenRecIds = new Set();
+        for (const cand of friendPickCandidates) {
+            if (unseen.length >= 6) break;
+            const id = cand.id;
+            if (!myMap.has(id) && !seenRecIds.has(id)) {
+                const it = friendMap.get(id);
+                if (it && !isBadItem(it)) {
+                    seenRecIds.add(id);
+                    unseen.push(it);
+                }
+            }
+        }
+        for (const s of Array.isArray(friendData.stats?.topShows) ? friendData.stats.topShows : []) {
+            if (unseen.length >= 6) break;
+            if (s.imdb && !myMap.has(s.imdb) && !seenRecIds.has(s.imdb)) {
+                const fExisting = friendMap.get(s.imdb);
+                if (fExisting && isBadItem(fExisting)) continue;
+                seenRecIds.add(s.imdb);
+                unseen.push({
+                    imdb: s.imdb,
+                    name: s.name,
+                    poster: s.poster || `https://images.metahub.space/poster/small/${s.imdb}/img`,
+                    type: "series",
+                    tier: fExisting?.tier || "",
+                    tierColor: fExisting?.tierColor || "",
+                });
+            }
+        }
+
+        const verdict =
+            pct >= 85 ? "Cinema Soulmates" :
+            pct >= 70 ? "Strong Match" :
+            pct >= 50 ? "Shared Vibe" :
+            pct >= 25 ? "Curious Overlap" : "Opposite Tastes";
+
+        return {
+            pct,
+            verdict,
+            sharedCount: positiveSharedCount,
+            clashCount: tierClashCount,
+            sharedTop: sharedFavorites.slice(0, 6),
+            unseenTop: unseen.slice(0, 6),
+            topSharedGenres: sharedGenreNames.slice(0, 3).map((g) => g.name.replace(/\b\w/g, (c) => c.toUpperCase())),
+        };
+    }
+
+    function renderFriendTasteMatchCard(view) {
+        const tm = computeFriendTasteMatch(view?.data);
+        if (!tm) return "";
+        const r = 30;
+        const circ = 2 * Math.PI * r;
+        const dashOffset = circ * (1 - tm.pct / 100);
+        const renderMiniStrip = (items) =>
+            items
+                .map(
+                    (it) => `
+                    <div class="tm-item" data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
+                        <div class="tm-poster-box">
+                            <img src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                            ${it.tier ? `<span class="tm-tier-pill" style="background:${escapeHtml(it.tierColor || "#fbbf24")}">${escapeHtml(it.tier)}</span>` : ""}
+                        </div>
+                        <div class="tm-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+                    </div>`
+                )
+                .join("");
+
+        return `
+            <div class="tm-card">
+                <div class="tm-top">
+                    <div class="tm-ring-wrap">
+                        <svg class="tm-ring-svg" viewBox="0 0 74 74">
+                            <circle class="tm-ring-bg" cx="37" cy="37" r="${r}"></circle>
+                            <circle class="tm-ring-fg" cx="37" cy="37" r="${r}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
+                        </svg>
+                        <div class="tm-ring-val">${tm.pct}%</div>
+                    </div>
+                    <div class="tm-summary">
+                        <div class="tm-kicker">${ICONS.sparkles}<span>Taste Match with ${escapeHtml(view.name)}</span></div>
+                        <div class="tm-headline"><span>${tm.pct}% Match</span><span class="tm-verdict">${escapeHtml(tm.verdict)}</span></div>
+                        <div class="tm-sub">${tm.sharedCount} shared ${tm.sharedCount === 1 ? "title" : "titles"}${tm.clashCount ? ` · ${tm.clashCount} tier ${tm.clashCount === 1 ? "clash" : "clashes"}` : ""}${tm.topSharedGenres.length ? ` · Top shared genres: ${escapeHtml(tm.topSharedGenres.join(", "))}` : ""}</div>
+                    </div>
+                </div>
+                ${
+                    tm.sharedTop.length || tm.unseenTop.length
+                        ? `<div class="tm-cols">
+                            ${
+                                tm.sharedTop.length
+                                    ? `<div><div class="tm-col-title">Shared Favorites (${tm.sharedTop.length})</div><div class="tm-strip">${renderMiniStrip(tm.sharedTop)}</div></div>`
+                                    : ""
+                            }
+                            ${
+                                tm.unseenTop.length
+                                    ? `<div><div class="tm-col-title">${escapeHtml(view.name)}'s Picks You Haven't Seen</div><div class="tm-strip">${renderMiniStrip(tm.unseenTop)}</div></div>`
+                                    : ""
+                            }
+                        </div>`
+                        : ""
+                }
+            </div>
+        `;
+    }
+
+    async function loadBitmapForCanvas(url, timeoutMs = 4500) {
+        if (!url || typeof url !== "string") return null;
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = setTimeout(() => { try { ctrl?.abort(); } catch {} }, timeoutMs);
+        try {
+            const resp = await fetch(url, { mode: "cors", signal: ctrl?.signal });
+            if (!resp.ok) return null;
+            const blob = await resp.blob();
+            if (typeof createImageBitmap === "function") {
+                return await createImageBitmap(blob);
+            }
+            return null;
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function canvasRoundRect(ctx, x, y, w, h, r) {
+        const rad = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + rad, y);
+        ctx.arcTo(x + w, y, x + w, y + h, rad);
+        ctx.arcTo(x + w, y + h, x, y + h, rad);
+        ctx.arcTo(x, y + h, x, y, rad);
+        ctx.arcTo(x, y, x + w, y, rad);
+        ctx.closePath();
+    }
+
+    async function exportTierListsToPng(lists, ownerLabel) {
+        const nonEmpty = (Array.isArray(lists) ? lists : []).filter((l) => Array.isArray(l.items) && l.items.length > 0);
+        if (!nonEmpty.length) {
+            showToast("Add at least one title to export your Tier List", "info");
+            return;
+        }
+        showToast("Rendering Tier List PNG…", "info");
+
+        const W = 1280;
+        const PAD_X = 44;
+        const HEADER_H = 104;
+        const FOOTER_H = 54;
+        const CARD_PAD = 20;
+        const CARD_HEAD_H = 44;
+        const POSTER_W = 104;
+        const POSTER_H = 152;
+        const ITEM_GAP_X = 14;
+        const ITEM_LABEL_H = 26;
+        const ROW_STEP_Y = POSTER_H + ITEM_LABEL_H + 14;
+        const INNER_W = W - PAD_X * 2 - CARD_PAD * 2;
+        const PER_ROW = Math.max(1, Math.floor((INNER_W + ITEM_GAP_X) / (POSTER_W + ITEM_GAP_X)));
+
+        let totalH = HEADER_H + FOOTER_H;
+        const cardLayouts = nonEmpty.map((list) => {
+            const rows = Math.max(1, Math.ceil(list.items.length / PER_ROW));
+            const h = CARD_PAD + CARD_HEAD_H + rows * ROW_STEP_Y + CARD_PAD - 8;
+            const y = totalH - FOOTER_H;
+            totalH += h + 18;
+            return { list, y, h, rows };
+        });
+
+        // Preload posters in parallel batches of 10 (never fails if a poster blocks CORS)
+        const allItems = nonEmpty.flatMap((l) => l.items);
+        const bitmapMap = new Map();
+        for (let i = 0; i < allItems.length; i += 10) {
+            const batch = allItems.slice(i, i + 10);
+            const loaded = await Promise.all(
+                batch.map((it) => loadBitmapForCanvas(it.poster || (it.imdb ? `https://images.metahub.space/poster/small/${it.imdb}/img` : "")))
+            );
+            batch.forEach((it, idx) => {
+                if (loaded[idx]) bitmapMap.set(it.imdb + "|" + it.type, loaded[idx]);
+            });
+        }
+
+        const scale = 1.5;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(W * scale);
+        canvas.height = Math.round(totalH * scale);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+            showToast("Canvas export unavailable", "error");
+            return;
+        }
+        ctx.scale(scale, scale);
+
+        // Background gradient
+        const bgGrad = ctx.createLinearGradient(0, 0, W, totalH);
+        bgGrad.addColorStop(0, "#100e20");
+        bgGrad.addColorStop(0.5, "#151228");
+        bgGrad.addColorStop(1, "#0d0b1a");
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, totalH);
+
+        // Ambient top glow
+        const glow = ctx.createRadialGradient(260, 20, 10, 260, 20, 520);
+        glow.addColorStop(0, "rgba(139, 92, 246, 0.24)");
+        glow.addColorStop(1, "rgba(139, 92, 246, 0)");
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, W, 320);
+
+        // Header
+        const totalTitles = allItems.length;
+        ctx.fillStyle = "#ffffff";
+        ctx.font = '800 30px "Segoe UI", system-ui, -apple-system, sans-serif';
+        ctx.fillText(ownerLabel ? `${ownerLabel}'s Tier List` : "My Tier List", PAD_X, 54);
+        ctx.fillStyle = "rgba(216, 204, 255, 0.72)";
+        ctx.font = '600 14px "Segoe UI", system-ui, -apple-system, sans-serif';
+        ctx.fillText(`${nonEmpty.length} ${nonEmpty.length === 1 ? "list" : "lists"} · ${totalTitles} ${totalTitles === 1 ? "title" : "titles"}`, PAD_X, 80);
+
+        // Subtle divider line
+        const divGrad = ctx.createLinearGradient(PAD_X, 94, W - PAD_X, 94);
+        divGrad.addColorStop(0, "rgba(164, 128, 242, 0.6)");
+        divGrad.addColorStop(1, "rgba(164, 128, 242, 0.05)");
+        ctx.fillStyle = divGrad;
+        ctx.fillRect(PAD_X, 94, W - PAD_X * 2, 1.5);
+
+        // Draw each tier / list card
+        for (const { list, y, h } of cardLayouts) {
+            const cardX = PAD_X;
+            const cardW = W - PAD_X * 2;
+            canvasRoundRect(ctx, cardX, y, cardW, h, 18);
+            ctx.fillStyle = "#201E37";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(164, 128, 242, 0.22)";
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+
+            // Tier badge or color dot
+            const headY = y + CARD_PAD;
+            let nameX = cardX + CARD_PAD;
+            if (list.kind === "tier") {
+                canvasRoundRect(ctx, nameX, headY, 34, 30, 8);
+                ctx.fillStyle = list.color || "#fbbf24";
+                ctx.fill();
+                ctx.fillStyle = "#11101d";
+                ctx.font = '900 16px "Segoe UI", system-ui, sans-serif';
+                ctx.textAlign = "center";
+                ctx.fillText(String(list.tier || "S").slice(0, 2), nameX + 17, headY + 21);
+                ctx.textAlign = "left";
+                nameX += 46;
+            } else {
+                ctx.beginPath();
+                ctx.arc(nameX + 7, headY + 15, 6, 0, Math.PI * 2);
+                ctx.fillStyle = list.color || "#a78bfa";
+                ctx.fill();
+                nameX += 24;
+            }
+
+            ctx.fillStyle = "#ffffff";
+            ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+            const listNameText = String(list.name || "List").slice(0, 46);
+            ctx.fillText(listNameText, nameX, headY + 21);
+            const nameW = ctx.measureText(listNameText).width;
+            ctx.fillStyle = "rgba(255, 255, 255, 0.48)";
+            ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText(`${list.items.length} ${list.items.length === 1 ? "title" : "titles"}`, nameX + nameW + 12, headY + 20);
+
+            // Items grid
+            const gridTop = headY + CARD_HEAD_H;
+            list.items.forEach((it, idx) => {
+                const col = idx % PER_ROW;
+                const row = Math.floor(idx / PER_ROW);
+                const ix = cardX + CARD_PAD + col * (POSTER_W + ITEM_GAP_X);
+                const iy = gridTop + row * ROW_STEP_Y;
+
+                const bmp = bitmapMap.get(it.imdb + "|" + it.type) || null;
+                ctx.save();
+                canvasRoundRect(ctx, ix, iy, POSTER_W, POSTER_H, 10);
+                ctx.clip();
+                if (bmp) {
+                    const scaleCover = Math.max(POSTER_W / bmp.width, POSTER_H / bmp.height);
+                    const dw = bmp.width * scaleCover;
+                    const dh = bmp.height * scaleCover;
+                    ctx.drawImage(bmp, ix + (POSTER_W - dw) / 2, iy + (POSTER_H - dh) / 2, dw, dh);
+                } else {
+                    const fg = ctx.createLinearGradient(ix, iy, ix + POSTER_W, iy + POSTER_H);
+                    fg.addColorStop(0, "#2f2a54");
+                    fg.addColorStop(1, "#18152e");
+                    ctx.fillStyle = fg;
+                    ctx.fillRect(ix, iy, POSTER_W, POSTER_H);
+                    ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+                    ctx.font = '700 22px "Segoe UI", system-ui, sans-serif';
+                    ctx.textAlign = "center";
+                    const initials = String(it.title || "?").split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase();
+                    ctx.fillText(initials || "?", ix + POSTER_W / 2, iy + POSTER_H / 2 + 8);
+                    ctx.textAlign = "left";
+                }
+                ctx.restore();
+
+                canvasRoundRect(ctx, ix, iy, POSTER_W, POSTER_H, 10);
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+
+                // Truncated title
+                ctx.fillStyle = "rgba(244, 243, 250, 0.88)";
+                ctx.font = '600 11.5px "Segoe UI", system-ui, sans-serif';
+                let title = String(it.title || "");
+                while (title.length > 3 && ctx.measureText(title).width > POSTER_W) {
+                    title = title.slice(0, -2) + "…";
+                }
+                ctx.fillText(title, ix, iy + POSTER_H + 17);
+            });
+        }
+
+        // Release bitmaps
+        bitmapMap.forEach((b) => { try { b.close?.(); } catch {} });
+
+        // Footer
+        ctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+        ctx.font = '600 12.5px "Segoe UI", system-ui, sans-serif';
+        ctx.fillText(`iMBerio · TVTime Calendar · ${new Date().toLocaleDateString()}`, PAD_X, totalH - 20);
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        if (!blob) {
+            showToast("Could not encode PNG image", "error");
+            return;
+        }
+
+        let copied = false;
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof ClipboardItem !== "undefined") {
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+                copied = true;
+            }
+        } catch {}
+
+        const slug = String(ownerLabel || "imberio").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "imberio";
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${slug}-tier-list.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+        showToast(copied ? "Tier List PNG downloaded & copied to clipboard!" : "Tier List PNG downloaded!", "success");
+    }
+
     function renderFriendPage(view) {
         const data = view.data;
         let body = "";
@@ -7611,8 +11250,8 @@
         } else if (data) {
             upcoming = getFilteredEpisodes("upcoming", data.episodes, view.searchQuery, true);
             recent = getFilteredEpisodes("recent", data.episodes, view.searchQuery, true);
-            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder, data.shows);
-            else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery);
+            if (view.tab === "stats") body = `${renderFriendTasteMatchCard(view)}${renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder, data.shows)}`;
+            else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery, data.movies);
             else {
                 const list = view.tab === "recent" ? recent : upcoming;
                 if (!list.length) {
@@ -7631,21 +11270,30 @@
               : data && view.updatedAt
                 ? `<span class="friend-status-badge">Updated ${escapeHtml(formatAgoShort(view.updatedAt))}</span>`
                 : "";
+        const friendAvatarUrl = getFriendHeaderAvatarUrl(view);
+        const friendMoviesCount = Array.isArray(data?.movies) ? data.movies.length : 0;
+        const friendTotalTitles = (Array.isArray(data?.shows) ? data.shows.length : 0) + friendMoviesCount;
+        const friendCountLabel = friendMoviesCount > 0
+            ? `${friendTotalTitles} titles (${data.shows.length} series · ${friendMoviesCount} movies)`
+            : `${data?.shows?.length || 0} shows`;
         return `
             <div class="wrap">
                 <div class="container">
                     <header class="header">
-                        <div class="title-block">
-                            <button class="btn" data-friend-back="1" style="margin-bottom:12px">← My Calendar</button>
-                            <h1>${escapeHtml(view.name)}'s Calendar</h1>
-                            <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${data.shows.length} shows · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${data.shows.length} shows · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
+                        <div class="profile-hero-row">
+                            ${renderSpotlightAvatar(friendAvatarUrl, view.name)}
+                            <div class="title-block">
+                                <button class="btn" data-friend-back="1" style="margin-bottom:8px">← My Calendar</button>
+                                <h1>${escapeHtml(view.name)}'s Calendar</h1>
+                                <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${friendCountLabel} · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${friendCountLabel} · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
+                            </div>
                         </div>
                         <div class="header-right"><button class="btn ${view.refreshing ? "spinning" : ""}" data-friend-refresh="1">${ICONS.refresh} Refresh</button></div>
                     </header>
                     <div class="nav-bar">
                         <nav class="tabs">
                             <button class="tab ${view.tab === "stats" ? "active" : ""}" data-friend-tab="stats">Stats</button>
-                            <button class="tab ${view.tab === "shows" ? "active" : ""}" data-friend-tab="shows">Shows${data ? ` <span class="tab-num">${data.shows.length}</span>` : ""}</button>
+                            <button class="tab ${view.tab === "shows" ? "active" : ""}" data-friend-tab="shows">Shows${data ? ` <span class="tab-num">${friendTotalTitles}</span>` : ""}</button>
                             <button class="tab ${view.tab === "upcoming" ? "active" : ""}" data-friend-tab="upcoming">Upcoming${data ? ` <span class="tab-num">${prefs.upcomingView === "show" ? new Set(upcoming.map((e) => e.imdb)).size : upcoming.length}</span>` : ""}</button>
                             <button class="tab ${view.tab === "recent" ? "active" : ""}" data-friend-tab="recent">Recently Aired</button>
                         </nav>
@@ -7656,6 +11304,32 @@
             </div>`;
     }
 
+    function captureStripScrolls() {
+        const map = new Map();
+        if (!shadowRoot) return map;
+        shadowRoot.querySelectorAll(".clist-card").forEach((cardEl, idx) => {
+            const stripEl = cardEl.querySelector(".clist-strip");
+            if (!stripEl || stripEl.scrollLeft <= 0) return;
+            const idKey = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
+            const tabKey = cardEl.getAttribute("data-active-tab") || "series";
+            map.set(`${idKey}|${tabKey}`, stripEl.scrollLeft);
+        });
+        return map;
+    }
+
+    function restoreStripScrolls(map) {
+        if (!shadowRoot || !map || map.size === 0) return;
+        shadowRoot.querySelectorAll(".clist-card").forEach((cardEl, idx) => {
+            const idKey = cardEl.getAttribute("data-clist-id") || cardEl.getAttribute("data-clist-key") || `idx:${idx}`;
+            const tabKey = cardEl.getAttribute("data-active-tab") || "series";
+            const savedLeft = map.get(`${idKey}|${tabKey}`);
+            if (typeof savedLeft === "number" && savedLeft > 0) {
+                const stripEl = cardEl.querySelector(".clist-strip");
+                if (stripEl) stripEl.scrollLeft = savedLeft;
+            }
+        });
+    }
+
     function render() {
         if (!shadowRoot) return;
         if (state.friendView) {
@@ -7663,7 +11337,18 @@
             const focused = active && active.id === "tvtc-friend-search";
             const start = focused ? active.selectionStart : null;
             const end = focused ? active.selectionEnd : null;
+            const prevFriendWrapScroll = shadowRoot.querySelector(".wrap")?.scrollTop ?? null;
+            const prevFriendHostScroll = hostEl ? hostEl.scrollTop : null;
+            const prevFriendStrips = captureStripScrolls();
             shadowRoot.innerHTML = `<style>${SHADOW_CSS}</style>${renderFriendPage(state.friendView)}`;
+            if (prevFriendWrapScroll !== null) {
+                const wr = shadowRoot.querySelector(".wrap");
+                if (wr) wr.scrollTop = prevFriendWrapScroll;
+            }
+            if (prevFriendHostScroll !== null && hostEl) {
+                hostEl.scrollTop = prevFriendHostScroll;
+            }
+            restoreStripScrolls(prevFriendStrips);
             if (focused) {
                 const input = shadowRoot.getElementById("tvtc-friend-search");
                 input?.focus();
@@ -7731,21 +11416,32 @@
         const prevPickerScroll = shadowRoot.querySelector(".picker-grid")?.scrollTop ?? null;
         const prevWrapScroll = shadowRoot.querySelector(".wrap")?.scrollTop ?? null;
         const prevHostScroll = hostEl ? hostEl.scrollTop : null;
+        const prevStripScrolls = captureStripScrolls();
 
+        const myAvatarUrl = getMyHeaderAvatarUrl();
+        const myDisplayName = (readStremioSyncStore()?.username || profile?.auth?.user?.fullname || profile?.auth?.user?.email || "Me");
         shadowRoot.innerHTML = `
             <style>${SHADOW_CSS}</style>
             <div class="wrap">
                 <div class="container">
                     <header class="header">
-                        <div class="title-block">
-                            <h1>Upcoming Calendar</h1>
-                            <div class="title-meta">${
-                                totalMyTitlesCount > 0
-                                    ? (showMode ? `${totalMyTitlesCount} titles · ${upcomingShowsCount} upcoming shows` : `${totalMyTitlesCount} titles · ${upcomingList.length} upcoming episodes`)
-                                    : "Chronological episode schedule"
-                            }</div>
+                        <div class="profile-hero-row">
+                            ${renderSpotlightAvatar(myAvatarUrl, myDisplayName)}
+                            <div class="title-block">
+                                <h1>Upcoming Calendar</h1>
+                                <div class="title-meta">${
+                                    totalMyTitlesCount > 0
+                                        ? (showMode ? `${totalMyTitlesCount} titles · ${upcomingShowsCount} upcoming shows` : `${totalMyTitlesCount} titles · ${upcomingList.length} upcoming episodes`)
+                                        : "Chronological episode schedule"
+                                }</div>
+                            </div>
                         </div>
                         <div class="header-right">
+                            ${
+                                offlineTraktQueue.length > 0
+                                    ? `<button class="btn btn-queue" data-flush-queue="1" title="Sync queued offline Trakt updates"><span class="queue-dot"></span><span>Queued · ${offlineTraktQueue.length}</span></button>`
+                                    : ""
+                            }
                             <button class="btn ${connected ? "" : "btn-trakt-off"}" data-open-trakt="1">
                                 ${
                                     connected
@@ -7832,6 +11528,7 @@
         if (prevHostScroll !== null && hostEl) {
             hostEl.scrollTop = prevHostScroll;
         }
+        restoreStripScrolls(prevStripScrolls);
 
         if (wasSearching && activeId) {
             const inp = shadowRoot.getElementById(activeId);
@@ -7853,6 +11550,16 @@
                 const el = e.target;
                 if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
                     el.style.display = "none";
+                } else if (el instanceof HTMLImageElement && el.classList.contains("profile-spotlight-img")) {
+                    const span = document.createElement("span");
+                    span.className = "profile-spotlight-fallback";
+                    span.textContent = el.getAttribute("data-av-fallback") || "U";
+                    el.replaceWith(span);
+                } else if (el instanceof HTMLImageElement && el.classList.contains("hi-flag-img")) {
+                    const chip = document.createElement("span");
+                    chip.className = "hi-code-chip";
+                    chip.textContent = el.getAttribute("data-flag-fallback") || "";
+                    el.replaceWith(chip);
                 }
             },
             true
@@ -7895,9 +11602,46 @@
                 render();
                 pickerSearchTimer = setTimeout(() => {
                     void searchPickerTitles(qVal);
-                }, 320);
+                }, 240);
             }
         });
+
+        shadowRoot.addEventListener("change", (e) => {
+            if (!state.pickerModal || !e.target) return;
+            if (e.target.id === "tvtc-picker-genre") {
+                state.pickerModal.genreFilter = e.target.value || "";
+                const pg = shadowRoot.querySelector(".picker-grid");
+                if (pg) pg.scrollTop = 0;
+                if (state.pickerModal.source === "public" && !state.pickerModal.query.trim()) {
+                    void loadPickerPublicCatalog(true);
+                } else {
+                    render();
+                }
+            } else if (e.target.id === "tvtc-picker-year") {
+                state.pickerModal.yearFilter = e.target.value || "";
+                const pg = shadowRoot.querySelector(".picker-grid");
+                if (pg) pg.scrollTop = 0;
+                if (state.pickerModal.source === "public" && !state.pickerModal.query.trim()) {
+                    void loadPickerPublicCatalog(true);
+                } else {
+                    render();
+                }
+            }
+        });
+
+        shadowRoot.addEventListener(
+            "scroll",
+            (e) => {
+                const target = e.target;
+                if (!(target instanceof Element) || !target.classList.contains("picker-grid")) return;
+                const pm = state.pickerModal;
+                if (!pm || pm.source !== "public" || pm.query.trim() || pm.loadingPublic || !pm.publicHasMore) return;
+                if (target.scrollHeight - target.scrollTop - target.clientHeight < 340) {
+                    void loadPickerPublicCatalog(false);
+                }
+            },
+            true
+        );
 
         const stopInputKeyBubble = (e) => {
             const el = e.target;
@@ -7927,6 +11671,318 @@
         shadowRoot.addEventListener("keydown", stopInputKeyBubble);
         shadowRoot.addEventListener("keyup", stopInputKeyBubble);
         shadowRoot.addEventListener("keypress", stopInputKeyBubble);
+
+        // Smooth pointer-based hold-and-drag for moving & reordering posters across Tier Lists
+        let clistDragSuppressClickUntil = 0;
+        shadowRoot.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || state.friendView) return;
+            const target = e.target instanceof Element ? e.target : null;
+            if (!target || target.closest("button")) return;
+            const itemEl = target.closest(".clist-item[data-clist-item]");
+            if (!itemEl) return;
+
+            const rawMeta = itemEl.getAttribute("data-clist-item") || "";
+            const parts = rawMeta.split("|");
+            if (parts.length < 3) return;
+            const srcListId = parts[0];
+            const imdb = parts[1];
+            const type = parts[2];
+            const dragCat = parts[3] && VALID_TIER_TABS.has(parts[3]) && parts[3] !== "all"
+                ? parts[3]
+                : (type === "movie" ? "movie" : "series");
+
+            const startX = e.clientX;
+            const startY = e.clientY;
+            let lastX = startX;
+            let lastY = startY;
+            let active = false;
+            let ghostEl = null;
+            let caretEl = null;
+            let currentTargetCard = null;
+            let currentTargetListId = null;
+            let currentTargetTab = "all";
+            let currentInsertIdx = 0;
+            let autoScrollRaf = null;
+            const itemRect = itemEl.getBoundingClientRect();
+            const grabOffsetX = startX - itemRect.left;
+            const grabOffsetY = startY - itemRect.top;
+
+            const clearDropHighlights = (card) => {
+                if (!card) return;
+                card.classList.remove("is-drop-target");
+                card.querySelectorAll(".clist-type-tab.is-drop-dest").forEach((t) => t.classList.remove("is-drop-dest"));
+            };
+
+            const updateDropTarget = (cx, cy) => {
+                const cards = Array.from(shadowRoot.querySelectorAll(".clist-card[data-clist-id]"));
+                let hitCard = null;
+                for (const card of cards) {
+                    const r = card.getBoundingClientRect();
+                    if (cy >= r.top - 6 && cy <= r.bottom + 6 && cx >= r.left - 12 && cx <= r.right + 12) {
+                        hitCard = card;
+                        break;
+                    }
+                }
+
+                if (currentTargetCard && currentTargetCard !== hitCard) {
+                    clearDropHighlights(currentTargetCard);
+                }
+                currentTargetCard = hitCard;
+                if (!hitCard) {
+                    currentTargetListId = null;
+                    if (caretEl) caretEl.style.display = "none";
+                    return;
+                }
+
+                hitCard.classList.add("is-drop-target");
+                currentTargetListId = hitCard.getAttribute("data-clist-id");
+
+                const dstTab = hitCard.getAttribute("data-active-tab") || "all";
+                currentTargetTab = dstTab;
+                if (dstTab !== "all" && dstTab !== dragCat) {
+                    currentInsertIdx = -1;
+                    if (caretEl) caretEl.style.display = "none";
+                    hitCard.querySelector(`.clist-type-tab[data-tab-type="${dragCat}"]`)?.classList.add("is-drop-dest");
+                    return;
+                }
+
+                const strip = hitCard.querySelector(".clist-strip");
+                if (!strip) {
+                    currentInsertIdx = 0;
+                    if (caretEl) caretEl.style.display = "none";
+                    return;
+                }
+
+                const stripItems = Array.from(strip.querySelectorAll(".clist-item"));
+                let idx = stripItems.length;
+                let caretX = 0;
+                let caretTop = strip.getBoundingClientRect().top + 4;
+                let caretHeight = 140;
+
+                if (stripItems.length === 0) {
+                    const sr = strip.getBoundingClientRect();
+                    caretX = sr.left + 12;
+                } else {
+                    for (let i = 0; i < stripItems.length; i++) {
+                        const r = stripItems[i].getBoundingClientRect();
+                        const midX = r.left + r.width / 2;
+                        if (cx < midX) {
+                            idx = i;
+                            caretX = r.left - 6;
+                            caretTop = r.top;
+                            caretHeight = Math.min(140, r.height || 140);
+                            break;
+                        }
+                    }
+                    if (idx === stripItems.length) {
+                        const lastR = stripItems[stripItems.length - 1].getBoundingClientRect();
+                        caretX = lastR.right + 5;
+                        caretTop = lastR.top;
+                        caretHeight = Math.min(140, lastR.height || 140);
+                    }
+                }
+
+                currentInsertIdx = idx;
+                if (caretEl) {
+                    const sr = strip.getBoundingClientRect();
+                    const clampedX = Math.max(sr.left + 2, Math.min(sr.right - 4, caretX));
+                    caretEl.style.display = "block";
+                    caretEl.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(caretTop)}px, 0)`;
+                    caretEl.style.height = `${Math.round(caretHeight)}px`;
+                }
+            };
+
+            const tickAutoScroll = () => {
+                if (!active) return;
+                const scroller = hostEl || shadowRoot.querySelector(".wrap");
+                if (scroller) {
+                    const rect = scroller.getBoundingClientRect();
+                    const edge = 76;
+                    if (lastY < rect.top + edge) {
+                        const factor = Math.max(0.2, (rect.top + edge - lastY) / edge);
+                        scroller.scrollTop -= Math.round(14 * factor);
+                    } else if (lastY > rect.bottom - edge) {
+                        const factor = Math.max(0.2, (lastY - (rect.bottom - edge)) / edge);
+                        scroller.scrollTop += Math.round(14 * factor);
+                    }
+                }
+                if (currentTargetCard) {
+                    const strip = currentTargetCard.querySelector(".clist-strip");
+                    if (strip && strip.scrollWidth > strip.clientWidth) {
+                        const sr = strip.getBoundingClientRect();
+                        const hEdge = 64;
+                        if (lastX < sr.left + hEdge) {
+                            strip.scrollLeft -= 12;
+                        } else if (lastX > sr.right - hEdge) {
+                            strip.scrollLeft += 12;
+                        }
+                    }
+                }
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            };
+
+            const activateDrag = () => {
+                if (active) return;
+                active = true;
+                itemEl.classList.add("is-drag-source");
+                document.body.style.cursor = "grabbing";
+
+                ghostEl = itemEl.cloneNode(true);
+                ghostEl.className = "clist-drag-ghost";
+                ghostEl.removeAttribute("data-open-link");
+                ghostEl.removeAttribute("data-clist-item");
+                ghostEl.style.transform = `translate3d(${Math.round(lastX - grabOffsetX)}px, ${Math.round(lastY - grabOffsetY)}px, 0)`;
+                shadowRoot.appendChild(ghostEl);
+
+                caretEl = document.createElement("div");
+                caretEl.className = "clist-drop-caret";
+                shadowRoot.appendChild(caretEl);
+
+                updateDropTarget(lastX, lastY);
+                autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+            };
+
+            const holdTimer = setTimeout(activateDrag, 180);
+
+            const cleanup = () => {
+                clearTimeout(holdTimer);
+                if (autoScrollRaf) {
+                    cancelAnimationFrame(autoScrollRaf);
+                    autoScrollRaf = null;
+                }
+                window.removeEventListener("pointermove", onMove, true);
+                window.removeEventListener("pointerup", onUp, true);
+                window.removeEventListener("pointercancel", onCancel, true);
+                window.removeEventListener("keydown", onEscCancel, true);
+                itemEl.classList.remove("is-drag-source");
+                clearDropHighlights(currentTargetCard);
+                ghostEl?.remove();
+                caretEl?.remove();
+                if (active) {
+                    document.body.style.cursor = "";
+                    clistDragSuppressClickUntil = Date.now() + 360;
+                }
+            };
+
+            const onMove = (ev) => {
+                lastX = ev.clientX;
+                lastY = ev.clientY;
+                if (!active) {
+                    if (Math.hypot(lastX - startX, lastY - startY) >= 8) {
+                        clearTimeout(holdTimer);
+                        activateDrag();
+                    }
+                    return;
+                }
+                ev.preventDefault();
+                if (ghostEl) {
+                    ghostEl.style.transform = `translate3d(${Math.round(lastX - grabOffsetX)}px, ${Math.round(lastY - grabOffsetY)}px, 0)`;
+                }
+                updateDropTarget(lastX, lastY);
+            };
+
+            const onCancel = () => {
+                cleanup();
+            };
+
+            const onEscCancel = (ev) => {
+                if (ev.key === "Escape" && active) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    cleanup();
+                }
+            };
+
+            const onUp = () => {
+                const wasActive = active;
+                const dstListId = currentTargetListId;
+                const dstTab = currentTargetTab;
+                const insertIdx = currentInsertIdx;
+                cleanup();
+                if (!wasActive || !dstListId) return;
+
+                const srcList = customLists.find((l) => l.id === srcListId);
+                const dstList = customLists.find((l) => l.id === dstListId);
+                if (!srcList || !dstList || !Array.isArray(srcList.items) || !Array.isArray(dstList.items)) return;
+
+                const fromIdx = srcList.items.findIndex((x) => x.imdb === imdb && x.type === type);
+                if (fromIdx === -1) return;
+
+                const countCatBefore = (arr, rawIdx, cat) => {
+                    let count = 0;
+                    for (let i = 0; i < rawIdx && i < arr.length; i++) {
+                        if (getTierItemCategory(arr[i]) === cat) count++;
+                    }
+                    return count;
+                };
+
+                const insertIntoCatSlot = (arr, item, cat, slotIdx) => {
+                    if (slotIdx < 0) {
+                        arr.push(item);
+                        return;
+                    }
+                    let seen = 0;
+                    for (let i = 0; i < arr.length; i++) {
+                        if (getTierItemCategory(arr[i]) !== cat) continue;
+                        if (seen === slotIdx) {
+                            arr.splice(i, 0, item);
+                            return;
+                        }
+                        seen++;
+                    }
+                    arr.push(item);
+                };
+
+                if (srcListId === dstListId) {
+                    if (dstTab === "all") {
+                        const adjustedIdx = insertIdx > fromIdx ? insertIdx - 1 : insertIdx;
+                        if (insertIdx < 0 || adjustedIdx === fromIdx) return;
+                        const [moved] = srcList.items.splice(fromIdx, 1);
+                        srcList.items.splice(Math.max(0, Math.min(srcList.items.length, adjustedIdx)), 0, moved);
+                    } else {
+                        const fromCatIdx = countCatBefore(srcList.items, fromIdx, dragCat);
+                        const adjustedSlot = insertIdx > fromCatIdx ? insertIdx - 1 : insertIdx;
+                        if (insertIdx < 0 || adjustedSlot === fromCatIdx) return;
+                        const [moved] = srcList.items.splice(fromIdx, 1);
+                        insertIntoCatSlot(srcList.items, moved, dragCat, Math.max(0, adjustedSlot));
+                    }
+                    saveCustomLists();
+                    render();
+                    notifySnapshotUpdated();
+                    return;
+                }
+
+                const [moved] = srcList.items.splice(fromIdx, 1);
+                const dupIdx = dstList.items.findIndex((x) => x.imdb === moved.imdb && x.type === moved.type);
+                let targetSlot = insertIdx;
+                if (dupIdx !== -1) {
+                    if (dstTab === "all") {
+                        dstList.items.splice(dupIdx, 1);
+                        if (targetSlot >= 0 && dupIdx < targetSlot) targetSlot -= 1;
+                    } else {
+                        const dupCatIdx = countCatBefore(dstList.items, dupIdx, dragCat);
+                        dstList.items.splice(dupIdx, 1);
+                        if (targetSlot >= 0 && dupCatIdx < targetSlot) targetSlot -= 1;
+                    }
+                }
+                if (dstTab === "all") {
+                    const pos = targetSlot < 0 ? dstList.items.length : Math.max(0, Math.min(dstList.items.length, targetSlot));
+                    dstList.items.splice(pos, 0, moved);
+                } else {
+                    insertIntoCatSlot(dstList.items, moved, dragCat, targetSlot);
+                }
+                saveCustomLists();
+                render();
+                notifySnapshotUpdated();
+                const tabLabel = TIER_CAT_LABELS[dragCat] || "All";
+                showToast(`Moved "${moved.title}" → ${dstList.name} (${tabLabel})`, "info");
+            };
+
+            window.addEventListener("pointermove", onMove, true);
+            window.addEventListener("pointerup", onUp, true);
+            window.addEventListener("pointercancel", onCancel, true);
+            window.addEventListener("keydown", onEscCancel, true);
+        });
 
         // Smooth pointer-based drag-and-drop for compact Stats Arrange rows
         shadowRoot.addEventListener("pointerdown", (e) => {
@@ -8097,6 +12153,24 @@
                 return;
             }
 
+            if (target.closest("[data-flush-queue]")) {
+                e.stopPropagation();
+                void flushOfflineTraktQueue(true);
+                return;
+            }
+
+            const exportPngBtn = target.closest("[data-export-tiers-png]");
+            if (exportPngBtn) {
+                e.stopPropagation();
+                const scope = exportPngBtn.getAttribute("data-export-tiers-png");
+                if (scope === "friend" && state.friendView?.data) {
+                    void exportTierListsToPng(state.friendView.data.customLists || [], state.friendView.name || state.friendView.data.traktUsername || "Friend");
+                } else {
+                    void exportTierListsToPng(customLists, traktConfig.username || readStremioSyncStore()?.username || "");
+                }
+                return;
+            }
+
             if (target.closest("[data-add-tier-preset]")) {
                 e.stopPropagation();
                 const presets = ["S", "A", "B", "C"];
@@ -8253,12 +12327,50 @@
                 return;
             }
 
+            const clistTabBtn = target.closest("[data-clist-tab]");
+            if (clistTabBtn) {
+                e.stopPropagation();
+                const [listId, nextTab, isRo] = String(clistTabBtn.getAttribute("data-clist-tab") || "").split("|");
+                if (listId && VALID_TIER_TABS.has(nextTab)) {
+                    if (isRo === "1") {
+                        state.friendListTabs[listId] = nextTab;
+                        render();
+                    } else {
+                        const list = customLists.find((l) => l.id === listId);
+                        if (list) {
+                            list.defaultTab = nextTab;
+                            saveCustomLists();
+                            render();
+                        }
+                    }
+                }
+                return;
+            }
+
             const openPickerBtn = target.closest("[data-open-picker]");
             if (openPickerBtn) {
                 e.stopPropagation();
                 const listId = openPickerBtn.getAttribute("data-open-picker");
-                state.pickerModal = { listId, query: "", typeFilter: "all", statusFilter: "all", remoteResults: [], searching: false };
+                const defaultType = openPickerBtn.getAttribute("data-picker-default-type");
+                state.pickerModal = {
+                    listId,
+                    source: "public",
+                    catalogSort: "top",
+                    genreFilter: "",
+                    yearFilter: "",
+                    hideRanked: false,
+                    query: "",
+                    typeFilter: defaultType === "movie" || defaultType === "series" ? defaultType : "all",
+                    statusFilter: "all",
+                    publicItems: [],
+                    publicSkip: 0,
+                    publicHasMore: true,
+                    loadingPublic: false,
+                    remoteResults: [],
+                    searching: false,
+                };
                 render();
+                void loadPickerPublicCatalog(true);
                 return;
             }
 
@@ -8272,11 +12384,60 @@
                 }
             }
 
+            const pickerSourceBtn = target.closest("[data-picker-source]");
+            if (pickerSourceBtn && state.pickerModal) {
+                const nextSrc = pickerSourceBtn.getAttribute("data-picker-source") === "tracked" ? "tracked" : "public";
+                if (state.pickerModal.source !== nextSrc) {
+                    state.pickerModal.source = nextSrc;
+                    const pg = shadowRoot.querySelector(".picker-grid");
+                    if (pg) pg.scrollTop = 0;
+                    if (nextSrc === "public" && !state.pickerModal.query.trim()) {
+                        void loadPickerPublicCatalog(true);
+                    } else {
+                        render();
+                    }
+                }
+                return;
+            }
+
+            const pickerSortBtn = target.closest("[data-picker-sort]");
+            if (pickerSortBtn && state.pickerModal) {
+                const nextSort = pickerSortBtn.getAttribute("data-picker-sort") === "imdbRating" ? "imdbRating" : "top";
+                if (state.pickerModal.catalogSort !== nextSort) {
+                    state.pickerModal.catalogSort = nextSort;
+                    state.pickerModal.yearFilter = "";
+                    const pg = shadowRoot.querySelector(".picker-grid");
+                    if (pg) pg.scrollTop = 0;
+                    void loadPickerPublicCatalog(true);
+                }
+                return;
+            }
+
+            const pickerHideRankedBtn = target.closest("[data-picker-hide-ranked]");
+            if (pickerHideRankedBtn && state.pickerModal) {
+                state.pickerModal.hideRanked = !state.pickerModal.hideRanked;
+                render();
+                return;
+            }
+
+            const pickerLoadMoreBtn = target.closest("[data-picker-load-more]");
+            if (pickerLoadMoreBtn && state.pickerModal) {
+                e.stopPropagation();
+                void loadPickerPublicCatalog(false);
+                return;
+            }
+
             const pickerTypeBtn = target.closest("[data-picker-type]");
             if (pickerTypeBtn && state.pickerModal) {
                 const t = pickerTypeBtn.getAttribute("data-picker-type");
                 state.pickerModal.typeFilter = t === "series" || t === "movie" ? t : "all";
-                render();
+                const pg = shadowRoot.querySelector(".picker-grid");
+                if (pg) pg.scrollTop = 0;
+                if (state.pickerModal.source === "public" && !state.pickerModal.query.trim()) {
+                    void loadPickerPublicCatalog(true);
+                } else {
+                    render();
+                }
                 return;
             }
 
@@ -8301,14 +12462,17 @@
                             list.items.splice(existingIdx, 1);
                             isSelectedNow = false;
                         } else {
+                            const inferredCat = getTierItemCategory({ imdb: item.imdb, type: item.type === "movie" ? "movie" : "series" });
                             list.items.push({
                                 imdb: item.imdb,
                                 type: item.type === "movie" ? "movie" : "series",
+                                category: inferredCat === "anime" || inferredCat === "cartoon" ? inferredCat : "",
                                 title: String(item.title || item.imdb).slice(0, 120),
                                 year: String(item.year || "").slice(0, 12),
                                 poster: item.poster || `https://images.metahub.space/poster/small/${item.imdb}/img`,
                             });
                             isSelectedNow = true;
+                            void hydrateMissingTierCategories([list], false);
                         }
                         saveCustomLists();
                         // Update card & Done button in place so scroll never resets!
@@ -8559,6 +12723,44 @@
                 return;
             }
 
+            if (target.closest("[data-toggle-hero-insights]")) {
+                e.stopPropagation();
+                state.heroInsightsExpanded = !state.heroInsightsExpanded;
+                render();
+                return;
+            }
+
+            const originBtn = target.closest("[data-origin-mode]");
+            if (originBtn) {
+                e.stopPropagation();
+                state.originChartMode = originBtn.getAttribute("data-origin-mode") === "languages" ? "languages" : "countries";
+                render();
+                return;
+            }
+
+            const topMediaBtn = target.closest("[data-top-media-tab]");
+            if (topMediaBtn) {
+                e.stopPropagation();
+                state.topMediaTab = topMediaBtn.getAttribute("data-top-media-tab") === "movies" ? "movies" : "series";
+                render();
+                return;
+            }
+
+            if (target.closest("[data-resync-history]")) {
+                e.stopPropagation();
+                const userSlug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+                if (userSlug && isTraktConnected()) {
+                    showToast("Refreshing full Trakt history cache…", "info");
+                    void syncTraktHistoryIncremental(userSlug, { forceFull: true, allowBackfill: true }).then((rec) => {
+                        if (state.lastStatsRawInputs && rec?.items) {
+                            state.stats = buildTraktStats({ ...state.lastStatsRawInputs, recentHistory: rec.items });
+                        }
+                        render();
+                    });
+                }
+                return;
+            }
+
             if (target.closest("[data-refresh]")) {
                 loadCalendarData(true);
                 return;
@@ -8567,6 +12769,7 @@
             const tabBtn = target.closest("[data-tab]");
             if (tabBtn) {
                 prefs.tab = tabBtn.getAttribute("data-tab");
+                state.heroInsightsExpanded = false;
                 savePrefs();
                 render();
                 if (prefs.tab === "shows" && prefs.showSort.startsWith("first-")) void loadFullShowWatchHistory();
@@ -8609,7 +12812,11 @@
                 e.stopPropagation();
                 const tf = showsTypeBtn.getAttribute("data-shows-type");
                 if (tf === "series" || tf === "movie") {
-                    state.showsTypeFilter = tf;
+                    if (state.friendView) {
+                        state.friendView.showsTypeFilter = tf;
+                    } else {
+                        state.showsTypeFilter = tf;
+                    }
                     render();
                 }
                 return;
@@ -8703,13 +12910,126 @@
                 return;
             }
 
+            if (target.closest("[data-restore-hidden-recent]")) {
+                e.stopPropagation();
+                shadowRoot.getElementById("tvtc-feed-ctx-menu")?.remove();
+                hiddenRecentItems.clear();
+                saveHiddenRecentItems();
+                showToast("Restored all hidden Recently Logged items", "success");
+                render();
+                return;
+            }
+
+            const hideRecentBtn = target.closest("[data-hide-recent-key]");
+            if (hideRecentBtn) {
+                e.stopPropagation();
+                const key = hideRecentBtn.getAttribute("data-hide-recent-key");
+                const title = hideRecentBtn.getAttribute("data-hide-recent-title") || "Item";
+                shadowRoot.getElementById("tvtc-feed-ctx-menu")?.remove();
+                if (key) {
+                    hiddenRecentItems.add(key);
+                    saveHiddenRecentItems();
+                    showToast(`Hidden "${title}" from Recently Logged (still counts as watched)`, "info");
+                    render();
+                }
+                return;
+            }
+
             const openEl = target.closest("[data-open-link]");
             if (openEl) {
+                shadowRoot.getElementById("tvtc-feed-ctx-menu")?.remove();
+                if (Date.now() < clistDragSuppressClickUntil) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
                 e.stopPropagation();
                 const dest = openEl.getAttribute("data-open-link");
                 if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) location.hash = dest;
             }
         });
+
+        const closeFeedCtxMenu = () => {
+            shadowRoot?.getElementById("tvtc-feed-ctx-menu")?.remove();
+        };
+
+        shadowRoot.addEventListener("contextmenu", (e) => {
+            if (state.friendView) return;
+            const target = e.target;
+            if (!(target instanceof Element)) return;
+            const row = target.closest(".feed-row[data-feed-key]");
+            if (!row) {
+                closeFeedCtxMenu();
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            closeFeedCtxMenu();
+
+            const feedKey = row.getAttribute("data-feed-key") || "";
+            const entryKey = row.getAttribute("data-feed-entry") || "";
+            const title = row.getAttribute("data-feed-title") || "Title";
+            const mediaType = row.getAttribute("data-feed-type") || "series";
+            const link = row.getAttribute("data-open-link") || "";
+            if (!feedKey && !entryKey) return;
+
+            const menu = document.createElement("div");
+            menu.id = "tvtc-feed-ctx-menu";
+            menu.className = "feed-ctx-menu";
+            menu.setAttribute("role", "menu");
+            menu.innerHTML = `
+                <div class="feed-ctx-head">
+                    <div class="feed-ctx-title">${escapeHtml(title)}</div>
+                    <div class="feed-ctx-sub">Hide from Recently Logged only · keeps plays</div>
+                </div>
+                ${
+                    feedKey
+                        ? `<button type="button" class="feed-ctx-item" data-hide-recent-key="${escapeHtml(feedKey)}" data-hide-recent-title="${escapeHtml(title)}">${ICONS.eyeOff}<span>${mediaType === "series" ? "Hide Show from Logged" : "Hide Movie from Logged"}</span></button>`
+                        : ""
+                }
+                ${
+                    mediaType === "series" && entryKey
+                        ? `<button type="button" class="feed-ctx-item" data-hide-recent-key="${escapeHtml(entryKey)}" data-hide-recent-title="${escapeHtml(title)}">${ICONS.eyeOff}<span>Hide This Episode Only</span></button>`
+                        : ""
+                }
+                ${
+                    link
+                        ? `<button type="button" class="feed-ctx-item" data-open-link="${escapeHtml(link)}">${ICONS.play}<span>Open Details</span></button>`
+                        : ""
+                }
+            `;
+            shadowRoot.appendChild(menu);
+            const rect = menu.getBoundingClientRect();
+            const pad = 10;
+            const left = Math.max(pad, Math.min(e.clientX, window.innerWidth - rect.width - pad));
+            const top = Math.max(pad, Math.min(e.clientY, window.innerHeight - rect.height - pad));
+            menu.style.left = `${Math.round(left)}px`;
+            menu.style.top = `${Math.round(top)}px`;
+        });
+
+        shadowRoot.addEventListener("mousedown", (e) => {
+            const menu = shadowRoot.getElementById("tvtc-feed-ctx-menu");
+            if (!menu) return;
+            if (e.target instanceof Node && menu.contains(e.target)) return;
+            closeFeedCtxMenu();
+        });
+        document.addEventListener("mousedown", (e) => {
+            const menu = shadowRoot?.getElementById("tvtc-feed-ctx-menu");
+            if (!menu) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+            if (path.includes(menu)) return;
+            closeFeedCtxMenu();
+        });
+        window.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape") return;
+            const menu = shadowRoot?.getElementById("tvtc-feed-ctx-menu");
+            if (menu) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                menu.remove();
+            }
+        }, true);
+        window.addEventListener("hashchange", closeFeedCtxMenu);
     }
 
     // -------------------- Detail Page Official Trakt Comments Button & Cinematic Modal --------------------
@@ -8775,6 +13095,8 @@
             width: 100%;
             height: 100%;
             color: #f3f4f6;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
@@ -8990,11 +13312,13 @@
             min-height: 0;
             overflow-y: auto;
             padding: 2px 28px 24px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(139, 92, 246, 0.32) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
-        .dm-body::-webkit-scrollbar { width: 6px; }
-        .dm-body::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.32); border-radius: 99px; }
+        .dm-body::-webkit-scrollbar { width: 5px; }
+        .dm-body::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .dm-body::-webkit-scrollbar-track { background: transparent; }
+        .dm-body::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.32); border-radius: 999px; }
 
         .comments-grid {
             display: grid;
@@ -9104,11 +13428,13 @@
             display: flex;
             flex-direction: column;
             gap: 9px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
         .c-body-scroll::-webkit-scrollbar { width: 3.5px; }
-        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
+        .c-body-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .c-body-scroll::-webkit-scrollbar-track { background: transparent; }
+        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
         .c-body {
             font-size: 12.8px;
             line-height: 1.56;
@@ -9454,7 +13780,7 @@
 
     function parseDetailRoute() {
         const hash = location.hash || "";
-        const m = hash.match(/^#\/detail\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
+        const m = hash.match(/^#\/(?:detail|metadetails)\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
         if (!m) return null;
         const type = m[1].toLowerCase();
         const rawId = decodeURIComponent(m[2] || "");
@@ -9503,7 +13829,7 @@
         for (let i = candidates.length - 1; i >= 0; i--) {
             const sec = candidates[i];
             if (!isElementVisible(sec)) continue;
-            const groups = Array.from(sec.querySelectorAll(':scope > div[role="group"]'));
+            const groups = Array.from(sec.querySelectorAll(':scope > div[role="group"]:not(.tvtc-detail-pill-group)'));
             if (groups.length > 0) {
                 // Find the rating group (the one containing heart/thumbs-up, or the last group)
                 let heartGroup = groups.find((g) => {
@@ -9652,6 +13978,16 @@
                 const el = e.target;
                 if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
                     el.style.display = "none";
+                } else if (el instanceof HTMLImageElement && el.classList.contains("profile-spotlight-img")) {
+                    const span = document.createElement("span");
+                    span.className = "profile-spotlight-fallback";
+                    span.textContent = el.getAttribute("data-av-fallback") || "U";
+                    el.replaceWith(span);
+                } else if (el instanceof HTMLImageElement && el.classList.contains("hi-flag-img")) {
+                    const chip = document.createElement("span");
+                    chip.className = "hi-code-chip";
+                    chip.textContent = el.getAttribute("data-flag-fallback") || "";
+                    el.replaceWith(chip);
                 }
             },
             true
@@ -10432,51 +14768,118 @@
         const bar = findActiveDetailActionsBar();
         if (!bar) return;
 
-        const existing = bar.container.querySelector(".tvtc-detail-comments-btn");
-        if (existing) {
-            existing.dataset.routeKey = route.key;
-            if (existing.classList.contains("tvtc-fallback-round") && bar.shareBtn && bar.shareBtn.className) {
-                existing.className = `${bar.shareBtn.className} tvtc-detail-comments-btn`;
+        ensureFallbackNativeTooltip();
+        const pillGroup = ensureDetailTraktPillGroup(bar);
+
+        let btn = pillGroup.querySelector(".tvtc-detail-comments-btn");
+        if (btn) {
+            btn.dataset.routeKey = route.key;
+            if (!btn.getAttribute("data-imberio-tooltip")) {
+                btn.setAttribute("data-imberio-tooltip", "Trakt Comments");
             }
+            syncDetailStatusButton();
             return;
         }
 
-        const btn = document.createElement("div");
-        // Clone Stremio's exact native circular action button classes so it matches 100% natively
-        if (bar.shareBtn && bar.shareBtn.className) {
-            btn.className = `${bar.shareBtn.className} tvtc-detail-comments-btn`;
-        } else {
-            btn.className = "tvtc-detail-comments-btn tvtc-fallback-round";
-        }
-        btn.setAttribute("role", "button");
-        btn.setAttribute("tabindex", "0");
-        btn.setAttribute("aria-label", "Comments");
+        // Remove any legacy standalone button outside the merged pill group
+        bar.container.querySelectorAll(":scope > .tvtc-detail-comments-btn").forEach((el) => el.remove());
+
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tvtc-detail-pill-item tvtc-detail-comments-btn";
+        btn.setAttribute("aria-label", "Trakt Comments");
+        btn.setAttribute("data-imberio-tooltip", "Trakt Comments");
         btn.dataset.routeKey = route.key;
-        btn.innerHTML = `
-            <span class="tvtc-native-tip">Comments</span>
-            ${ICONS.commentsLip}
-        `;
+        btn.innerHTML = ICONS.commentsLip;
 
         const triggerOpen = (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (typeof window.__imberioHideTooltip === "function") window.__imberioHideTooltip();
             const cur = parseDetailRoute();
             if (cur) openDetailCommentsModal(cur);
         };
         btn.addEventListener("click", triggerOpen);
-        btn.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") triggerOpen(e);
-        });
 
-        // Place directly next to the Heart icon ([👍 ♡] -> [💬] -> [✓ Trakt Status] -> [🔗])
-        if (bar.anchorGroup && bar.anchorGroup.parentElement === bar.container) {
-            bar.anchorGroup.insertAdjacentElement("afterend", btn);
-        } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
-            bar.shareBtn.insertAdjacentElement("beforebegin", btn);
-        } else {
-            bar.container.appendChild(btn);
-        }
+        const statusBtn = pillGroup.querySelector(".tvtc-detail-status-btn");
+        if (statusBtn) pillGroup.insertBefore(btn, statusBtn);
+        else pillGroup.appendChild(btn);
         syncDetailStatusButton();
+    }
+
+    function ensureDetailTraktPillGroup(bar) {
+        let group = bar.container.querySelector(":scope > .tvtc-detail-pill-group");
+        const baseGroupClass = (bar.anchorGroup && bar.anchorGroup.className ? bar.anchorGroup.className : "").trim();
+        const expectedClass = baseGroupClass ? `${baseGroupClass} tvtc-detail-pill-group` : "tvtc-detail-pill-group tvtc-fallback-group";
+        if (!group) {
+            group = document.createElement("div");
+            group.setAttribute("role", "group");
+            group.className = expectedClass;
+            if (bar.anchorGroup && bar.anchorGroup.parentElement === bar.container) {
+                bar.anchorGroup.insertAdjacentElement("afterend", group);
+            } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
+                bar.shareBtn.insertAdjacentElement("beforebegin", group);
+            } else {
+                bar.container.appendChild(group);
+            }
+        } else if (group.className !== expectedClass) {
+            group.className = expectedClass;
+        }
+        return group;
+    }
+
+    let fallbackTooltipBound = false;
+    function ensureFallbackNativeTooltip() {
+        if (window.__imberioNativeTooltipReady || fallbackTooltipBound) return;
+        fallbackTooltipBound = true;
+        let activeEl = null;
+        const getTip = () => {
+            let el = document.getElementById("imberio-native-tooltip");
+            if (!el && document.body) {
+                el = document.createElement("div");
+                el.id = "imberio-native-tooltip";
+                el.setAttribute("role", "tooltip");
+                el.setAttribute("aria-hidden", "true");
+                document.body.appendChild(el);
+            }
+            return el;
+        };
+        const hide = () => {
+            activeEl = null;
+            const tip = document.getElementById("imberio-native-tooltip");
+            if (tip) tip.classList.remove("is-active");
+        };
+        const show = (target) => {
+            const label = (target.getAttribute("data-imberio-tooltip") || "").trim();
+            if (!label) { hide(); return; }
+            const tip = getTip();
+            if (!tip) return;
+            activeEl = target;
+            tip.textContent = label;
+            const r = target.getBoundingClientRect();
+            const tr = tip.getBoundingClientRect();
+            const top = Math.max(8, r.top - tr.height - 15);
+            const left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2));
+            tip.style.top = `${Math.round(top)}px`;
+            tip.style.left = `${Math.round(left)}px`;
+            tip.classList.add("is-active");
+        };
+        window.__imberioHideTooltip = hide;
+        window.__imberioRefreshTooltip = (el) => { if (activeEl && el === activeEl && activeEl.isConnected) show(activeEl); };
+        document.addEventListener("mouseover", (e) => {
+            const t = e.target instanceof Element ? e.target.closest("[data-imberio-tooltip]") : null;
+            if (t) show(t);
+        }, true);
+        document.addEventListener("mouseout", (e) => {
+            if (!activeEl) return;
+            const t = e.target instanceof Element ? e.target.closest("[data-imberio-tooltip]") : null;
+            if (t !== activeEl) return;
+            if (e.relatedTarget instanceof Node && activeEl.contains(e.relatedTarget)) return;
+            hide();
+        }, true);
+        document.addEventListener("mousedown", hide, true);
+        document.addEventListener("scroll", hide, true);
+        window.addEventListener("hashchange", hide);
     }
 
     // -------------------- Detail Page Native Trakt Status Button & Popover --------------------
@@ -10486,11 +14889,25 @@
         open: false,
         route: null,
         imdb: "",
+        rawId: "",
+        anchorEl: null,
         anchorRect: null,
+        anchorPoint: null,
+        posterMeta: null,
+        standalonePicker: false,
         busy: "",
         message: "",
         error: "",
         loading: false,
+        dateStep: "", // "" | "movie-watch" | "series-scope" | "complete" | "progress"
+        seasonsLoading: false,
+        seasonsList: [],
+        progressOpen: false,
+        progressSeason: 1,
+        progressEpisode: 1,
+        customDateOpen: false,
+        customDateVal: "",
+        customTimeVal: "20:00",
     };
 
     const STATUS_BTN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`;
@@ -10500,21 +14917,97 @@
         statusPopState.busy = "";
         statusPopState.error = "";
         statusPopState.message = "";
+        statusPopState.dateStep = "";
+        statusPopState.seasonsLoading = false;
+        statusPopState.seasonsList = [];
+        statusPopState.progressOpen = false;
+        statusPopState.progressSeason = 1;
+        statusPopState.progressEpisode = 1;
+        statusPopState.customDateOpen = false;
+        statusPopState.standalonePicker = false;
+        statusPopState.rawId = "";
+        statusPopState.anchorEl = null;
+        statusPopState.anchorRect = null;
+        statusPopState.anchorPoint = null;
+        statusPopState.posterMeta = null;
         if (statusPopHost) statusPopHost.classList.remove("is-open");
         if (statusPopShadow) statusPopShadow.innerHTML = "";
     }
 
+    let globalToastTimer = null;
+    function showGlobalTraktToast(message, type = "info", durationMs = 2800) {
+        ensureGlobalStyle();
+        let el = document.getElementById("tvtc-global-toast");
+        if (!el && document.body) {
+            el = document.createElement("div");
+            el.id = "tvtc-global-toast";
+            document.body.appendChild(el);
+        }
+        if (!el) return;
+        if (globalToastTimer) clearTimeout(globalToastTimer);
+        el.textContent = String(message || "");
+        el.className = type === "success" ? "is-success" : type === "error" ? "is-error" : "";
+        requestAnimationFrame(() => el.classList.add("is-show"));
+        globalToastTimer = setTimeout(() => {
+            el.classList.remove("is-show");
+        }, durationMs);
+    }
+
     function ensureStatusPopoverHost() {
+        ensureGlobalStyle();
         if (statusPopHost && statusPopShadow) return;
         statusPopHost = document.createElement("div");
         statusPopHost.id = "tvtc-status-popover-host";
         statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
         document.body.appendChild(statusPopHost);
 
+        document.addEventListener("mousedown", (e) => {
+            if (!statusPopState.open) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+            if (path.includes(statusPopHost)) return;
+            if (statusPopState.anchorEl && path.includes(statusPopState.anchorEl)) return;
+            closeDetailStatusPopover();
+        }, true);
+        window.addEventListener("wheel", (e) => {
+            if (!statusPopState.open) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+            if (path.includes(statusPopHost)) return;
+            closeDetailStatusPopover();
+        }, { passive: true, capture: true });
+        window.addEventListener("resize", () => {
+            if (statusPopState.open) renderDetailStatusPopover();
+        });
+        window.addEventListener("hashchange", () => {
+            if (statusPopState.open) closeDetailStatusPopover();
+        });
+
+        statusPopShadow.addEventListener("input", (e) => {
+            const t = e.target;
+            if (!(t instanceof HTMLInputElement)) return;
+            if (t.id === "sp-custom-date") statusPopState.customDateVal = t.value;
+            else if (t.id === "sp-custom-time") statusPopState.customTimeVal = t.value || "20:00";
+        });
+
+        statusPopShadow.addEventListener("change", (e) => {
+            const t = e.target;
+            if (!(t instanceof HTMLSelectElement)) return;
+            if (t.id === "sp-prog-season") {
+                const nextS = Number(t.value) || 1;
+                statusPopState.progressSeason = nextS;
+                const sObj = statusPopState.seasonsList.find((x) => x.number === nextS);
+                const lastEp = sObj && sObj.episodes.length ? sObj.episodes[sObj.episodes.length - 1].number : 1;
+                statusPopState.progressEpisode = lastEp;
+                renderDetailStatusPopover();
+            } else if (t.id === "sp-prog-episode") {
+                statusPopState.progressEpisode = Number(t.value) || 1;
+                renderDetailStatusPopover();
+            }
+        });
+
         statusPopShadow.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
-            if (target.classList.contains("sp-backdrop") || target.closest("[data-sp-close]")) {
+            if (target.closest("[data-sp-close]")) {
                 e.stopPropagation();
                 closeDetailStatusPopover();
                 return;
@@ -10526,52 +15019,222 @@
                 });
                 return;
             }
+            if (target.closest("[data-sp-date-back]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                if (statusPopState.dateStep === "complete" || statusPopState.dateStep === "progress") {
+                    statusPopState.dateStep = "series-scope";
+                    statusPopState.customDateOpen = false;
+                    statusPopState.error = "";
+                    renderDetailStatusPopover();
+                    return;
+                }
+                if (statusPopState.standalonePicker) {
+                    closeDetailStatusPopover();
+                    return;
+                }
+                statusPopState.dateStep = "";
+                statusPopState.customDateOpen = false;
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-scope-complete]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                statusPopState.dateStep = "complete";
+                statusPopState.customDateOpen = false;
+                statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-scope-progress]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                statusPopState.progressOpen = !statusPopState.progressOpen;
+                statusPopState.error = "";
+                if (statusPopState.progressOpen && !statusPopState.seasonsList.length && !statusPopState.seasonsLoading) {
+                    void loadSeasonsIntoStatusPopover();
+                }
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-progress-next]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                if (!statusPopState.seasonsList.length) {
+                    statusPopState.error = "Still loading episodes for this series…";
+                    renderDetailStatusPopover();
+                    return;
+                }
+                statusPopState.dateStep = "progress";
+                statusPopState.customDateOpen = false;
+                statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-toggle-custom-date]")) {
+                e.stopPropagation();
+                if (statusPopState.busy) return;
+                statusPopState.customDateOpen = !statusPopState.customDateOpen;
+                if (!statusPopState.customDateVal) statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                renderDetailStatusPopover();
+                return;
+            }
+
+            const logModeBtn = target.closest("[data-sp-log-mode]");
+            if (logModeBtn && statusPopState.dateStep && !statusPopState.busy) {
+                e.stopPropagation();
+                const mode = String(logModeBtn.getAttribute("data-sp-log-mode") || "now");
+                let imdb = statusPopState.imdb;
+                const rawId = statusPopState.rawId || imdb;
+                const routeSnap = statusPopState.route;
+                if (!imdb && !rawId) return;
+
+                let watchedAtValue = mode;
+                let suffix =
+                    mode === "released"
+                        ? (statusPopState.dateStep === "complete" ? "Air dates" : "Release date")
+                        : mode === "unknown"
+                          ? "Unknown date"
+                          : "Just now";
+
+                if (mode === "custom") {
+                    const dateInput = statusPopShadow.getElementById("sp-custom-date");
+                    const timeInput = statusPopShadow.getElementById("sp-custom-time");
+                    const dStr = (dateInput && "value" in dateInput ? dateInput.value : statusPopState.customDateVal || "").trim();
+                    const tStr = (timeInput && "value" in timeInput ? timeInput.value : statusPopState.customTimeVal || "20:00").trim() || "20:00";
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+                        statusPopState.error = "Pick a valid watch date first.";
+                        renderDetailStatusPopover();
+                        return;
+                    }
+                    const [yy, mm, dd] = dStr.split("-").map(Number);
+                    const [hh, min] = tStr.split(":").map((v) => Number(v) || 0);
+                    const dt = new Date(yy, mm - 1, dd, hh, min, 0, 0);
+                    if (Number.isNaN(dt.getTime())) {
+                        statusPopState.error = "Invalid date or time selected.";
+                        renderDetailStatusPopover();
+                        return;
+                    }
+                    if (dt.getTime() > Date.now() + 60 * 1000) {
+                        statusPopState.error = "Watch date cannot be in the future.";
+                        renderDetailStatusPopover();
+                        return;
+                    }
+                    watchedAtValue = dt.toISOString();
+                    suffix = dStr;
+                }
+
+                const stepAction = statusPopState.dateStep;
+                const targetSeason = statusPopState.progressSeason;
+                const targetEpisode = statusPopState.progressEpisode;
+                const mediaType = stepAction === "complete" || stepAction === "progress" ? "series" : "movie";
+                const metaHint = { ...(statusPopState.posterMeta || {}), rawId: rawId || imdb };
+                const titlePrefix = metaHint?.title ? `${metaHint.title} · ` : "";
+
+                // Close popup IMMEDIATELY so scrolling & browsing stay 100% responsive
+                closeDetailStatusPopover();
+                // Sync Stremio right away for full-watch actions so Eye icon & checkmarks respond instantaneously
+                if (stepAction !== "progress") {
+                    void syncStremioWatchedState(rawId || imdb, mediaType, true, metaHint);
+                }
+                showGlobalTraktToast(`${titlePrefix}Syncing to Trakt & Stremio (${suffix})…`, "info", 2200);
+
+                try {
+                    if (!imdb) {
+                        const tmdbMatch = String(rawId || "").match(/^tmdb:(\d+)$/i);
+                        imdb = await resolveDetailTraktId({
+                            type: mediaType,
+                            rawId,
+                            imdb: "",
+                            tmdbId: routeSnap?.tmdbId || (tmdbMatch ? tmdbMatch[1] : ""),
+                            title: metaHint.title || "",
+                        }).catch(() => "");
+                    }
+                    if (!imdb) {
+                        showGlobalTraktToast(`${titlePrefix}Marked in Stremio (not matched on Trakt)`, "info", 3200);
+                        return;
+                    }
+                    if (stepAction === "complete") {
+                        const count = await traktMarkShowCompleted(imdb, watchedAtValue, metaHint);
+                        showGlobalTraktToast(`${titlePrefix}Marked ${count} episodes watched (${suffix})`, "success", 3200);
+                    } else if (stepAction === "progress") {
+                        const res = await traktMarkShowProgress(imdb, targetSeason, targetEpisode, watchedAtValue, metaHint);
+                        const sPad = String(targetSeason).padStart(2, "0");
+                        const ePad = String(targetEpisode).padStart(2, "0");
+                        showGlobalTraktToast(
+                            `${titlePrefix}Marked up to S${sPad}E${ePad} (${res.markedCount} eps · ${suffix})`,
+                            "success",
+                            3400
+                        );
+                    } else {
+                        await traktToggleMovieWatched(imdb, true, watchedAtValue, metaHint);
+                        showGlobalTraktToast(`${titlePrefix}Marked watched on Trakt & Stremio (${suffix})`, "success", 2800);
+                    }
+                } catch (err) {
+                    showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3800);
+                } finally {
+                    syncDetailStatusButton();
+                }
+                return;
+            }
+
             const actBtn = target.closest("[data-sp-action]");
             if (!actBtn || statusPopState.busy) return;
             e.stopPropagation();
             const action = actBtn.getAttribute("data-sp-action");
             const imdb = statusPopState.imdb;
+            const mediaType = statusPopState.route?.type || "series";
             if (!imdb) return;
 
-            statusPopState.busy = action;
-            statusPopState.error = "";
-            statusPopState.message = "";
-            renderDetailStatusPopover();
+            if (action === "movie-watch" || action === "complete") {
+                statusPopState.dateStep = action === "complete" ? "series-scope" : "movie-watch";
+                statusPopState.progressOpen = false;
+                statusPopState.customDateOpen = false;
+                statusPopState.customDateVal = toLocalYMD(new Date());
+                statusPopState.error = "";
+                statusPopState.message = "";
+                if (action === "complete") void loadSeasonsIntoStatusPopover();
+                renderDetailStatusPopover();
+                return;
+            }
+
+            // Close immediately on one-click status actions too so scrolling is never locked
+            closeDetailStatusPopover();
+            showGlobalTraktToast("Updating Trakt…", "info", 1800);
 
             try {
                 if (action === "watchlist-add") {
-                    await traktToggleWatchlist(imdb, statusPopState.route?.type || "series", true);
-                    statusPopState.message =
-                        statusPopState.route?.type === "movie"
-                            ? "Added to Watchlist on Trakt"
-                            : "Added to Watchlist · Upcoming episodes will appear in Calendar";
+                    await traktToggleWatchlist(imdb, mediaType, true);
+                    showGlobalTraktToast(
+                        mediaType === "movie"
+                            ? "Added to Trakt Watchlist"
+                            : "Added to Watchlist · Upcoming episodes synced",
+                        "success"
+                    );
                 } else if (action === "watchlist-remove") {
-                    await traktToggleWatchlist(imdb, statusPopState.route?.type || "series", false);
-                    statusPopState.message = "Removed from Trakt Watchlist";
+                    await traktToggleWatchlist(imdb, mediaType, false);
+                    showGlobalTraktToast("Removed from Trakt Watchlist", "info");
                 } else if (action === "resume") {
                     await traktResumeShow(imdb);
-                    statusPopState.message = "Moved to Continue Watching on Trakt";
-                } else if (action === "complete") {
-                    const count = await traktMarkShowCompleted(imdb);
-                    statusPopState.message = `Marked ${count} aired episodes watched (100%)`;
+                    showGlobalTraktToast("Moved to Continue Watching on Trakt", "success");
                 } else if (action === "drop") {
                     await traktDropShow(imdb);
-                    statusPopState.message = "Moved to Dropped Shows on Trakt";
+                    showGlobalTraktToast("Moved to Dropped Shows on Trakt", "info");
                 } else if (action === "unwatch") {
                     await traktMarkShowUnwatched(imdb);
-                    statusPopState.message = "Removed from Trakt watch history";
-                } else if (action === "movie-watch") {
-                    await traktToggleMovieWatched(imdb, true);
-                    statusPopState.message = "Marked movie watched on Trakt";
+                    showGlobalTraktToast("Removed from Trakt watch history", "info");
                 } else if (action === "movie-unwatch") {
                     await traktToggleMovieWatched(imdb, false);
-                    statusPopState.message = "Removed movie from Trakt history";
+                    showGlobalTraktToast("Removed movie from Trakt history", "info");
                 }
             } catch (err) {
-                statusPopState.error = err?.message || "Trakt action failed";
+                showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3600);
             } finally {
-                statusPopState.busy = "";
-                renderDetailStatusPopover();
                 syncDetailStatusButton();
             }
         });
@@ -10580,14 +15243,15 @@
     function renderDetailStatusPopover() {
         if (!statusPopShadow || !statusPopState.open || !statusPopState.route) return;
         const r = statusPopState.route;
-        const rect = statusPopState.anchorRect;
+        const rect =
+            statusPopState.anchorEl && statusPopState.anchorEl.isConnected
+                ? statusPopState.anchorEl.getBoundingClientRect()
+                : statusPopState.anchorRect;
         const connected = isTraktConnected();
         const st = getCachedTraktTitleStatus(statusPopState.imdb || r.imdb, r.type);
 
-        const popW = 290;
-        let left = rect ? rect.left + rect.width / 2 - popW / 2 : window.innerWidth / 2 - popW / 2;
-        left = Math.max(16, Math.min(window.innerWidth - popW - 16, left));
-        const bottom = rect ? Math.max(16, window.innerHeight - rect.top + 12) : 90;
+        const popW = statusPopState.dateStep ? 314 : 290;
+        const pt = statusPopState.anchorPoint;
 
         const pillColor =
             st.kind === "done"
@@ -10601,6 +15265,14 @@
                       : { bg: "rgba(255,255,255,0.06)", bd: "rgba(255,255,255,0.12)", fg: "rgba(255,255,255,0.72)" };
 
         const busy = Boolean(statusPopState.busy);
+        const todayYmd = toLocalYMD(new Date());
+        const isScopeStep = Boolean(statusPopState.dateStep === "series-scope" && connected);
+        const isDateStep = Boolean(
+            (statusPopState.dateStep === "movie-watch" ||
+                statusPopState.dateStep === "complete" ||
+                statusPopState.dateStep === "progress") &&
+                connected
+        );
         const wlAction = st.inWatchlist ? "watchlist-remove" : "watchlist-add";
         const wlLabel =
             statusPopState.busy === "watchlist-add"
@@ -10615,14 +15287,136 @@
                     <span class="sp-dot" style="background:#38bdf8"></span>
                     <span>${wlLabel}</span>
                 </button>`;
+
+        let scopeHtml = "";
+        if (isScopeStep) {
+            const seasons = statusPopState.seasonsList || [];
+            const totalAiredEps = seasons.reduce((acc, s) => acc + s.episodes.length, 0);
+            const selSeason = seasons.find((s) => s.number === statusPopState.progressSeason) || seasons[0] || null;
+            const selEps = selSeason ? selSeason.episodes : [];
+            let upToCount = 0;
+            if (selSeason) {
+                for (const s of seasons) {
+                    if (s.number < selSeason.number) upToCount += s.episodes.length;
+                    else if (s.number === selSeason.number) {
+                        upToCount += s.episodes.filter((ep) => ep.number <= statusPopState.progressEpisode).length;
+                    }
+                }
+            }
+            const sPad = String(statusPopState.progressSeason || 1).padStart(2, "0");
+            const ePad = String(statusPopState.progressEpisode || 1).padStart(2, "0");
+
+            scopeHtml = `
+                <button type="button" class="sp-act sp-date-opt" data-sp-scope-complete="1" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#34d399"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">Watched Entire Series (100%)</span>
+                        <span class="sp-opt-sub">${totalAiredEps > 0 ? `All ${totalAiredEps} aired episodes across ${seasons.length} ${seasons.length === 1 ? "season" : "seasons"}` : "Mark every aired episode completed"}</span>
+                    </span>
+                    <span class="sp-chev">›</span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt ${statusPopState.progressOpen ? "is-current" : ""}" data-sp-scope-progress="1" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#a78bfa"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">Watched Up To Episode…</span>
+                        <span class="sp-opt-sub">Pick the Season &amp; Episode you reached</span>
+                    </span>
+                    <span class="sp-chev">${statusPopState.progressOpen ? "⌄" : "›"}</span>
+                </button>
+                ${
+                    statusPopState.progressOpen
+                        ? `<div class="sp-custom-box">
+                            ${
+                                statusPopState.seasonsLoading
+                                    ? `<div class="sp-opt-sub" style="padding:4px 2px;">Loading seasons &amp; episodes…</div>`
+                                    : seasons.length
+                                      ? `<div class="sp-prog-grid">
+                                            <label class="sp-prog-lbl">
+                                                <span>Season</span>
+                                                <select id="sp-prog-season" class="sp-select">
+                                                    ${seasons
+                                                        .map(
+                                                            (s) =>
+                                                                `<option value="${s.number}" ${s.number === statusPopState.progressSeason ? "selected" : ""}>Season ${s.number} (${s.episodes.length} eps)</option>`
+                                                        )
+                                                        .join("")}
+                                                </select>
+                                            </label>
+                                            <label class="sp-prog-lbl">
+                                                <span>Up to Episode</span>
+                                                <select id="sp-prog-episode" class="sp-select">
+                                                    ${selEps
+                                                        .map(
+                                                            (ep) =>
+                                                                `<option value="${ep.number}" ${ep.number === statusPopState.progressEpisode ? "selected" : ""}>E${ep.number}${ep.title ? ` · ${escapeHtml(ep.title.slice(0, 26))}` : ""}</option>`
+                                                        )
+                                                        .join("")}
+                                                </select>
+                                            </label>
+                                        </div>
+                                        <div class="sp-prog-summary">Marks S01E01 → S${sPad}E${ePad} (${upToCount} of ${totalAiredEps} eps)</div>
+                                        <button type="button" class="sp-act primary" data-sp-progress-next="1" ${busy ? "disabled" : ""}>Continue to Watch Date ›</button>`
+                                      : `<div class="sp-opt-sub" style="padding:4px 2px;">Could not load episodes for this series.</div>`
+                            }
+                        </div>`
+                        : ""
+                }
+            `;
+        }
+
         const actionsHtml = !connected
             ? `<button type="button" class="sp-act primary" data-sp-connect="1">Connect Trakt Account</button>`
+            : isScopeStep
+              ? scopeHtml
+              : isDateStep
+              ? `
+                <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="now" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#34d399"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">${statusPopState.busy === "log:now" ? "Logging…" : "Just Now"}</span>
+                        <span class="sp-opt-sub">Logs to Recently Logged right now</span>
+                    </span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="released" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#a78bfa"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">${statusPopState.busy === "log:released" ? "Logging…" : "Release Date"}</span>
+                        <span class="sp-opt-sub">${statusPopState.dateStep === "complete" || statusPopState.dateStep === "progress" ? "Uses each episode's original air date" : "Uses the movie's release date"}</span>
+                    </span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt" data-sp-log-mode="unknown" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#fbbf24"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">${statusPopState.busy === "log:unknown" ? "Logging…" : "Unknown Date"}</span>
+                        <span class="sp-opt-sub">Marks watched without adding to recent feed</span>
+                    </span>
+                </button>
+                <button type="button" class="sp-act sp-date-opt ${statusPopState.customDateOpen ? "is-current" : ""}" data-sp-toggle-custom-date="1" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#38bdf8"></span>
+                    <span class="sp-opt-txt">
+                        <span class="sp-opt-main">Specific Date…</span>
+                        <span class="sp-opt-sub">Pick an exact past date &amp; time</span>
+                    </span>
+                </button>
+                ${
+                    statusPopState.customDateOpen
+                        ? `<div class="sp-custom-box">
+                            <div class="sp-custom-inputs">
+                                <input id="sp-custom-date" class="sp-date-input" type="date" max="${escapeHtml(todayYmd)}" value="${escapeHtml(statusPopState.customDateVal || todayYmd)}" />
+                                <input id="sp-custom-time" class="sp-date-input sp-time-input" type="time" value="${escapeHtml(statusPopState.customTimeVal || "20:00")}" />
+                            </div>
+                            <button type="button" class="sp-act primary" data-sp-log-mode="custom" ${busy ? "disabled" : ""}>${statusPopState.busy === "log:custom" ? "Logging…" : "Log on Selected Date"}</button>
+                        </div>`
+                        : ""
+                }
+              `
             : r.type === "movie"
               ? `
                 ${wlBtnHtml}
                 <button type="button" class="sp-act ${st.watched ? "is-current" : ""}" data-sp-action="movie-watch" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#34d399"></span>
-                    <span>${statusPopState.busy === "movie-watch" ? "Syncing…" : "Mark Watched on Trakt"}</span>
+                    <span class="sp-act-grow">Mark Watched on Trakt</span>
+                    <span class="sp-chev">›</span>
                 </button>
                 <button type="button" class="sp-act" data-sp-action="movie-unwatch" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#9ca3af"></span>
@@ -10637,7 +15431,8 @@
                 </button>
                 <button type="button" class="sp-act ${st.kind === "done" ? "is-current" : ""}" data-sp-action="complete" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#34d399"></span>
-                    <span>${statusPopState.busy === "complete" ? "Marking 100%…" : "Mark Completed (100%)"}</span>
+                    <span class="sp-act-grow">Mark Completed (100%)</span>
+                    <span class="sp-chev">›</span>
                 </button>
                 <button type="button" class="sp-act ${st.kind === "dropped" ? "is-current" : ""}" data-sp-action="drop" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#fb7185"></span>
@@ -10649,29 +15444,46 @@
                 </button>
               `;
 
+        const standaloneTitle = statusPopState.standalonePicker && statusPopState.posterMeta?.title
+            ? `<div class="sp-sub-title">${escapeHtml(statusPopState.posterMeta.title)}</div>`
+            : "";
+
         statusPopShadow.innerHTML = `
             <style>
-                :host { all: initial; font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif; color: #f4f4f8; }
+                :host { all: initial; font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif; color: #f4f4f8; pointer-events: none; }
                 *, *::before, *::after { box-sizing: border-box; }
-                .sp-backdrop { position: fixed; inset: 0; background: transparent; }
-                @keyframes spIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+                @keyframes spIn { from { opacity: 0; transform: translateY(4px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
                 .sp-card {
                     position: fixed;
-                    left: ${Math.round(left)}px;
-                    bottom: ${Math.round(bottom)}px;
+                    left: 14px;
+                    top: 14px;
                     width: ${popW}px;
+                    max-width: calc(100vw - 28px);
+                    max-height: calc(100vh - 28px);
+                    overflow-y: auto;
+                    pointer-events: auto;
                     border-radius: 16px;
-                    background: radial-gradient(280px 120px at 0% 0%, rgba(123, 91, 245, 0.16), transparent 70%), #121022;
-                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    background: radial-gradient(280px 120px at 0% 0%, rgba(123, 91, 245, 0.16), transparent 70%), rgba(18, 16, 34, 0.94);
+                    backdrop-filter: blur(22px) saturate(160%);
+                    -webkit-backdrop-filter: blur(22px) saturate(160%);
+                    border: 1px solid rgba(164, 128, 242, 0.34);
                     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
                     padding: 14px;
                     display: flex;
                     flex-direction: column;
                     gap: 10px;
-                    animation: spIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+                    animation: spIn 120ms cubic-bezier(0.16, 1, 0.3, 1);
                 }
                 .sp-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+                .sp-hd-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+                .sp-back {
+                    height: 24px; padding: 0 8px; border-radius: 999px; border: 0;
+                    background: rgba(255,255,255,0.08); color: #e2e8f0; cursor: pointer;
+                    font-size: 11.5px; font-weight: 700; font-family: inherit;
+                }
+                .sp-back:hover { background: rgba(139,92,246,0.3); color: #fff; }
                 .sp-title { font-size: 13px; font-weight: 700; color: #fff; }
+                .sp-sub-title { font-size: 11.5px; font-weight: 600; color: #c4b5fd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -4px; }
                 .sp-x { width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(255,255,255,0.06); color: #cbd5e1; cursor: pointer; display: grid; place-items: center; font-size: 12px; }
                 .sp-x:hover { background: rgba(255,255,255,0.14); color: #fff; }
                 .sp-pill {
@@ -10681,7 +15493,7 @@
                 }
                 .sp-list { display: flex; flex-direction: column; gap: 6px; }
                 .sp-act {
-                    width: 100%; height: 36px; padding: 0 12px; border-radius: 10px;
+                    width: 100%; min-height: 36px; padding: 7px 12px; border-radius: 10px;
                     border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.04);
                     color: #f3f4f6; font-size: 12.5px; font-weight: 600; font-family: inherit;
                     display: flex; align-items: center; gap: 9px; cursor: pointer; text-align: left;
@@ -10692,23 +15504,82 @@
                 .sp-act.subtle { color: rgba(255,255,255,0.68); }
                 .sp-act.primary { justify-content: center; background: #7b5bf5; border-color: #8b6df7; color: #fff; }
                 .sp-act:disabled { opacity: 0.55; cursor: default; }
+                .sp-act-grow { flex: 1; }
+                .sp-chev { opacity: 0.55; font-size: 15px; line-height: 1; }
+                .sp-date-opt { padding: 8px 12px; }
+                .sp-opt-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+                .sp-opt-main { font-size: 12.5px; font-weight: 700; color: #fff; line-height: 1.25; }
+                .sp-opt-sub { font-size: 11px; font-weight: 500; color: rgba(255,255,255,0.55); line-height: 1.25; }
+                .sp-custom-box {
+                    display: flex; flex-direction: column; gap: 8px; padding: 9px;
+                    border-radius: 11px; background: rgba(255,255,255,0.035); border: 1px solid rgba(167,139,250,0.28);
+                }
+                .sp-custom-inputs { display: flex; gap: 6px; }
+                .sp-date-input {
+                    flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 999px;
+                    border: 1px solid rgba(255,255,255,0.14); background: rgba(10,8,22,0.72);
+                    color: #fff; font-size: 12px; font-family: inherit; outline: none; color-scheme: dark;
+                }
+                .sp-date-input:focus { border-color: #a78bfa; }
+                .sp-time-input { flex: 0 0 98px; }
+                .sp-prog-grid { display: flex; flex-direction: column; gap: 7px; }
+                .sp-prog-lbl { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.62); }
+                .sp-select {
+                    width: 100%; height: 34px; padding: 0 10px; border-radius: 10px;
+                    border: 1px solid rgba(255,255,255,0.14); background: rgba(10,8,22,0.85);
+                    color: #fff; font-size: 12.5px; font-family: inherit; outline: none; cursor: pointer;
+                }
+                .sp-select:focus { border-color: #a78bfa; }
+                .sp-prog-summary {
+                    font-size: 11.5px; font-weight: 600; color: #c4b5fd;
+                    padding: 4px 2px 2px;
+                }
                 .sp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
                 .sp-msg { font-size: 11.5px; color: #6ee7b7; padding: 6px 9px; border-radius: 8px; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.3); }
                 .sp-err { font-size: 11.5px; color: #fecaca; padding: 6px 9px; border-radius: 8px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); }
             </style>
-            <div class="sp-backdrop">
-                <div class="sp-card">
-                    <div class="sp-hd">
-                        <span class="sp-title">Trakt Status</span>
-                        <button type="button" class="sp-x" data-sp-close="1">✕</button>
+            <div class="sp-card">
+                <div class="sp-hd">
+                    <div class="sp-hd-left">
+                        ${(isDateStep && (!statusPopState.standalonePicker || statusPopState.dateStep === "complete" || statusPopState.dateStep === "progress")) || (isScopeStep && !statusPopState.standalonePicker) ? `<button type="button" class="sp-back" data-sp-date-back="1">← Back</button>` : ""}
+                        <span class="sp-title">${isScopeStep ? "How much did you watch?" : isDateStep ? (statusPopState.dateStep === "progress" ? `When? (S${String(statusPopState.progressSeason).padStart(2, "0")}E${String(statusPopState.progressEpisode).padStart(2, "0")})` : "When did you watch it?") : "Trakt Status"}</span>
                     </div>
-                    <div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>
-                    ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
-                    ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
-                    <div class="sp-list">${actionsHtml}</div>
+                    <button type="button" class="sp-x" data-sp-close="1" data-close="1">✕</button>
                 </div>
+                ${standaloneTitle}
+                ${isDateStep || isScopeStep ? "" : `<div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>`}
+                ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
+                ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
+                <div class="sp-list">${actionsHtml}</div>
             </div>
         `;
+
+        // Measure unscaled layout size and clamp strictly inside the viewport
+        const card = statusPopShadow.querySelector(".sp-card");
+        if (card instanceof HTMLElement) {
+            const cw = card.offsetWidth || card.getBoundingClientRect().width || popW;
+            const ch = card.offsetHeight || card.getBoundingClientRect().height || 240;
+            const pad = 14;
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            let x = pt
+                ? pt.x
+                : rect
+                  ? rect.left + rect.width / 2 - cw / 2
+                  : (vw - cw) / 2;
+            let y;
+            if (pt) {
+                y = pt.y + ch + pad <= vh ? pt.y : pt.y - ch;
+            } else if (rect) {
+                y = rect.top - ch - 10 >= pad ? rect.top - ch - 10 : rect.bottom + 10;
+            } else {
+                y = (vh - ch) / 2;
+            }
+            x = Math.max(pad, Math.min(vw - cw - pad, x));
+            y = Math.max(pad, Math.min(vh - ch - pad, y));
+            card.style.left = `${Math.round(x)}px`;
+            card.style.top = `${Math.round(y)}px`;
+        }
     }
 
     async function openDetailStatusPopover(route, anchorBtn) {
@@ -10716,10 +15587,20 @@
         statusPopState.open = true;
         statusPopState.route = route;
         statusPopState.imdb = route.imdb || "";
+        statusPopState.rawId = route.rawId || route.imdb || "";
+        statusPopState.anchorEl = anchorBtn;
         statusPopState.anchorRect = anchorBtn.getBoundingClientRect();
         statusPopState.busy = "";
         statusPopState.message = "";
         statusPopState.error = "";
+        statusPopState.dateStep = "";
+        statusPopState.customDateOpen = false;
+        statusPopState.standalonePicker = false;
+        statusPopState.rawId = "";
+        statusPopState.anchorEl = null;
+        statusPopState.anchorRect = null;
+        statusPopState.anchorPoint = null;
+        statusPopState.posterMeta = null;
         statusPopState.loading = isTraktConnected();
         statusPopHost.classList.add("is-open");
         renderDetailStatusPopover();
@@ -10738,40 +15619,622 @@
         }
     }
 
+    async function loadSeasonsIntoStatusPopover() {
+        const imdb = statusPopState.imdb;
+        const rawId = statusPopState.rawId || imdb;
+        const routeSnap = statusPopState.route;
+        if (!imdb && !rawId) return;
+        statusPopState.seasonsLoading = true;
+        renderDetailStatusPopover();
+        try {
+            let resolvedImdb = imdb;
+            if (!resolvedImdb && routeSnap) {
+                resolvedImdb = await resolveDetailTraktId({
+                    type: "series",
+                    rawId,
+                    imdb: "",
+                    tmdbId: routeSnap.tmdbId || "",
+                    title: statusPopState.posterMeta?.title || "",
+                }).catch(() => "");
+                if (resolvedImdb && statusPopState.open) statusPopState.imdb = resolvedImdb;
+            }
+            const seasons = await fetchShowSeasonsForPicker(resolvedImdb || "", rawId);
+            if (!statusPopState.open) return;
+            statusPopState.seasonsList = seasons;
+            if (seasons.length) {
+                statusPopState.progressSeason = seasons[0].number;
+                statusPopState.progressEpisode = seasons[0].episodes[seasons[0].episodes.length - 1]?.number || 1;
+            }
+        } finally {
+            statusPopState.seasonsLoading = false;
+            if (statusPopState.open) renderDetailStatusPopover();
+        }
+    }
+
+    // Bridge for iMBerio Right-Click Poster Menu & Native Eye Button -> Trakt + Stremio Watch Date Picker
+    window.TVTimeCalendarTraktDatePicker = {
+        isConnected: () => isTraktConnected(),
+        isTitleWatched: (imdb, type) => {
+            if (!imdb || !isTraktConnected()) return false;
+            const st = getCachedTraktTitleStatus(imdb, type === "movie" ? "movie" : "series");
+            return Boolean(st.watched || st.kind === "done");
+        },
+        openWatchPicker: (opts) => {
+            if (!opts || (!opts.imdb && !opts.rawId) || !isTraktConnected()) return false;
+            const mediaType = opts.type === "movie" ? "movie" : "series";
+            const rawId = String(opts.rawId || opts.imdb || "").trim();
+            const imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim();
+            const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+            ensureStatusPopoverHost();
+            statusPopState.open = true;
+            statusPopState.route = {
+                key: `${mediaType}:${rawId}`,
+                type: mediaType,
+                rawId,
+                imdb,
+                tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+            };
+            statusPopState.imdb = imdb;
+            statusPopState.rawId = rawId;
+            if (opts.anchorEl instanceof HTMLElement && opts.anchorEl.isConnected) {
+                statusPopState.anchorEl = opts.anchorEl;
+                statusPopState.anchorRect = opts.anchorEl.getBoundingClientRect();
+                statusPopState.anchorPoint = null;
+            } else {
+                statusPopState.anchorEl = null;
+                statusPopState.anchorRect = null;
+                statusPopState.anchorPoint = {
+                    x: Number.isFinite(opts.x) ? opts.x : window.innerWidth / 2 - 157,
+                    y: Number.isFinite(opts.y) ? opts.y : window.innerHeight / 2 - 140,
+                };
+            }
+            statusPopState.posterMeta = {
+                title: String(opts.title || ""),
+                poster: String(opts.poster || ""),
+                rawId,
+            };
+            statusPopState.standalonePicker = true;
+            statusPopState.dateStep = mediaType === "movie" ? "movie-watch" : "series-scope";
+            statusPopState.seasonsList = [];
+            statusPopState.seasonsLoading = false;
+            statusPopState.progressOpen = false;
+            statusPopState.progressSeason = 1;
+            statusPopState.progressEpisode = 1;
+            statusPopState.customDateOpen = false;
+            statusPopState.customDateVal = toLocalYMD(new Date());
+            statusPopState.busy = "";
+            statusPopState.message = "";
+            statusPopState.error = "";
+            statusPopState.loading = false;
+            statusPopHost.classList.add("is-open");
+            if (mediaType === "series") {
+                void loadSeasonsIntoStatusPopover();
+            }
+            renderDetailStatusPopover();
+            return true;
+        },
+        unwatchTitle: async (opts) => {
+            if (!opts || (!opts.imdb && !opts.rawId) || !isTraktConnected()) return false;
+            const mediaType = opts.type === "movie" ? "movie" : "series";
+            const rawId = String(opts.rawId || opts.imdb || "").trim();
+            const metaHint = { title: String(opts.title || ""), poster: String(opts.poster || ""), rawId };
+            void syncStremioWatchedState(rawId, mediaType, false, metaHint);
+            let imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim();
+            if (!imdb) {
+                const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+                imdb = await resolveDetailTraktId({
+                    type: mediaType,
+                    rawId,
+                    imdb: "",
+                    tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+                    title: metaHint.title,
+                }).catch(() => "");
+            }
+            if (!imdb) return true;
+            if (mediaType === "movie") {
+                await traktToggleMovieWatched(imdb, false, "now", metaHint);
+            } else {
+                await traktMarkShowUnwatched(imdb, metaHint);
+            }
+            return true;
+        },
+    };
+
+    // Bridge for iMBerio Right-Click Poster Menu -> "Add to Tier" submenu
+    window.TVTimeCalendarTierBridge = {
+        getTiersForTitle: (imdb, type) => {
+            const mediaType = type === "movie" ? "movie" : "series";
+            const normImdb = String(imdb || "").trim().toLowerCase();
+            return customLists.map((l) => {
+                const items = Array.isArray(l.items) ? l.items : [];
+                const hasItem = Boolean(
+                    normImdb && items.some((x) => String(x.imdb || "").toLowerCase() === normImdb && x.type === mediaType)
+                );
+                return {
+                    id: l.id,
+                    name: l.name,
+                    kind: l.kind === "tier" ? "tier" : "custom",
+                    tier: l.tier || "",
+                    color: l.color || "#8b5cf6",
+                    count: items.length,
+                    hasItem,
+                };
+            });
+        },
+        createDefaultTiers: (imdb, type) => {
+            const presets = ["S", "A", "B", "C"];
+            let added = 0;
+            for (const tier of presets) {
+                if (customLists.some((l) => l.kind === "tier" && l.tier === tier)) continue;
+                customLists.push({
+                    id: `lst_${Date.now()}_${tier.toLowerCase()}_${Math.random().toString(36).slice(2, 5)}`,
+                    name: `${tier}-Tier`,
+                    kind: "tier",
+                    tier,
+                    color: TIER_COLORS[tier] || "#8b5cf6",
+                    items: [],
+                });
+                added++;
+            }
+            if (added > 0) {
+                saveCustomLists();
+                render();
+            }
+            return window.TVTimeCalendarTierBridge.getTiersForTitle(imdb, type);
+        },
+        toggleItemInTier: async (opts) => {
+            if (!opts || !opts.listId) return { ok: false, error: "Missing tier list" };
+            const list = customLists.find((l) => l.id === opts.listId);
+            if (!list) return { ok: false, error: "Tier list not found" };
+            const mediaType = opts.type === "movie" ? "movie" : "series";
+            const rawId = String(opts.rawId || opts.imdb || "").trim();
+            let imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim().toLowerCase();
+
+            if (!/^tt\d+$/i.test(imdb)) {
+                const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+                if (isTraktConnected()) {
+                    const resolved = await resolveDetailTraktId({
+                        type: mediaType,
+                        rawId,
+                        imdb: "",
+                        tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+                        title: String(opts.title || ""),
+                    }).catch(() => "");
+                    if (/^tt\d+$/i.test(resolved)) imdb = resolved.toLowerCase();
+                }
+                if (!/^tt\d+$/i.test(imdb) && opts.title) {
+                    try {
+                        const r = await fetch(
+                            `https://v3-cinemeta.strem.io/catalog/${mediaType}/top/search=${encodeURIComponent(String(opts.title))}.json`
+                        );
+                        if (r.ok) {
+                            const j = await r.json();
+                            const hit = Array.isArray(j?.metas) ? j.metas.find((m) => m && /^tt\d+$/i.test(String(m.id || ""))) : null;
+                            if (hit?.id) imdb = String(hit.id).toLowerCase();
+                        }
+                    } catch {}
+                }
+            }
+            if (!/^tt\d+$/i.test(imdb)) {
+                return { ok: false, error: "Could not match IMDb ID for this title" };
+            }
+
+            if (!Array.isArray(list.items)) list.items = [];
+            const existingIdx = list.items.findIndex(
+                (x) => String(x.imdb || "").toLowerCase() === imdb && x.type === mediaType
+            );
+            let added = false;
+            if (existingIdx !== -1) {
+                list.items.splice(existingIdx, 1);
+                added = false;
+            } else {
+                const poster =
+                    typeof opts.poster === "string" && /^https?:\/\//i.test(opts.poster)
+                        ? opts.poster.slice(0, 320)
+                        : `https://images.metahub.space/poster/small/${imdb}/img`;
+                const inferredCat = getTierItemCategory({ imdb, type: mediaType });
+                list.items.push({
+                    imdb,
+                    type: mediaType,
+                    category: inferredCat === "anime" || inferredCat === "cartoon" ? inferredCat : "",
+                    title: String(opts.title || imdb).slice(0, 120),
+                    year: "",
+                    poster,
+                });
+                added = true;
+                void hydrateMissingTierCategories([list], false);
+            }
+            saveCustomLists();
+            render();
+            return {
+                ok: true,
+                added,
+                imdb,
+                listId: list.id,
+                listName: list.name,
+                tier: list.tier || "",
+                count: list.items.length,
+            };
+        },
+    };
+
+    // Unified One-Button Interception for Stremio's Native "Mark as watched" triggers:
+    // 1. Native Eye ToggleButton on Detail pages & Discover MetaPreview pane
+    // 2. Native 3-dot ActionMenu "Mark as watched" / "Mark as unwatched" menuitem on posters
+    let nativeWatchedInterceptBound = false;
+    let lastTouchedMetaCard = null;
+
+    function toElement(target) {
+        if (target instanceof Element) return target;
+        if (target instanceof Node) return target.parentElement;
+        return null;
+    }
+
+    function extractCardInfoFromMetaItem(container) {
+        if (!(container instanceof Element)) return null;
+        const link = container.querySelector('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+        const href = link ? link.getAttribute("href") || "" : "";
+        const hashIdx = href.indexOf("#/");
+        const hashPart = hashIdx >= 0 ? href.slice(hashIdx) : href;
+        const m = hashPart.match(/^#\/(?:detail|metadetails)\/(movie|series)\/([^/?#]+)/i);
+        if (!m || !m[1] || !m[2]) return null;
+        const type = m[1].toLowerCase() === "series" ? "series" : "movie";
+        let rawId = m[2];
+        try { rawId = decodeURIComponent(rawId); } catch {}
+        const imdbMatch = rawId.match(/(tt\d{6,9})/i);
+        const img = container.querySelector("img");
+        const titleEl = container.querySelector('[class*="title-label-"], [class*="title-bar-"], [class*="name-"]');
+        const title = (
+            titleEl?.textContent ||
+            link?.getAttribute("title") ||
+            container.getAttribute("title") ||
+            img?.getAttribute("alt") ||
+            ""
+        ).trim();
+        return {
+            type,
+            rawId,
+            imdb: imdbMatch ? imdbMatch[1].toLowerCase() : "",
+            title,
+            poster: img?.src || "",
+        };
+    }
+
+    function findNativeWatchedToggleButton(target) {
+        const el = toElement(target);
+        if (!el) return null;
+        if (
+            el.closest(
+                "#tvtc-host, #tvtc-status-popover-host, #tvtc-detail-modal-host, #imberio-poster-ctx-menu, #enhanced, .tvtc-detail-pill-group"
+            )
+        ) {
+            return null;
+        }
+        const btn = el.closest('[aria-pressed][class*="toggle-button-"], [role="group"] > [aria-pressed]');
+        if (!(btn instanceof HTMLElement)) return null;
+        const lbl = (
+            btn.getAttribute("aria-label") ||
+            btn.getAttribute("data-orig-title") ||
+            btn.getAttribute("title") ||
+            ""
+        ).trim();
+        if (/^mark\s+as\s+(un)?watched$/i.test(lbl)) return btn;
+        // Locale-independent fallback matching Stremio ToggleButton pair [library, watched]
+        const group = btn.parentElement;
+        if (group && group.getAttribute("role") === "group" && !group.classList.contains("tvtc-detail-pill-group")) {
+            const toggles = Array.from(group.children).filter(
+                (ch) => ch instanceof HTMLElement && ch.matches('[class*="toggle-button-"][aria-pressed]')
+            );
+            if (toggles.length === 2 && toggles[1] === btn) return btn;
+        }
+        return null;
+    }
+
+    function findNativeActionMenuWatchedItem(target) {
+        const el = toElement(target);
+        if (!el) return null;
+        if (el.closest("#tvtc-host, #tvtc-status-popover-host, #tvtc-detail-modal-host, #imberio-poster-ctx-menu, #enhanced")) {
+            return null;
+        }
+        const item = el.closest('[role="menuitem"][data-value="watched"]');
+        if (!(item instanceof HTMLElement)) return null;
+        return item;
+    }
+
+    function extractTargetForNativeWatchedButton(btn) {
+        // 1. Discover / Board MetaPreview panel
+        const preview = btn.closest('[class*="meta-preview-"]');
+        if (preview) {
+            const showLink = preview.querySelector('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+            const href = showLink ? showLink.getAttribute("href") || "" : "";
+            const hashIdx = href.indexOf("#/");
+            const hashPart = hashIdx >= 0 ? href.slice(hashIdx) : href;
+            const m = hashPart.match(/^#\/(?:detail|metadetails)\/(movie|series)\/([^/?#]+)/i);
+            if (m && m[1] && m[2]) {
+                const type = m[1].toLowerCase() === "series" ? "series" : "movie";
+                let rawId = m[2];
+                try { rawId = decodeURIComponent(rawId); } catch {}
+                const imdbMatch = rawId.match(/(tt\d{6,9})/i);
+                const logoEl = preview.querySelector('img[class*="logo-"], [class*="logo-"] img');
+                const titleEl = preview.querySelector('[class*="name-"], [class*="title-"]');
+                const title = (logoEl?.getAttribute("alt") || titleEl?.textContent || "").trim();
+                return { type, rawId, imdb: imdbMatch ? imdbMatch[1].toLowerCase() : "", title, poster: "" };
+            }
+        }
+        // 2. Detail page
+        const route = parseDetailRoute();
+        if (route) {
+            const logoEl = document.querySelector('[class*="hero-"] img[alt], [class*="logo-"] img[alt], img[class*="logo-"][alt]');
+            const docTitle = String(document.title || "").replace(/\s*[-–|·]\s*(Stremio|iMBerio).*$/i, "").trim();
+            const title = (logoEl?.getAttribute("alt") || docTitle || "").trim();
+            return { type: route.type, rawId: route.rawId, imdb: route.imdb, title, poster: "" };
+        }
+        return null;
+    }
+
+    function bindNativeWatchedButtonIntercept() {
+        if (nativeWatchedInterceptBound) return;
+        nativeWatchedInterceptBound = true;
+
+        const trackCard = (e) => {
+            const el = toElement(e.target);
+            const card = el ? el.closest('[class*="meta-item-container-"]') : null;
+            if (card) lastTouchedMetaCard = card;
+        };
+        document.addEventListener("mousedown", trackCard, true);
+        document.addEventListener("contextmenu", trackCard, true);
+
+        const triggerUnwatchBoth = (info) => {
+            closeDetailStatusPopover();
+            const titlePrefix = info.title ? `${info.title} · ` : "";
+            showGlobalTraktToast(`${titlePrefix}Removing from Trakt & Stremio…`, "info", 2000);
+            void window.TVTimeCalendarTraktDatePicker
+                .unwatchTitle({
+                    imdb: info.imdb,
+                    rawId: info.rawId,
+                    type: info.type,
+                    title: info.title,
+                    poster: info.poster,
+                })
+                .then(() => {
+                    showGlobalTraktToast(`${titlePrefix}Marked unwatched on Trakt & Stremio`, "info", 2600);
+                    syncDetailStatusButton();
+                })
+                .catch((err) => {
+                    showGlobalTraktToast(err?.message || "Failed to unmark on Trakt", "error", 3600);
+                });
+        };
+
+        const handleTrigger = (e) => {
+            if (!isTraktConnected()) return;
+
+            // 1. Native Stremio 3-dot ActionMenu "Mark as watched" / "Mark as unwatched"
+            const menuItem = findNativeActionMenuWatchedItem(e.target);
+            if (menuItem) {
+                const activeCard =
+                    document.querySelector('[class*="meta-item-container-"].active') ||
+                    (lastTouchedMetaCard && lastTouchedMetaCard.isConnected ? lastTouchedMetaCard : null);
+                const info = extractCardInfoFromMetaItem(activeCard);
+                if (!info || (!info.rawId && !info.imdb)) return;
+
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+
+                const itemText = `${menuItem.getAttribute("title") || ""} ${menuItem.textContent || ""}`;
+                const isWatched =
+                    /\bunwatched\b/i.test(itemText) ||
+                    Boolean(activeCard && activeCard.querySelector('[class*="watched-icon-layer-"]'));
+
+                // Dismiss Stremio's native ActionMenu popup before opening our picker
+                document.body?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+
+                if (!isWatched) {
+                    const mr = menuItem.getBoundingClientRect();
+                    const px = typeof e.clientX === "number" && e.clientX > 0 ? e.clientX : mr.left;
+                    const py = typeof e.clientY === "number" && e.clientY > 0 ? e.clientY : mr.top;
+                    window.TVTimeCalendarTraktDatePicker.openWatchPicker({
+                        imdb: info.imdb,
+                        rawId: info.rawId,
+                        type: info.type,
+                        title: info.title,
+                        poster: info.poster,
+                        x: px,
+                        y: py,
+                    });
+                } else {
+                    triggerUnwatchBoth(info);
+                }
+                return;
+            }
+
+            // 2. Native Eye ToggleButton on Detail page or Discover MetaPreview
+            const btn = findNativeWatchedToggleButton(e.target);
+            if (!btn) return;
+            const info = extractTargetForNativeWatchedButton(btn);
+            if (!info || (!info.rawId && !info.imdb)) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+            if (typeof window.__imberioHideTooltip === "function") window.__imberioHideTooltip();
+
+            const isWatched = btn.getAttribute("aria-pressed") === "true";
+            if (!isWatched) {
+                if (statusPopState.open && statusPopState.anchorEl === btn) {
+                    closeDetailStatusPopover();
+                    return;
+                }
+                window.TVTimeCalendarTraktDatePicker.openWatchPicker({
+                    imdb: info.imdb,
+                    rawId: info.rawId,
+                    type: info.type,
+                    title: info.title,
+                    poster: info.poster,
+                    anchorEl: btn,
+                });
+                return;
+            }
+
+            triggerUnwatchBoth(info);
+        };
+
+        document.addEventListener("click", handleTrigger, true);
+        document.addEventListener(
+            "keydown",
+            (e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                handleTrigger(e);
+            },
+            true
+        );
+    }
+
+    // Strict Anti-Preview Trakt Completion Scrobbler:
+    // Only marks an episode/movie watched on Trakt after >= 85% progress AND real accumulated watch time
+    // (at least 4 minutes or 40% of duration), preventing brief stream checks or seeks from falsely tracking.
+    const strictScrobble = {
+        key: "",
+        imdb: "",
+        type: "",
+        season: 0,
+        episode: 0,
+        lastTime: -1,
+        actualPlayedSec: 0,
+        scrobbled: false,
+        inFlight: false,
+    };
+
+    async function tickStrictTraktScrobbler() {
+        const onPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        if (!onPlayer || !isTraktConnected()) {
+            strictScrobble.key = "";
+            strictScrobble.lastTime = -1;
+            strictScrobble.actualPlayedSec = 0;
+            strictScrobble.scrobbled = false;
+            return;
+        }
+        if (strictScrobble.inFlight) return;
+        const vid = document.querySelector("video");
+        if (!vid) return;
+        const dur = Number(vid.duration || 0);
+        const cur = Number(vid.currentTime || 0);
+        if (!Number.isFinite(dur) || dur < 180 || !Number.isFinite(cur) || cur < 0) return;
+
+        let imdb = "";
+        let type = "";
+        let season = 0;
+        let episode = 0;
+        try {
+            const stremioCore = getStremioCoreTransport();
+            if (stremioCore && typeof stremioCore.getState === "function") {
+                const p = await stremioCore.getState("player").catch(() => null);
+                const meta = p?.metaItem?.type === "Ready" ? p.metaItem.content : null;
+                const req = p?.selected?.metaRequest?.path || null;
+                const rawId = String(meta?.id || req?.id || "");
+                if (/^tt\d+$/i.test(rawId)) imdb = rawId;
+                type = String(meta?.type || req?.type || "");
+                const vidId = String(p?.selected?.streamRequest?.path?.id || "");
+                const m = vidId.match(/^(tt\d+):(\d+):(\d+)$/i);
+                if (m) {
+                    imdb = m[1];
+                    type = "series";
+                    season = Number(m[2]);
+                    episode = Number(m[3]);
+                }
+            }
+        } catch {}
+        if (!imdb || (type !== "movie" && type !== "series")) return;
+        if (type === "series" && (season <= 0 || episode <= 0)) return;
+
+        const key = type === "series" ? `${imdb}:${season}:${episode}` : `movie:${imdb}`;
+        if (strictScrobble.key !== key) {
+            strictScrobble.key = key;
+            strictScrobble.imdb = imdb;
+            strictScrobble.type = type;
+            strictScrobble.season = season;
+            strictScrobble.episode = episode;
+            strictScrobble.lastTime = cur;
+            strictScrobble.actualPlayedSec = 0;
+            strictScrobble.scrobbled = false;
+            return;
+        }
+
+        if (!vid.paused && strictScrobble.lastTime >= 0) {
+            const delta = cur - strictScrobble.lastTime;
+            // Count only genuine contiguous playback (ignore seeks/scrubs jumping > 4s)
+            if (delta > 0 && delta <= 4.5) {
+                strictScrobble.actualPlayedSec += delta;
+            }
+        }
+        strictScrobble.lastTime = cur;
+
+        if (strictScrobble.scrobbled) return;
+        const progress = (cur / dur) * 100;
+        const minRealWatchSec = Math.min(240, dur * 0.4);
+        if (progress < 85 || strictScrobble.actualPlayedSec < minRealWatchSec) return;
+
+        strictScrobble.scrobbled = true;
+        strictScrobble.inFlight = true;
+        try {
+            const payload =
+                type === "movie"
+                    ? { movie: { ids: { imdb } }, progress: Math.min(100, Math.round(progress)) }
+                    : { show: { ids: { imdb } }, episode: { season, number: episode }, progress: Math.min(100, Math.round(progress)) };
+            await traktFetch("/scrobble/stop", { method: "POST", body: JSON.stringify(payload) });
+            if (type === "movie") {
+                state.watchedMoviesSet.add(imdb);
+                void syncStremioWatchedState(imdb, "movie", true);
+            } else {
+                state.traktWatchedSet.add(`${imdb}:${season}:${episode}`);
+            }
+            setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+        } catch (err) {
+            strictScrobble.scrobbled = false;
+            console.warn("[TVTimeCalendar] Strict Trakt scrobble failed:", err);
+        } finally {
+            strictScrobble.inFlight = false;
+        }
+    }
+
     function syncDetailStatusButton() {
         const route = parseDetailRoute();
         if (!route) {
-            if (statusPopState.open) closeDetailStatusPopover();
+            if (statusPopState.open && !statusPopState.standalonePicker) closeDetailStatusPopover();
             return;
         }
-        if (statusPopState.open && statusPopState.route && statusPopState.route.key !== route.key) {
+        if (statusPopState.open && !statusPopState.standalonePicker && statusPopState.route && statusPopState.route.key !== route.key) {
             closeDetailStatusPopover();
         }
         const bar = findActiveDetailActionsBar();
         if (!bar) return;
 
+        ensureFallbackNativeTooltip();
+        const pillGroup = ensureDetailTraktPillGroup(bar);
+
         const st = getCachedTraktTitleStatus(route.imdb, route.type);
         const dotCls = st.kind === "done" ? "is-done" : st.kind === "watching" ? "is-watching" : st.kind === "watchlist" ? "is-watchlist" : st.kind === "dropped" ? "is-dropped" : "";
-        let btn = bar.container.querySelector(".tvtc-detail-status-btn");
+        const tipLabel = `Trakt · ${st.label}`;
+        let btn = pillGroup.querySelector(".tvtc-detail-status-btn");
         if (btn) {
             const dot = btn.querySelector(".tvtc-status-indicator");
             if (dot) dot.className = `tvtc-status-indicator ${dotCls}`;
-            const tip = btn.querySelector(".tvtc-native-tip");
-            if (tip) tip.textContent = `Trakt · ${st.label}`;
+            if (btn.getAttribute("data-imberio-tooltip") !== tipLabel) {
+                btn.setAttribute("data-imberio-tooltip", tipLabel);
+                if (typeof window.__imberioRefreshTooltip === "function") window.__imberioRefreshTooltip(btn);
+            }
             return;
         }
 
-        btn = document.createElement("div");
-        if (bar.shareBtn && bar.shareBtn.className) {
-            btn.className = `${bar.shareBtn.className} tvtc-detail-status-btn`;
-        } else {
-            btn.className = "tvtc-detail-status-btn tvtc-fallback-round";
-        }
-        btn.setAttribute("role", "button");
-        btn.setAttribute("tabindex", "0");
+        // Remove any legacy standalone button outside the merged pill group
+        bar.container.querySelectorAll(":scope > .tvtc-detail-status-btn").forEach((el) => el.remove());
+
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tvtc-detail-pill-item tvtc-detail-status-btn";
         btn.setAttribute("aria-label", "Trakt Status");
+        btn.setAttribute("data-imberio-tooltip", tipLabel);
         btn.innerHTML = `
-            <span class="tvtc-native-tip">Trakt · ${escapeHtml(st.label)}</span>
             ${STATUS_BTN_ICON}
             <span class="tvtc-status-indicator ${dotCls}"></span>
         `;
@@ -10779,24 +16242,15 @@
         const triggerStatus = (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (typeof window.__imberioHideTooltip === "function") window.__imberioHideTooltip();
             const cur = parseDetailRoute();
             if (!cur) return;
             if (statusPopState.open) closeDetailStatusPopover();
             else void openDetailStatusPopover(cur, btn);
         };
         btn.addEventListener("click", triggerStatus);
-        btn.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") triggerStatus(e);
-        });
 
-        const commentsBtn = bar.container.querySelector(".tvtc-detail-comments-btn");
-        if (commentsBtn && commentsBtn.parentElement === bar.container) {
-            commentsBtn.insertAdjacentElement("afterend", btn);
-        } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
-            bar.shareBtn.insertAdjacentElement("beforebegin", btn);
-        } else {
-            bar.container.appendChild(btn);
-        }
+        pillGroup.appendChild(btn);
 
         if (route.imdb && isTraktConnected() && !detailLiveStatusCache.has(route.imdb)) {
             void fetchLiveTraktTitleStatus(route.imdb, route.type, false).then(() => syncDetailStatusButton());
@@ -10964,6 +16418,7 @@
 
         if (!onCalendar) {
             state.friendView = null;
+            state.heroInsightsExpanded = false;
             if (currentContainer) currentContainer.classList.remove("tvtc-active");
             if (hostEl && hostEl.parentElement) hostEl.style.display = "none";
             return;
@@ -10977,6 +16432,7 @@
             hostEl.id = "tvtc-host";
             shadowRoot = hostEl.attachShadow({ mode: "open" });
             bindShadowEvents();
+            bindTooltipSuppression(shadowRoot);
         }
 
         if (currentContainer && currentContainer !== container) {
@@ -10995,6 +16451,143 @@
         loadCalendarData(false);
     }
 
+    // -------------------- Top-Right Navbar Fire Streak Badge --------------------
+    const STREAK_BADGE_CLASS = "tvtc-streak-badge";
+    const STREAK_FLAME_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path fill="currentColor" d="M12.7 2.2c.3 2.5-.6 4.4-2.1 5.9-1.1 1.1-2.1 2.2-2.2 3.8-.8-.6-1.3-1.5-1.5-2.6C5 11.1 4 13.4 4 15.6 4 19.6 7.5 22 12 22s8-2.8 8-7.2c0-4.3-2.9-8.8-7.3-12.6zm-.7 16.9c-2 0-3.5-1.3-3.5-3.2 0-1.3.7-2.4 1.8-3.3.2 1.1.9 1.9 1.9 2.2.3-1.4 1.1-2.6 2.1-3.5.9 1.3 1.4 2.8 1.4 4.3 0 2.1-1.6 3.5-3.7 3.5z"/></svg>`;
+    let wasOnPlayerRoute = /^#\/player(\/|$)/i.test(location.hash || "");
+    let playerLeaveSyncTimer = null;
+
+    function findAllFullscreenNavTargets() {
+        const navbars = Array.from(document.querySelectorAll('[class*="horizontal-nav-bar-container-"]'));
+        const targets = [];
+        for (let i = navbars.length - 1; i >= 0; i--) {
+            const nav = navbars[i];
+            const btns = nav.querySelector('[class*="buttons-container-"]');
+            if (!btns) continue;
+            const fsBtn =
+                btns.querySelector(
+                    '[title="Enter fullscreen mode"], [title="Exit fullscreen mode"], [data-orig-title="Enter fullscreen mode"], [data-orig-title="Exit fullscreen mode"], [aria-label="Enter fullscreen mode"], [aria-label="Exit fullscreen mode"]'
+                ) ||
+                btns.querySelector(':scope > [class*="button-container-"]:has(svg path[d^="M406.5 311.9v95.8h-95"])') ||
+                btns.querySelector(':scope > [class*="button-container-"]:has(svg path[d^="M310.7 407.7v-95.8h95"])');
+            if (fsBtn && fsBtn.parentElement === btns) {
+                targets.push({ container: btns, fsBtn });
+            }
+        }
+        return targets;
+    }
+
+    const TOOLTIP_SUPPRESS_SELECTOR =
+        'a[title], button[title], [role="button"][title], [class*="button-container"][title], [class*="nav-tab-button"][title], [class*="icon-"][title], .btn[title], .circle-btn[title], .icon-sq[title], .toggle-btn[title], .view-seg-btn[title]';
+
+    function stripHoverTooltipFromTarget(event) {
+        let el = event.target instanceof Element ? event.target : null;
+        for (let depth = 0; depth < 6 && el; depth++, el = el.parentElement) {
+            if (el.hasAttribute("title") && el.matches(TOOLTIP_SUPPRESS_SELECTOR)) {
+                const t = el.getAttribute("title") || "";
+                if (t) {
+                    el.setAttribute("data-orig-title", t);
+                    if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", t);
+                }
+                el.removeAttribute("title");
+            }
+        }
+    }
+
+    let globalTooltipSuppressBound = false;
+    function bindTooltipSuppression(root) {
+        if (!root) return;
+        root.addEventListener("pointerover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+        root.addEventListener("mouseover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+    }
+
+    function syncNavbarStreakBadge() {
+        ensureGlobalStyle();
+        const onPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        // Validate live streak against today/yesterday so missing a full day immediately removes badge
+        const now = new Date();
+        const todayYmd = toLocalYMD(now);
+        const yestYmd = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12));
+        const activeCount =
+            isTraktConnected() &&
+            liveStreakData.count >= 1 &&
+            (liveStreakData.lastWatchedYmd === todayYmd || liveStreakData.lastWatchedYmd === yestYmd)
+                ? liveStreakData.count
+                : 0;
+
+        if (onPlayer || activeCount < 1) {
+            document.querySelectorAll(`.${STREAK_BADGE_CLASS}`).forEach((el) => el.remove());
+            return;
+        }
+
+        const targets = findAllFullscreenNavTargets();
+        if (targets.length === 0) return;
+
+        const atRisk = activeCount >= 1 && liveStreakData.lastWatchedYmd === yestYmd && now.getHours() >= 21;
+        const tip = atRisk
+            ? `Streak at risk! Watch before midnight to keep your ${activeCount}-day streak`
+            : `${activeCount}-day watch streak${liveStreakData.longest > activeCount ? ` · Best: ${liveStreakData.longest}d` : ""}`;
+        const labelText = String(activeCount);
+
+        // Keep a persistent streak badge mounted in EVERY stacked route navbar so switching tabs never flickers
+        for (let i = 0; i < targets.length; i++) {
+            const target = targets[i];
+            let badge = target.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`);
+            if (!badge) {
+                badge = document.createElement("button");
+                badge.type = "button";
+                badge.className = STREAK_BADGE_CLASS;
+                badge.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    prefs.tab = "stats";
+                    state.heroInsightsExpanded = false;
+                    savePrefs();
+                    if (isCalendarRoute()) {
+                        render();
+                    } else {
+                        location.hash = "#/calendar";
+                    }
+                });
+                target.container.insertBefore(badge, target.fsBtn);
+            } else if (badge.nextElementSibling !== target.fsBtn) {
+                target.container.insertBefore(badge, target.fsBtn);
+            }
+
+            if (badge.dataset.count !== labelText) {
+                badge.dataset.count = labelText;
+                badge.innerHTML = `${STREAK_FLAME_SVG}<span>${labelText}</span>`;
+            }
+            badge.classList.toggle("tvtc-streak-at-risk", atRisk);
+            badge.removeAttribute("title");
+            badge.setAttribute("data-imberio-tooltip", tip);
+            badge.setAttribute("aria-label", tip);
+        }
+    }
+
+    let streakMicroQueued = false;
+    function queueImmediateStreakSync() {
+        if (streakMicroQueued) return;
+        streakMicroQueued = true;
+        Promise.resolve().then(() => {
+            streakMicroQueued = false;
+            syncNavbarStreakBadge();
+        });
+    }
+
+    async function refreshBackgroundStreakFromTrakt() {
+        if (!isTraktConnected()) {
+            updateLiveStreak(0, 0, "", "");
+            return;
+        }
+        if (!traktConfig.slug) {
+            await fetchTraktProfile().catch(() => {});
+        }
+        const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!slug) return;
+        await syncTraktHistoryIncremental(slug, { allowBackfill: false }).catch(() => {});
+    }
+
     let mountDebounce = null;
     function scheduleMountCheck() {
         if (mountDebounce) return;
@@ -11004,11 +16597,30 @@
             syncDetailCommentsButton();
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
+            syncNavbarStreakBadge();
+            bindNativeWatchedButtonIntercept();
         }, 120);
     }
 
-    window.addEventListener("hashchange", scheduleMountCheck);
+    window.addEventListener("hashchange", () => {
+        if (!isCalendarRoute()) state.heroInsightsExpanded = false;
+        const nowPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        if (wasOnPlayerRoute && !nowPlayer && isTraktConnected()) {
+            clearTimeout(playerLeaveSyncTimer);
+            playerLeaveSyncTimer = setTimeout(() => void refreshBackgroundStreakFromTrakt(), 6000);
+        }
+        wasOnPlayerRoute = nowPlayer;
+        syncNavbarStreakBadge();
+        queueImmediateStreakSync();
+        scheduleMountCheck();
+    });
     const observer = new MutationObserver(() => {
+        if (liveStreakData.count >= 1 && !/^#\/player(\/|$)/i.test(location.hash || "")) {
+            const targets = findAllFullscreenNavTargets();
+            if (targets.some((t) => !t.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`))) {
+                queueImmediateStreakSync();
+            }
+        }
         if (isCalendarRoute()) {
             const container = findActiveCalendarContentContainer();
             if (container && (!hostEl || hostEl.parentElement !== container || !container.classList.contains("tvtc-active"))) {
@@ -11016,7 +16628,8 @@
             }
         } else if (parseDetailRoute()) {
             const bar = findActiveDetailActionsBar();
-            const needsActionBtn = bar && (!bar.container.querySelector(".tvtc-detail-comments-btn") || !bar.container.querySelector(".tvtc-detail-status-btn"));
+            const pillGroup = bar && bar.container.querySelector(":scope > .tvtc-detail-pill-group");
+            const needsActionBtn = bar && (!pillGroup || !pillGroup.querySelector(".tvtc-detail-comments-btn") || !pillGroup.querySelector(".tvtc-detail-status-btn"));
             const needsEpBtns = Boolean(
                 document.querySelector('div[class*="row-"] [class*="video-"]:not(:has(> .tvtc-ep-comments-btn))')
             );
@@ -11028,18 +16641,38 @@
 
     function init() {
         if (document.body) {
+            if (!globalTooltipSuppressBound) {
+                globalTooltipSuppressBound = true;
+                bindTooltipSuppression(document);
+            }
+            loadPersistedStreakSummary();
             observer.observe(document.body, { childList: true, subtree: true });
             syncCalendarMount();
             syncDetailCommentsButton();
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
+            syncNavbarStreakBadge();
+            bindNativeWatchedButtonIntercept();
+            setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+            setTimeout(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 4000);
+            setInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
+            setInterval(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 2 * 60 * 1000);
+            setInterval(() => { if (/^#\/player(\/|$)/i.test(location.hash || "")) void tickStrictTraktScrobbler(); }, 2000);
+            window.addEventListener("online", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
+            window.addEventListener("focus", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
             void syncTraktCloudVault(false).then((restored) => {
-                if (restored && isCalendarRoute()) loadCalendarData(true);
+                if (restored) {
+                    void refreshBackgroundStreakFromTrakt();
+                    if (isCalendarRoute()) loadCalendarData(true);
+                }
             });
             window.addEventListener("storage", (e) => {
                 if (!e.key || e.key === "profile") {
                     void syncTraktCloudVault(false).then((restored) => {
-                        if (restored && isCalendarRoute()) loadCalendarData(true);
+                        if (restored) {
+                            void refreshBackgroundStreakFromTrakt();
+                            if (isCalendarRoute()) loadCalendarData(true);
+                        }
                     });
                 }
             });
