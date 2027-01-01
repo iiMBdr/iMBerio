@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.4
+ * @version 2.3.5
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Fixed chat scrolling snapping back down while reading older messages, added per-chat Clear All with two-tap confirmation, and auto-focused the message input when opening any chat.
+ * @changelog Replaced the green quick-reply Sent pill with a sleek right-aligned Mini Sent Bubble matching iMBerio's violet chat theme.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9379,7 +9379,11 @@ ${SERVERS_CSS}
 .fr-dm-input:focus{border-color:#a78bfa;background:rgba(255,255,255,.1)}
 .fr-dm-send{width:32px;height:32px;border-radius:999px;border:0;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:filter .14s,transform .12s}
 .fr-dm-send:hover{filter:brightness(1.14);transform:translateY(-1px)}
-.fr-dm-sent-pill{flex:1;height:32px;border-radius:999px;background:rgba(34,197,94,.18);border:1px solid rgba(74,222,128,.4);color:#86efac;font-size:12px;font-weight:700;display:grid;place-items:center}
+@keyframes frDmBubIn{from{opacity:0;transform:translateY(6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
+.fr-dm-acts.is-sent{justify-content:flex-end;margin-top:9px}
+.fr-dm-sent-bub{max-width:88%;padding:5.5px 11px;border-radius:14px 14px 4px 14px;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;font-size:12px;font-weight:500;line-height:1.35;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 14px rgba(99,71,245,.36);animation:frDmBubIn .2s cubic-bezier(.22,1,.36,1)}
+.fr-dm-sent-bub span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fr-dm-sent-bub svg{flex:none;opacity:.88}
 .fr-dm-x{width:32px;height:32px;border-radius:999px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.07);color:rgba(255,255,255,.75);display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s,color .14s}
 .fr-dm-x:hover{background:rgba(255,255,255,.16);color:#fff}
 .fr-dm-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.08)}
@@ -11636,7 +11640,8 @@ ${SERVERS_CSS}
         markChatRead(pub);
         const acts = cardEl.querySelector(".fr-dm-acts");
         if (acts) {
-          acts.innerHTML = `<div class="fr-dm-sent-pill">Sent ✓</div>`;
+          acts.classList.add("is-sent");
+          acts.innerHTML = `<div class="fr-dm-sent-bub"><span>${esc(txt)}</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>`;
         }
         const popKey = "dm:" + pub;
         const ctrl = popupControllers.get(popKey);
@@ -11644,7 +11649,7 @@ ${SERVERS_CSS}
           cancelAnimationFrame(ctrl.raf);
           clearTimeout(ctrl.exitTimer);
         }
-        setTimeout(() => dismissChatPopup(pub, false), 650);
+        setTimeout(() => dismissChatPopup(pub, false), 720);
       }
 
       function queueChatPopupNotification(pub, info) {

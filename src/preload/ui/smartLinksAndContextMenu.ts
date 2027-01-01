@@ -212,11 +212,6 @@ function ensureContextMenuStyles(): void {
         #${MENU_ID} .imberio-ctx-item > * {
             pointer-events: none;
         }
-        #${MENU_ID} .imberio-ctx-item.is-danger:hover,
-        #${MENU_ID} .imberio-ctx-item.is-danger:focus-visible {
-            background: rgba(244, 63, 94, 0.2);
-            color: #fda4af;
-        }
         #${MENU_ID} .imberio-ctx-icon {
             width: 15px;
             height: 15px;
@@ -588,7 +583,7 @@ function closeTierSubmenu(): void {
         submenuCloseTimer = null;
     }
     document.getElementById(SUBMENU_ID)?.remove();
-    document.querySelector(`#${MENU_ID} [data-ctx-act="open-tiers"]`)?.classList.remove("is-sub-open");
+    document.querySelectorAll(`#${MENU_ID} .is-sub-open`).forEach((el) => el.classList.remove("is-sub-open"));
 }
 
 function closePosterContextMenu(): void {
@@ -1330,7 +1325,7 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
     }
 
     if (card.inContinueWatching) {
-        rows.push(`<button type="button" class="imberio-ctx-item is-danger" data-ctx-act="dismiss-cw">${CTX_ICONS.hide}<span>Hide from Continue Watching</span></button>`);
+        rows.push(`<button type="button" class="imberio-ctx-item" data-ctx-act="dismiss-cw">${CTX_ICONS.hide}<span>Hide from Continue Watching</span></button>`);
     }
 
     if (hasWatchParty) {
@@ -1382,9 +1377,7 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
         const el = toElement(ev.target);
         if (el?.closest('[data-ctx-act="open-tiers"]') || el?.closest('[data-ctx-act="open-send"]')) return;
         if (el?.closest(".imberio-ctx-item") && document.getElementById(SUBMENU_ID)) {
-            if (submenuCloseTimer === null) {
-                submenuCloseTimer = window.setTimeout(() => closeTierSubmenu(), 140);
-            }
+            closeTierSubmenu();
         }
     }, true);
     menu.addEventListener("mousedown", (ev) => {
