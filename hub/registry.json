@@ -56,6 +56,17 @@
       "default": false
     },
     {
+      "name": "Profile Hub",
+      "author": "iiMBdr",
+      "description": "Merges your top-right Profile menu (Settings, Plugins, Addons) with the Watch Party & Friends popover (StremioSync) into a single high-end Cinema Command Dock anchored to your avatar.",
+      "version": "1.0.0",
+      "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/profile-hub.png",
+      "repo": "https://github.com/iiMBdr/iMBerio/blob/beta/hub/plugins/ProfileHub.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/ProfileHub.plugin.js",
+      "sha256": "697329f8aa6a9704d8f30ec60b443beb481bcdaee13aa647b13584668f8ed609",
+      "default": false
+    },
+    {
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
