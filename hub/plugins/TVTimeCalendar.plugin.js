@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.2
+ * @version 3.4.4
  * @author iiMBdr
  * @default true
- * @changelog Added a Season & Episode progress picker when marking a series as watched so you can either mark the entire show complete or pick the exact season and episode you reached.
+ * @changelog Fixed repeated "LibraryItemsPushedToAPI (HTTP 529)" error notifications by pacing Trakt-to-Stremio watched sync and preventing duplicate retries.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -1486,6 +1486,15 @@
     };
 
     function isTraktConnected() {
+        if ((!traktConfig || !traktConfig.accessToken) && STORAGE_KEYS.TRAKT) {
+            const stored = readJSON(STORAGE_KEYS.TRAKT, null);
+            if (stored && stored.accessToken) {
+                traktConfig = Object.assign(traktConfig || {}, stored);
+                if (!traktConfig.clientId && DEFAULT_TRAKT_CLIENT_ID) {
+                    traktConfig.clientId = DEFAULT_TRAKT_CLIENT_ID;
+                }
+            }
+        }
         return Boolean(traktConfig && traktConfig.clientId && traktConfig.accessToken);
     }
 
@@ -3142,6 +3151,34 @@
         return null;
     }
 
+    function readStremioLibraryMap(ctx) {
+        const merged = {};
+        for (const key of ["library", "library_recent"]) {
+            const parsed = readJSON(key, null);
+            const items = parsed && parsed.items && typeof parsed.items === "object" ? parsed.items : null;
+            if (!items) continue;
+            for (const [id, item] of Object.entries(items)) {
+                if (!item || typeof item !== "object") continue;
+                const prev = merged[id];
+                if (!prev) {
+                    merged[id] = item;
+                } else {
+                    const prevT = prev._mtime ? Date.parse(prev._mtime) : 0;
+                    const nextT = item._mtime ? Date.parse(item._mtime) : 0;
+                    if (!Number.isFinite(prevT) || (Number.isFinite(nextT) && nextT >= prevT)) {
+                        merged[id] = item;
+                    }
+                }
+            }
+        }
+        if (ctx && ctx.library && ctx.library.items && typeof ctx.library.items === "object") {
+            for (const [id, item] of Object.entries(ctx.library.items)) {
+                if (item && typeof item === "object") merged[id] = item;
+            }
+        }
+        return merged;
+    }
+
     async function syncStremioWatchedState(imdb, type, isWatched, metaHint = null) {
         const stremioId = String(metaHint?.rawId || imdb || "").trim();
         const imdbId = String(imdb || "").trim();
@@ -3185,9 +3222,10 @@
                 }
             }
 
-            // 2. Otherwise update Ctx library (handles permanent AND temp LibraryItems)
+            // 2. Otherwise update Ctx library (handles permanent AND temp LibraryItems in Stremio Web v4 & v5)
             const ctx = typeof stremioCore.getState === "function" ? await stremioCore.getState("ctx").catch(() => null) : null;
-            const item = ctx && ctx.library && ctx.library.items ? ctx.library.items[stremioId] : null;
+            const libItems = readStremioLibraryMap(ctx);
+            const item = libItems[stremioId] || (imdbId ? libItems[imdbId] : null);
             const existsInCtx = Boolean(item && !item.removed);
             if (existsInCtx) {
                 stremioCore.dispatch({
@@ -3230,16 +3268,40 @@
     }
 
     let lastReconcileAt = 0;
+    const RECONCILE_CACHE_KEY = "tvtc_reconciled_ids_v1";
+    const RECONCILE_ID_TTL_MS = 24 * 60 * 60 * 1000;
+
+    function readReconcileCache() {
+        try {
+            const raw = localStorage.getItem(RECONCILE_CACHE_KEY);
+            const parsed = raw ? JSON.parse(raw) : {};
+            return parsed && typeof parsed === "object" ? parsed : {};
+        } catch {
+            return {};
+        }
+    }
+
+    function saveReconcileCache(map) {
+        try {
+            const now = Date.now();
+            const pruned = {};
+            for (const [k, ts] of Object.entries(map || {})) {
+                if (now - Number(ts || 0) < RECONCILE_ID_TTL_MS) pruned[k] = Number(ts);
+            }
+            localStorage.setItem(RECONCILE_CACHE_KEY, JSON.stringify(pruned));
+        } catch {}
+    }
+
     async function reconcileTraktToStremioLibrary() {
         if (!isTraktConnected()) return;
-        if (Date.now() - lastReconcileAt < 90 * 1000) return;
+        if (Date.now() - lastReconcileAt < 30 * 60 * 1000) return;
         const stremioCore = getStremioCoreTransport();
         if (!stremioCore || typeof stremioCore.getState !== "function" || typeof stremioCore.dispatch !== "function") return;
         lastReconcileAt = Date.now();
         try {
             const ctx = await stremioCore.getState("ctx").catch(() => null);
-            const items = ctx && ctx.library && ctx.library.items ? ctx.library.items : null;
-            if (!items || typeof items !== "object") return;
+            const items = readStremioLibraryMap(ctx);
+            if (!items || !Object.keys(items).length) return;
 
             const completedSeries = new Set();
             for (const s of state.shows) {
@@ -3249,24 +3311,38 @@
                 if (aired > 0 && watched >= aired) completedSeries.add(s.imdb);
             }
 
-            let synced = 0;
+            const now = Date.now();
+            const attempted = readReconcileCache();
+            const queue = [];
+
             for (const [id, item] of Object.entries(items)) {
-                if (synced >= 25) break;
+                if (queue.length >= 3) break;
                 if (!item || item.temp || item.removed || !/^tt\d+$/i.test(id)) continue;
+                if (attempted[id] && now - Number(attempted[id]) < RECONCILE_ID_TTL_MS) continue;
                 const st = item.state || {};
-                const stremioMarked = Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
+                const stremioMarked =
+                    item.type === "series"
+                        ? Number(st.flaggedWatched || 0) >= 1
+                        : Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
                 if (item.type === "movie" && state.watchedMoviesSet.has(id) && !stremioMarked) {
-                    stremioCore.dispatch({
-                        action: "Ctx",
-                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
-                    });
-                    synced++;
+                    queue.push(id);
                 } else if (item.type === "series" && completedSeries.has(id) && !stremioMarked) {
-                    stremioCore.dispatch({
-                        action: "Ctx",
-                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
-                    });
-                    synced++;
+                    queue.push(id);
+                }
+            }
+
+            if (!queue.length) return;
+
+            for (let i = 0; i < queue.length; i++) {
+                const id = queue[i];
+                attempted[id] = Date.now();
+                saveReconcileCache(attempted);
+                stremioCore.dispatch({
+                    action: "Ctx",
+                    args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
+                });
+                if (i + 1 < queue.length) {
+                    await new Promise((r) => setTimeout(r, 1600));
                 }
             }
         } catch (err) {
@@ -14955,7 +15031,12 @@
 
     function ensureStatusPopoverHost() {
         ensureGlobalStyle();
-        if (statusPopHost && statusPopShadow) return;
+        if (statusPopHost && statusPopShadow) {
+            if (!statusPopHost.isConnected && document.body) {
+                document.body.appendChild(statusPopHost);
+            }
+            return;
+        }
         statusPopHost = document.createElement("div");
         statusPopHost.id = "tvtc-status-popover-host";
         statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
@@ -15596,9 +15677,6 @@
         statusPopState.dateStep = "";
         statusPopState.customDateOpen = false;
         statusPopState.standalonePicker = false;
-        statusPopState.rawId = "";
-        statusPopState.anchorEl = null;
-        statusPopState.anchorRect = null;
         statusPopState.anchorPoint = null;
         statusPopState.posterMeta = null;
         statusPopState.loading = isTraktConnected();
@@ -15709,8 +15787,9 @@
             statusPopHost.classList.add("is-open");
             if (mediaType === "series") {
                 void loadSeasonsIntoStatusPopover();
+            } else {
+                renderDetailStatusPopover();
             }
-            renderDetailStatusPopover();
             return true;
         },
         unwatchTitle: async (opts) => {
@@ -15983,6 +16062,7 @@
         };
         document.addEventListener("mousedown", trackCard, true);
         document.addEventListener("contextmenu", trackCard, true);
+        document.addEventListener("focusin", trackCard, true);
 
         const triggerUnwatchBoth = (info) => {
             closeDetailStatusPopover();
@@ -16011,9 +16091,20 @@
             // 1. Native Stremio 3-dot ActionMenu "Mark as watched" / "Mark as unwatched"
             const menuItem = findNativeActionMenuWatchedItem(e.target);
             if (menuItem) {
-                const activeCard =
+                let activeCard =
                     document.querySelector('[class*="meta-item-container-"].active') ||
                     (lastTouchedMetaCard && lastTouchedMetaCard.isConnected ? lastTouchedMetaCard : null);
+                if (!activeCard) {
+                    const menuLabel = (menuItem.closest('[role="menu"]')?.getAttribute("aria-label") || "").trim().toLowerCase();
+                    if (menuLabel) {
+                        activeCard =
+                            Array.from(document.querySelectorAll('[class*="meta-item-container-"]')).find((c) => {
+                                const a = c.querySelector('a[href*="#/detail/"], a[href*="#/metadetails/"]');
+                                const t = (a?.getAttribute("title") || c.textContent || "").trim().toLowerCase();
+                                return t === menuLabel;
+                            }) || null;
+                    }
+                }
                 const info = extractCardInfoFromMetaItem(activeCard);
                 if (!info || (!info.rawId && !info.imdb)) return;
 
