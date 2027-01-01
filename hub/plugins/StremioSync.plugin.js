@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.6
+ * @version 2.3.7
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Automatically converts copied streaming/debrid URLs (Torrentio, RealDebrid, magnet, direct .mkv/.mp4 links) into clickable movie/show embeds in chat without leaking private debrid URLs.
+ * @changelog Clicking a sent streaming/debrid/magnet embed in chat now plays that exact stream directly inside iMBerio's player (with full Cinemeta metadata & subtitles), while regular show/movie shares still open the details page.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9563,7 +9563,18 @@ ${SERVERS_CSS}
 
         let type = "movie";
         let year = "";
+        let season = 0;
+        let episode = 0;
         let cutIdx = cleaned.length;
+
+        const seMatch = cleaned.match(/(?:^|[._\s-])S(\d{1,2})[._\s-]*E(\d{1,3})\b/i) ||
+          cleaned.match(/(?:^|[._\s-])(\d{1,2})x(\d{1,3})\b/i);
+        if (seMatch) {
+          season = parseInt(seMatch[1], 10) || 0;
+          episode = parseInt(seMatch[2], 10) || 0;
+        }
+        const qMatch = cleaned.match(/(?:^|[._\s-(\[])(2160p|1080p|720p|480p|4K)(?:[._\s-)\]]|$)/i);
+        const streamQuality = qMatch ? qMatch[1].toUpperCase().replace("P", "p") : "";
 
         const epMatch = cleaned.match(/(?:^|[._\s-])(?:S\d{1,2}[._\s-]*E\d{1,3}|Season[._\s-]+\d{1,2}|\d{1,2}x\d{1,3}|(?:Episode|Ep)[._\s-]+\d{1,4}|S\d{1,2}(?=[._\s-]+(?:Complete|Pack|2160p|1080p|720p|480p|WEB|BluRay|HDTV)))/i);
         if (epMatch && typeof epMatch.index === "number" && epMatch.index > 0) {
@@ -9595,6 +9606,7 @@ ${SERVERS_CSS}
           .replace(/\s+/g, " ")
           .trim();
 
+        const safeStreamUrl = /^(?:https?:\/\/|magnet:\?)/i.test(matchedUrl) ? matchedUrl.slice(0, 1500) : "";
         const isGeneric = !query || query.length < 2 || /^(?:video|stream|file|movie|episode|index|playlist|master|null|\d+)$/i.test(query);
         if (isGeneric) {
           const curHash = String(window.location && window.location.hash || "");
@@ -9613,6 +9625,28 @@ ${SERVERS_CSS}
               rating: "",
               poster: dimdb ? "https://images.metahub.space/poster/small/" + dimdb + "/img" : "",
               backdrop: dimdb ? "https://images.metahub.space/background/large/" + dimdb + "/img" : "",
+              streamUrl: safeStreamUrl,
+              streamQuality,
+              season,
+              episode,
+              _matchedUrl: matchedUrl,
+              _isStreamUrl: true
+            };
+          }
+          if (safeStreamUrl && (/\.(mkv|mp4|avi|m4v|mov|webm|ts|m2ts)(?:[?#]|$)/i.test(safeStreamUrl) || /^magnet:\?/i.test(safeStreamUrl))) {
+            return {
+              type: "movie",
+              id: "",
+              imdb: "",
+              title: rawName || "Direct Stream",
+              year: "",
+              rating: "",
+              poster: "",
+              backdrop: "",
+              streamUrl: safeStreamUrl,
+              streamQuality,
+              season,
+              episode,
               _matchedUrl: matchedUrl,
               _isStreamUrl: true
             };
@@ -9631,6 +9665,10 @@ ${SERVERS_CSS}
           backdrop: "",
           searchQuery: query,
           searchYear: year,
+          streamUrl: safeStreamUrl,
+          streamQuality,
+          season,
+          episode,
           _matchedUrl: matchedUrl,
           _isStreamUrl: true
         };
@@ -9882,7 +9920,11 @@ ${SERVERS_CSS}
               year: String(entry.media.year || "").slice(0, 16),
               rating: String(entry.media.rating || "").slice(0, 6),
               poster: entry.media.poster || "",
-              backdrop: entry.media.backdrop || ""
+              backdrop: entry.media.backdrop || "",
+              streamUrl: entry.media.streamUrl || "",
+              streamQuality: entry.media.streamQuality || "",
+              season: Number(entry.media.season) || 0,
+              episode: Number(entry.media.episode) || 0
             } : null,
             ts: entry.ts,
             username: prof.username,
@@ -10886,16 +10928,24 @@ ${SERVERS_CSS}
             const mimdb = typeof msg.media.imdb === "string" && /^tt\d{6,10}$/i.test(msg.media.imdb) ? msg.media.imdb.toLowerCase() : "";
             const mp = typeof msg.media.poster === "string" && /^https:\/\//i.test(msg.media.poster) ? msg.media.poster.slice(0, 300) : (mimdb ? "https://images.metahub.space/poster/small/" + mimdb + "/img" : "");
             const mb = typeof msg.media.backdrop === "string" && /^https:\/\//i.test(msg.media.backdrop) ? msg.media.backdrop.slice(0, 300) : (mimdb ? "https://images.metahub.space/background/large/" + mimdb + "/img" : "");
-            if (mid || mimdb || msg.media.title) {
+            const msu = typeof msg.media.streamUrl === "string" && /^(?:https?:\/\/|magnet:\?)/i.test(msg.media.streamUrl) ? msg.media.streamUrl.slice(0, 1500) : "";
+            const msq = typeof msg.media.streamQuality === "string" ? msg.media.streamQuality.slice(0, 16) : "";
+            const mseason = Number.isInteger(Number(msg.media.season)) && Number(msg.media.season) > 0 ? Number(msg.media.season) : 0;
+            const mepisode = Number.isInteger(Number(msg.media.episode)) && Number(msg.media.episode) > 0 ? Number(msg.media.episode) : 0;
+            if (mid || mimdb || msg.media.title || msu) {
               safeMedia = {
                 type: mt,
                 id: mid || mimdb,
                 imdb: mimdb,
-                title: String(msg.media.title || mimdb || mid).slice(0, 100),
+                title: String(msg.media.title || mimdb || mid || "Direct Stream").slice(0, 100),
                 year: String(msg.media.year || "").slice(0, 16),
                 rating: String(msg.media.rating || "").slice(0, 6),
                 poster: mp,
-                backdrop: mb
+                backdrop: mb,
+                streamUrl: msu,
+                streamQuality: msq,
+                season: mseason,
+                episode: mepisode
               };
             }
           }
@@ -12066,18 +12116,78 @@ ${SERVERS_CSS}
         return out;
       }
 
-      function renderMediaEmbedCardHTML(m) {
+      async function encodeStreamSegment(streamObj) {
+        const json = JSON.stringify(streamObj);
+        if (typeof CompressionStream === "function") {
+          const cs = new CompressionStream("deflate");
+          const w = cs.writable.getWriter();
+          w.write(new TextEncoder().encode(json));
+          w.close();
+          const buf = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+          return encodeURIComponent(btoa(bin));
+        }
+        return encodeURIComponent(btoa(unescape(encodeURIComponent(json))));
+      }
+
+      async function playChatMediaById(pub, msgId) {
+        if (!pub || !msgId) return false;
+        const msg = getThread(pub).find((m) => m && m.id === msgId);
+        const m = msg && msg.media;
+        if (!m || !m.streamUrl || !/^(?:https?:\/\/|magnet:\?)/i.test(m.streamUrl)) return false;
+        const streamUrl = m.streamUrl;
+        let streamObj = null;
+        if (/^magnet:\?/i.test(streamUrl)) {
+          const ih = streamUrl.match(/xt=urn:btih:([0-9a-f]{40})/i);
+          if (!ih) {
+            if (S.open) toggle();
+            location.hash = "#/search?search=" + encodeURIComponent(streamUrl);
+            return true;
+          }
+          streamObj = { infoHash: ih[1].toLowerCase(), title: m.title || "Direct Stream" };
+        } else {
+          streamObj = {
+            url: streamUrl,
+            name: m.streamQuality ? ("Direct Stream · " + m.streamQuality) : "Direct Stream",
+            description: m.title || ""
+          };
+        }
+        const enc = await encodeStreamSegment(streamObj);
+        const imdb = (m.imdb && /^tt\d{6,10}$/i.test(m.imdb)) ? m.imdb : ((m.id && /^tt\d{6,10}$/i.test(m.id)) ? m.id : "");
+        const type = m.type === "series" ? "series" : "movie";
+        if (S.open) toggle();
+        if (imdb) {
+          const mt = encodeURIComponent("https://v3-cinemeta.strem.io/manifest.json");
+          const videoId = (type === "series" && m.season > 0 && m.episode > 0) ? (imdb + ":" + m.season + ":" + m.episode) : imdb;
+          location.hash = "#/player/" + enc + "/" + mt + "/" + mt + "/" + type + "/" + encodeURIComponent(imdb) + "/" + encodeURIComponent(videoId);
+        } else {
+          location.hash = "#/player/" + enc;
+        }
+        return true;
+      }
+
+      function renderMediaEmbedCardHTML(m, msgId) {
         if (!m) return "";
         const type = m.type === "series" ? "series" : "movie";
         const id = m.id || m.imdb || "";
         const href = id ? "#/detail/" + type + "/" + encodeURIComponent(id) : "";
-        const title = m.title || m.imdb || id || "Open Title";
+        const isDirectStream = Boolean(m.streamUrl && /^(?:https?:\/\/|magnet:\?)/i.test(m.streamUrl));
+        const title = m.title || m.imdb || id || (isDirectStream ? "Direct Stream" : "Open Title");
         const subBits = [type === "series" ? "Series" : "Movie"];
+        if (type === "series" && m.season > 0 && m.episode > 0) {
+          subBits.push("S" + String(m.season).padStart(2, "0") + "E" + String(m.episode).padStart(2, "0"));
+        }
         if (m.year) subBits.push(m.year);
-        if (m.rating) subBits.push("★ " + m.rating);
+        if (isDirectStream) subBits.push(m.streamQuality || "Direct Stream");
+        else if (m.rating) subBits.push("★ " + m.rating);
         const bgUrl = m.backdrop || m.poster || "";
         const posterUrl = m.poster || "";
-        return `<button type="button" class="ss-media-card" data-a="openchatmedia" data-href="${esc(href)}" title="Open ${esc(title)} in iMBerio">
+        const actionAttr = isDirectStream && msgId
+          ? `data-a="playchatstream" data-msgid="${esc(msgId)}" data-href="${esc(href)}" title="Play ${esc(title)} directly in iMBerio"`
+          : `data-a="openchatmedia" data-href="${esc(href)}" title="Open ${esc(title)} in iMBerio"`;
+        const ctaText = isDirectStream ? "▶ Play Stream" : "▶ Open in iMBerio";
+        return `<button type="button" class="ss-media-card" ${actionAttr}>
           ${bgUrl ? `<img class="ss-media-bg" src="${esc(bgUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
           <div class="ss-media-scrim"></div>
           <div class="ss-media-body">
@@ -12088,7 +12198,7 @@ ${SERVERS_CSS}
                 <div class="ss-media-sub">${esc(subBits.join(" · "))}</div>
               </div>
             </div>
-            <div class="ss-media-open">▶ Open in iMBerio</div>
+            <div class="ss-media-open">${ctaText}</div>
           </div>
         </button>`;
       }
@@ -12150,7 +12260,7 @@ ${SERVERS_CSS}
             return `<div class="ss-msg-wrap ${side} card-msg">${renderChatInviteCardHTML(m, f)}${ts}</div>`;
           }
           if (m.kind === "media" && m.media) {
-            return `<div class="ss-msg-wrap ${side} card-msg">${m.text ? `<div class="ss-msg-bub" style="margin-bottom:5px">${esc(m.text)}</div>` : ""}${renderMediaEmbedCardHTML(m.media)}${ts}</div>`;
+            return `<div class="ss-msg-wrap ${side} card-msg">${m.text ? `<div class="ss-msg-bub" style="margin-bottom:5px">${esc(m.text)}</div>` : ""}${renderMediaEmbedCardHTML(m.media, m.id)}${ts}</div>`;
           }
           return `<div class="ss-msg-wrap ${side}"><div class="ss-msg-bub">${esc(m.text || "")}</div>${ts}</div>`;
         }).join("");
@@ -12162,7 +12272,7 @@ ${SERVERS_CSS}
         return `<div class="ss-chat-paste-bar">
           ${m.poster ? `<img class="ss-chat-paste-thumb" src="${esc(m.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
           <div class="ss-chat-paste-info">
-            <div class="ss-chat-paste-kicker">${m.type === "series" ? "Series" : "Movie"} Embed Ready</div>
+            <div class="ss-chat-paste-kicker">${m.streamUrl ? "Direct Stream Ready" : (m.type === "series" ? "Series Embed Ready" : "Movie Embed Ready")}</div>
             <div class="ss-chat-paste-title">${esc(m.title || m.imdb || m.id || "Title")}</div>
           </div>
           <button type="button" class="ss-chat-paste-x" data-a="clearembed" title="Remove embed">✕</button>
@@ -12313,6 +12423,7 @@ ${SERVERS_CSS}
         chatPastePreviewHTML,
         acceptChatInvite,
         declineChatInvite,
+        playChatMediaById,
         dismissChatPopup,
         sendQuickReplyFromPopup,
         previewChatNotification: (pub, text, media) => {
@@ -14249,6 +14360,14 @@ ${SERVERS_CSS}
         case "clearembed":
           Friends.clearPendingChatEmbed();
           break;
+        case "playchatstream": {
+          const activePub = Friends.getActiveChatPub();
+          const mid = t.dataset.msgid || "";
+          if (activePub && mid) {
+            void Friends.playChatMediaById(activePub, mid);
+          }
+          break;
+        }
         case "openchatmedia": {
           const href = t.dataset.href || "";
           if (href && /^#\/detail\//.test(href)) {
