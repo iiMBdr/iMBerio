@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.2
+ * @version 2.3.3
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Added inline quick-reply input inside DM notification popups (pauses timeout while typing, sends on Enter or button click, and opens full chat when clicking the notification card).
+ * @changelog Updated DM notification popups to update in place when a friend sends rapid messages, preserving quick-reply focus and typed text without recreating the card.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9362,7 +9362,9 @@ ${SERVERS_CSS}
 .fr-dm-top{display:flex;align-items:center;gap:6px;min-width:0}
 .fr-dm-name{font-size:13px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .14s}
 .fr-dm-tag{font-size:10px;font-weight:700;padding:1.5px 7px;border-radius:999px;background:rgba(123,91,245,.26);color:#d8ccff;flex:none}
-.fr-dm-text{margin-top:3px;font-size:12.5px;color:rgba(255,255,255,.84);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.fr-dm-msgs{display:flex;flex-direction:column;gap:2px;margin-top:3px}
+.fr-dm-text{font-size:12.5px;color:rgba(255,255,255,.9);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.fr-dm-text.older{font-size:12px;color:rgba(255,255,255,.52);-webkit-line-clamp:1}
 .fr-dm-media{margin-top:8px;padding:7px 9px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(196,181,253,.22);display:flex;align-items:center;gap:9px;min-width:0}
 .fr-dm-poster{width:30px;height:44px;border-radius:5px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
 .fr-dm-mtitle{font-size:12.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -10716,17 +10718,14 @@ ${SERVERS_CSS}
               void hydrateMediaMeta(entry.media).then(() => { saveChatStore(); renderSoon(); });
             }
             if (!isStored && !(S.open && settings.tab === "chat" && activeChatPub === from)) {
-              incomingChatPopups.set(from, {
-                pub: from,
+              queueChatPopupNotification(from, {
                 msgId: entry.id,
                 name: fromName,
                 username: fromUser || existing.username || "",
                 avatar: fromAvatar !== null ? fromAvatar : (existing.avatar ?? null),
                 text: safeText,
-                media: safeMedia,
-                at: Date.now()
+                media: safeMedia
               });
-              renderPopups();
             }
             renderSoon();
           }
@@ -11614,13 +11613,39 @@ ${SERVERS_CSS}
         setTimeout(() => dismissChatPopup(pub, false), 650);
       }
 
-      function buildChatPopupEl(n) {
+      function queueChatPopupNotification(pub, info) {
+        if (!pub || !info) return;
+        const popKey = "dm:" + pub;
+        const ctrl = popupControllers.get(popKey);
+        const prev = (!ctrl || !ctrl.exiting) ? incomingChatPopups.get(pub) : null;
+        const nextLines = prev && Array.isArray(prev.lines) ? prev.lines.slice(-2) : [];
+        if (info.text) nextLines.push(info.text);
+        const nextCount = prev ? (prev.count || 1) + 1 : 1;
+        incomingChatPopups.set(pub, {
+          pub,
+          msgId: info.msgId || ("dm_" + Date.now() + "_" + nextCount),
+          name: info.name || (prev && prev.name) || "Friend",
+          username: info.username || (prev && prev.username) || "",
+          avatar: info.avatar !== undefined && info.avatar !== null ? info.avatar : (prev ? prev.avatar : null),
+          text: info.text || "",
+          lines: nextLines,
+          count: nextCount,
+          media: info.media || (prev ? prev.media : null),
+          at: Date.now()
+        });
+        renderPopups();
+      }
+
+      function chatPopupBodyHTML(n) {
         const who = senderShortName(n);
-        const el = document.createElement("div");
-        el.className = "fr-pop fr-dm-pop";
-        el.dataset.popId = "dm:" + n.pub;
-        el.dataset.msgId = n.msgId || "";
-        const tag = n.media ? (n.media.type === "series" ? "Shared a show" : "Shared a movie") : "New message";
+        const count = n.count || 1;
+        const tag = count > 1
+          ? `${count} new messages`
+          : (n.media ? (n.media.type === "series" ? "Shared a show" : "Shared a movie") : "New message");
+        const lines = Array.isArray(n.lines) && n.lines.length ? n.lines.slice(-3) : (n.text ? [n.text] : []);
+        const msgsHtml = lines.length
+          ? `<div class="fr-dm-msgs">${lines.map((line, i) => `<div class="fr-dm-text${i < lines.length - 1 ? " older" : ""}">${esc(line)}</div>`).join("")}</div>`
+          : "";
         const mediaHtml = n.media ? `<div class="fr-dm-media">
             ${n.media.poster ? `<img class="fr-dm-poster" src="${esc(n.media.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
             <div style="flex:1;min-width:0">
@@ -11628,15 +11653,24 @@ ${SERVERS_CSS}
               <div class="fr-dm-msub">${esc([n.media.type === "series" ? "Series" : "Movie", n.media.year, n.media.rating ? "★ " + n.media.rating : ""].filter(Boolean).join(" · "))}</div>
             </div>
           </div>` : "";
-        el.innerHTML = `<button type="button" class="fr-dm-open-hit" data-a="openchatpop" data-pub="${esc(n.pub)}" title="Open full chat with ${esc(who)}">
-            <div class="fr-dm-hd">
-              <div class="fr-av" style="width:34px;height:34px;background:${colorFor(n.pub)}33;color:${colorFor(n.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(n.avatar))}" alt=""><span class="fr-st on"></span></div>
-              <div class="fr-dm-meta">
-                <div class="fr-dm-top"><span class="fr-dm-name">${esc(who)}</span><span class="fr-dm-tag">${esc(tag)}</span></div>
-                ${n.text ? `<div class="fr-dm-text">${esc(n.text)}</div>` : ""}
-              </div>
+        return `<div class="fr-dm-hd">
+            <div class="fr-av" style="width:34px;height:34px;background:${colorFor(n.pub)}33;color:${colorFor(n.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(n.avatar))}" alt=""><span class="fr-st on"></span></div>
+            <div class="fr-dm-meta">
+              <div class="fr-dm-top"><span class="fr-dm-name">${esc(who)}</span><span class="fr-dm-tag">${esc(tag)}</span></div>
+              ${msgsHtml}
             </div>
-            ${mediaHtml}
+          </div>
+          ${mediaHtml}`;
+      }
+
+      function buildChatPopupEl(n) {
+        const who = senderShortName(n);
+        const el = document.createElement("div");
+        el.className = "fr-pop fr-dm-pop";
+        el.dataset.popId = "dm:" + n.pub;
+        el.dataset.msgId = n.msgId || "";
+        el.innerHTML = `<button type="button" class="fr-dm-open-hit" data-a="openchatpop" data-pub="${esc(n.pub)}" title="Open full chat with ${esc(who)}">
+            ${chatPopupBodyHTML(n)}
           </button>
           <div class="fr-dm-acts">
             <input type="text" class="fr-dm-input" placeholder="Reply to ${esc(who)}…" spellcheck="true" autocomplete="off">
@@ -11686,7 +11720,21 @@ ${SERVERS_CSS}
           const popKey = "dm:" + pub;
           wanted.add(popKey);
           const cur = existingMap.get(popKey);
-          if (cur && cur.dataset.msgId === String(n.msgId || "")) continue;
+          const ctrl = popupControllers.get(popKey);
+          if (cur && (!ctrl || !ctrl.exiting)) {
+            if (cur.dataset.msgId !== String(n.msgId || "")) {
+              cur.dataset.msgId = String(n.msgId || "");
+              const hit = cur.querySelector(".fr-dm-open-hit");
+              if (hit) hit.innerHTML = chatPopupBodyHTML(n);
+              if (ctrl) {
+                ctrl.elapsed = 0;
+                ctrl.lastTs = performance.now();
+                const bar = cur.querySelector(".fr-dm-bar i");
+                if (bar) bar.style.transform = "scaleX(1)";
+              }
+            }
+            continue;
+          }
           if (cur) {
             stopPopupTimer(popKey);
             cur.remove();
@@ -12068,17 +12116,14 @@ ${SERVERS_CSS}
         sendQuickReplyFromPopup,
         previewChatNotification: (pub, text, media) => {
           const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
-          incomingChatPopups.set(pub, {
-            pub,
-            msgId: "prev_" + Date.now(),
+          queueChatPopupNotification(pub, {
+            msgId: "prev_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
             name: f ? f.name : "Friend",
             username: f ? f.username : "",
             avatar: f ? f.avatar : null,
             text: text || "",
-            media: media || null,
-            at: Date.now()
+            media: media || null
           });
-          renderPopups();
         },
         expireOutgoingInvitesForRoom,
         listAcceptedFriendsForBridge,
