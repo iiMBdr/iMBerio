@@ -1,11 +1,11 @@
 /**
  * @name Board Catalogs
  * @description Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.
- * @version 1.1.1
+ * @version 1.1.2
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/board-catalogs.png
  * @default false
- * @changelog Kept Popular visible in Discover (with all genres) and Search working when Popular is hidden from the Home Board.
+ * @changelog Fixed Ctrl+R refresh jump where Continue Watching flashed above Spotlight by pinning Spotlight/Continue Watching order via static boot CSS and synchronous row ordering.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/BoardCatalogs.plugin.js
  */
 
@@ -27,6 +27,7 @@
     const ROW_ID = "imberio-bc-settings-row";
     const PICKER_BTN_ID = "imberio-bc-picker-manage-btn";
     const STYLE_ID = "imberio-bc-inline-css";
+    const ORDER_STYLE_ID = "imberio-bc-order-css";
 
     const CINEMETA_DEFS = [
         { key: "series:year", type: "series", id: "year", defaultName: "New", label: "New - Series", desc: "Latest 2026 series directly from official Cinemeta" },
@@ -1850,6 +1851,42 @@
         return [];
     }
 
+    function ensureBoardOrderStyle() {
+        const savedOrder = getSavedBoardRowOrder();
+        const existing = document.getElementById(ORDER_STYLE_ID);
+        if (!savedOrder.length) {
+            if (existing) existing.remove();
+            return;
+        }
+        if (existing) return;
+        const target = document.head || document.documentElement;
+        if (!target) return;
+        const st = document.createElement("style");
+        st.id = ORDER_STYLE_ID;
+        st.textContent = `
+            [class*="board-content-"]:not([class*="board-content-container-"]) {
+                display: flex !important;
+                flex-direction: column !important;
+            }
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="board-spotlight-"],
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="spotlight-"],
+            #imberio-cw-spotlight-host {
+                order: -200 !important;
+                flex-shrink: 0 !important;
+            }
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="continue-watching-row-"],
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="continue-watching-"] {
+                order: 10 !important;
+                flex-shrink: 0 !important;
+            }
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="board-row-"]:not([class*="continue-watching-"]) {
+                order: 500;
+                flex-shrink: 0 !important;
+            }
+        `;
+        target.appendChild(st);
+    }
+
     function applyBoardRowOrderNow() {
         if (!alive) return;
         const hash = (location.hash || "").split("?")[0].toLowerCase();
@@ -1857,25 +1894,21 @@
 
         const savedOrder = getSavedBoardRowOrder();
         if (!savedOrder.length) return;
+        ensureBoardOrderStyle();
 
         const boardRows = Array.from(document.querySelectorAll('[class*="board-row-"]'));
         if (!boardRows.length) return;
 
         const parent = boardRows[0].parentElement;
         if (parent) {
-            const cs = window.getComputedStyle(parent);
-            if (cs.display !== "flex" || cs.flexDirection !== "column") {
-                parent.style.setProperty("display", "flex", "important");
-                parent.style.setProperty("flex-direction", "column", "important");
-            }
-            // Keep Spotlight & Continue Watching always pinned above catalog rows
+            // Keep Spotlight (-200) & any hero skeleton (0) strictly above Continue Watching (10) and catalog rows (100+)
             Array.from(parent.children).forEach((child) => {
                 if (!(child instanceof HTMLElement)) return;
                 const cls = typeof child.className === "string" ? child.className : "";
                 if (child.id === "imberio-cw-spotlight-host" || /spotlight-/i.test(cls)) {
-                    child.style.order = "-200";
+                    if (child.style.order !== "-200") child.style.order = "-200";
                 } else if (/continue-watching-/i.test(cls)) {
-                    child.style.order = "-100";
+                    if (child.style.order !== "10") child.style.order = "10";
                 }
             });
         }
@@ -1884,7 +1917,7 @@
             if (!(row instanceof HTMLElement)) return;
             const cls = typeof row.className === "string" ? row.className : "";
             if (/continue-watching-/i.test(cls)) {
-                row.style.order = "-100";
+                if (row.style.order !== "10") row.style.order = "10";
                 return;
             }
             const titleEl = row.querySelector('[class*="title-"]');
@@ -1897,7 +1930,8 @@
                 const stripped = titleNorm.replace(/\s*-\s*/g, " ");
                 matchIdx = savedOrder.findIndex((s) => s.replace(/\s*-\s*/g, " ") === stripped);
             }
-            row.style.order = matchIdx >= 0 ? String(matchIdx + 1) : String(500 + naturalIdx);
+            const want = matchIdx >= 0 ? String(100 + matchIdx) : String(500 + naturalIdx);
+            if (row.style.order !== want) row.style.order = want;
         });
     }
 
@@ -1931,26 +1965,41 @@
         document.getElementById(ROW_ID)?.remove();
         document.getElementById(PICKER_BTN_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
+        document.getElementById(ORDER_STYLE_ID)?.remove();
+        document.querySelectorAll('[class*="board-row-"], [class*="board-spotlight-"], [class*="continue-watching-"]').forEach((el) => {
+            if (el instanceof HTMLElement) el.style.order = "";
+        });
         delete window.__imberioBoardCatalogsCleanup;
     }
 
     function onHashChange() {
+        applyBoardRowOrderNow();
         scheduleSync(80);
     }
 
     window.__imberioBoardCatalogsCleanup = cleanup;
     window.addEventListener("hashchange", onHashChange);
     window.addEventListener("keydown", onKeyDownCapture, true);
+    ensureBoardOrderStyle();
 
     observer = new MutationObserver(() => {
         if (!alive) return;
         const h = (location.hash || "").split("?")[0].toLowerCase();
-        if (h.startsWith("#/settings") || h === "" || h === "#" || h === "#/" || h === "#/board") {
+        if (h === "" || h === "#" || h === "#/" || h === "#/board") {
+            applyBoardRowOrderNow();
+        } else if (h.startsWith("#/settings")) {
             scheduleSync(60);
         }
     });
     if (document.body) {
         observer.observe(document.body, { childList: true, subtree: true });
+    } else {
+        document.addEventListener("DOMContentLoaded", () => {
+            if (!alive) return;
+            ensureBoardOrderStyle();
+            observer.observe(document.body, { childList: true, subtree: true });
+            applyBoardRowOrderNow();
+        }, { once: true });
     }
     // Sync initial order from live Cinemeta/addons if not yet stored in localStorage
     if (!getSavedBoardRowOrder().length) {
@@ -1961,5 +2010,6 @@
             }
         }).catch(() => {});
     }
+    applyBoardRowOrderNow();
     scheduleSync(120);
 })();
