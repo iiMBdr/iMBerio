@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.1
+ * @version 2.3.2
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Added acrylic incoming DM notification popups with auto-dismiss timeout bar (pauses on hover, shows movie/show thumbnail for embeds, and 1-click Reply to open the thread).
+ * @changelog Added inline quick-reply input inside DM notification popups (pauses timeout while typing, sends on Enter or button click, and opens full chat when clicking the notification card).
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9356,18 +9356,24 @@ ${SERVERS_CSS}
 .fr-pop.fr-dm-pop{position:relative;overflow:hidden;padding:13px 14px 15px;border-radius:20px;background:color-mix(in srgb,#131024 94%,transparent);border:1px solid rgba(196,181,253,.28);box-shadow:0 2px 10px rgba(0,0,0,.45),0 20px 48px rgba(0,0,0,.76),inset 0 1px 0 rgba(255,255,255,.12);animation:ssEnterSlideRight 360ms cubic-bezier(.16,1,.3,1) forwards}
 .fr-pop.fr-dm-pop.is-exiting{pointer-events:none;animation:ssExitSlideOut 320ms cubic-bezier(.4,0,.2,1) forwards}
 .fr-dm-hd{display:flex;align-items:center;gap:10px;min-width:0}
+.fr-dm-open-hit{display:block;width:100%;padding:0;border:0;background:none;color:inherit;text-align:left;cursor:pointer;font-family:inherit;outline:none}
+.fr-dm-open-hit:hover .fr-dm-name{color:#c4b5fd}
 .fr-dm-meta{flex:1;min-width:0}
 .fr-dm-top{display:flex;align-items:center;gap:6px;min-width:0}
-.fr-dm-name{font-size:13px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-dm-name{font-size:13px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .14s}
 .fr-dm-tag{font-size:10px;font-weight:700;padding:1.5px 7px;border-radius:999px;background:rgba(123,91,245,.26);color:#d8ccff;flex:none}
 .fr-dm-text{margin-top:3px;font-size:12.5px;color:rgba(255,255,255,.84);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
 .fr-dm-media{margin-top:8px;padding:7px 9px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(196,181,253,.22);display:flex;align-items:center;gap:9px;min-width:0}
 .fr-dm-poster{width:30px;height:44px;border-radius:5px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
 .fr-dm-mtitle{font-size:12.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fr-dm-msub{font-size:11px;color:rgba(255,255,255,.62);margin-top:1px}
-.fr-dm-acts{display:flex;align-items:center;gap:8px;margin-top:10px}
-.fr-dm-reply{flex:1;height:32px;border-radius:999px;border:0;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;font-size:12px;font-weight:700;cursor:pointer;transition:filter .14s,transform .12s}
-.fr-dm-reply:hover{filter:brightness(1.12);transform:translateY(-1px)}
+.fr-dm-acts{display:flex;align-items:center;gap:6px;margin-top:10px}
+.fr-dm-input{flex:1;min-width:0;height:32px;padding:0 12px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.07);color:#fff;font-size:12px;outline:none;transition:border-color .15s,background .15s}
+.fr-dm-input::placeholder{color:rgba(255,255,255,.45)}
+.fr-dm-input:focus{border-color:#a78bfa;background:rgba(255,255,255,.1)}
+.fr-dm-send{width:32px;height:32px;border-radius:999px;border:0;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:filter .14s,transform .12s}
+.fr-dm-send:hover{filter:brightness(1.14);transform:translateY(-1px)}
+.fr-dm-sent-pill{flex:1;height:32px;border-radius:999px;background:rgba(34,197,94,.18);border:1px solid rgba(74,222,128,.4);color:#86efac;font-size:12px;font-weight:700;display:grid;place-items:center}
 .fr-dm-x{width:32px;height:32px;border-radius:999px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.07);color:rgba(255,255,255,.75);display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s,color .14s}
 .fr-dm-x:hover{background:rgba(255,255,255,.16);color:#fff}
 .fr-dm-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.08)}
@@ -11536,22 +11542,40 @@ ${SERVERS_CSS}
         const popKey = "dm:" + pub;
         stopPopupTimer(popKey);
         const bar = cardEl.querySelector(".fr-dm-bar i");
+        const input = cardEl.querySelector(".fr-dm-input");
         const ctrl = {
           el: cardEl,
           elapsed: 0,
-          paused: false,
+          hovering: false,
+          focused: false,
           exiting: false,
           raf: 0,
           exitTimer: 0,
           lastTs: performance.now()
         };
-        cardEl.addEventListener("mouseenter", () => { ctrl.paused = true; });
-        cardEl.addEventListener("mouseleave", () => { ctrl.paused = false; ctrl.lastTs = performance.now(); });
+        const isPaused = () => ctrl.hovering || ctrl.focused || (input && input.value.trim().length > 0);
+        cardEl.addEventListener("mouseenter", () => { ctrl.hovering = true; });
+        cardEl.addEventListener("mouseleave", () => { ctrl.hovering = false; ctrl.lastTs = performance.now(); });
+        if (input) {
+          input.addEventListener("focus", () => { ctrl.focused = true; });
+          input.addEventListener("blur", () => { ctrl.focused = false; ctrl.lastTs = performance.now(); });
+          input.addEventListener("click", (ev) => ev.stopPropagation());
+          input.addEventListener("keydown", (ev) => {
+            ev.stopPropagation();
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              sendQuickReplyFromPopup(cardEl, pub);
+            } else if (ev.key === "Escape") {
+              ev.preventDefault();
+              dismissChatPopup(pub, false);
+            }
+          });
+        }
         const tick = (now) => {
           if (ctrl.exiting || !cardEl.isConnected) return;
           const dt = Math.min(64, Math.max(0, now - ctrl.lastTs));
           ctrl.lastTs = now;
-          if (!ctrl.paused) {
+          if (!isPaused()) {
             ctrl.elapsed += dt;
             const rem = Math.max(0, 1 - ctrl.elapsed / CHAT_POPUP_TTL_MS);
             if (bar) bar.style.transform = "scaleX(" + rem.toFixed(4) + ")";
@@ -11564,6 +11588,30 @@ ${SERVERS_CSS}
         };
         popupControllers.set(popKey, ctrl);
         ctrl.raf = requestAnimationFrame(tick);
+      }
+
+      function sendQuickReplyFromPopup(cardEl, pub) {
+        if (!cardEl || !pub) return;
+        const input = cardEl.querySelector(".fr-dm-input");
+        const txt = input ? input.value.trim() : "";
+        if (!txt) {
+          if (input) input.focus();
+          return;
+        }
+        const res = sendChatMessage(pub, txt, null);
+        if (!res || !res.ok) return;
+        markChatRead(pub);
+        const acts = cardEl.querySelector(".fr-dm-acts");
+        if (acts) {
+          acts.innerHTML = `<div class="fr-dm-sent-pill">Sent ✓</div>`;
+        }
+        const popKey = "dm:" + pub;
+        const ctrl = popupControllers.get(popKey);
+        if (ctrl) {
+          cancelAnimationFrame(ctrl.raf);
+          clearTimeout(ctrl.exitTimer);
+        }
+        setTimeout(() => dismissChatPopup(pub, false), 650);
       }
 
       function buildChatPopupEl(n) {
@@ -11580,16 +11628,21 @@ ${SERVERS_CSS}
               <div class="fr-dm-msub">${esc([n.media.type === "series" ? "Series" : "Movie", n.media.year, n.media.rating ? "★ " + n.media.rating : ""].filter(Boolean).join(" · "))}</div>
             </div>
           </div>` : "";
-        el.innerHTML = `<div class="fr-dm-hd">
-            <div class="fr-av" style="width:34px;height:34px;background:${colorFor(n.pub)}33;color:${colorFor(n.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(n.avatar))}" alt=""><span class="fr-st on"></span></div>
-            <div class="fr-dm-meta">
-              <div class="fr-dm-top"><span class="fr-dm-name">${esc(who)}</span><span class="fr-dm-tag">${esc(tag)}</span></div>
-              ${n.text ? `<div class="fr-dm-text">${esc(n.text)}</div>` : ""}
+        el.innerHTML = `<button type="button" class="fr-dm-open-hit" data-a="openchatpop" data-pub="${esc(n.pub)}" title="Open full chat with ${esc(who)}">
+            <div class="fr-dm-hd">
+              <div class="fr-av" style="width:34px;height:34px;background:${colorFor(n.pub)}33;color:${colorFor(n.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(n.avatar))}" alt=""><span class="fr-st on"></span></div>
+              <div class="fr-dm-meta">
+                <div class="fr-dm-top"><span class="fr-dm-name">${esc(who)}</span><span class="fr-dm-tag">${esc(tag)}</span></div>
+                ${n.text ? `<div class="fr-dm-text">${esc(n.text)}</div>` : ""}
+              </div>
             </div>
-          </div>
-          ${mediaHtml}
+            ${mediaHtml}
+          </button>
           <div class="fr-dm-acts">
-            <button type="button" class="fr-dm-reply" data-a="openchatpop" data-pub="${esc(n.pub)}">Reply</button>
+            <input type="text" class="fr-dm-input" placeholder="Reply to ${esc(who)}…" spellcheck="true" autocomplete="off">
+            <button type="button" class="fr-dm-send" data-a="sendchatpop" data-pub="${esc(n.pub)}" title="Send reply" aria-label="Send reply">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+            </button>
             <button type="button" class="fr-dm-x" data-a="dismisschatpop" data-pub="${esc(n.pub)}" title="Dismiss" aria-label="Dismiss">✕</button>
           </div>
           <div class="fr-dm-bar"><i></i></div>`;
@@ -12012,6 +12065,7 @@ ${SERVERS_CSS}
         acceptChatInvite,
         declineChatInvite,
         dismissChatPopup,
+        sendQuickReplyFromPopup,
         previewChatNotification: (pub, text, media) => {
           const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
           incomingChatPopups.set(pub, {
@@ -13859,6 +13913,10 @@ ${SERVERS_CSS}
         case "openchatpop":
           e.stopPropagation();
           if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
+          break;
+        case "sendchatpop":
+          e.stopPropagation();
+          if (t.dataset.pub) Friends.sendQuickReplyFromPopup(t.closest(".fr-dm-pop"), t.dataset.pub);
           break;
         case "dismisschatpop":
           e.stopPropagation();
