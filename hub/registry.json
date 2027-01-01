@@ -15,11 +15,11 @@
       "name": "Ambient Glow",
       "author": "iiMBdr",
       "description": "Replaces cinema black bars on top, bottom, and sides with a clear, real-time immersive ambient extension flowing seamlessly from the active video frame.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/ambient-glow.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/AmbientGlow.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js",
-      "sha256": "7ee11c96814c87dd6aac511046aad363b12990cd7edef92f09d2de8d153c27df",
+      "sha256": "31f7ba98842eb8c1b73f09fd0181f69a461150a6bb6d56fa96dc95743dff2df3",
       "default": false
     },
     {

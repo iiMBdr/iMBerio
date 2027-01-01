@@ -1,10 +1,10 @@
 /**
  * @name Ambient Glow
  * @description Replaces cinema black bars on top, bottom, and sides with a clear, real-time immersive ambient extension flowing seamlessly from the active video frame.
- * @version 1.1.0
+ * @version 1.2.0
  * @author iiMBdr
  * @default false
- * @changelog Upgraded to clear 1:1 progressive-blur cinema extension (crisp near video edge, soft ambient glow outward), eliminated edge drop-shadow crease via native-resolution clip-path & fine bar scanning, added Clear preset, and faster motion tracking.
+ * @changelog Fixed slider dragging getting stuck (eliminated mid-drag popover rebuild & IPC storm) and completely rewrote cinema bar detection with mathematical-first locking, strict sharp-edge baked-bar verification, and monotonic high-watermark anti-blink protection so the glow never invades the video.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js
  */
 
@@ -74,6 +74,9 @@
     let lastBarScanAt = 0;
     let snapNextFrame = true;
     let popoverOpen = false;
+    let isDraggingSlider = false;
+    let suppressOnSavedUntil = 0;
+    let sliderPreviewRaf = 0;
     let osdTimer = null;
     let domObserver = null;
     let btnSyncRaf = 0;
@@ -81,6 +84,7 @@
     // Playback & MPV metadata state
     let isPaused = false;
     let subActive = false;
+    let mpvCurrentPath = "";
     let mpvVideoParams = null;
     let mpvPanscan = 0;
     let mpvVideoZoom = 0;
@@ -88,11 +92,14 @@
     const mpvUnsubs = [];
     const playerUnsubs = [];
 
-    // Bar detection state (normalized [0..0.34] fractions of frame W/H)
+    // Bar detection state (normalized [0..0.32] fractions of frame W/H)
     const curBars = { top: 0, bottom: 0, left: 0, right: 0 };
     const lockedBaked = { top: 0, bottom: 0, left: 0, right: 0 };
+    // High-watermark: smallest bar depth proven to contain real lit video in this file (1 = unproven)
+    const provenMinBar = { tb: 1, lr: 1 };
     const growStreak = { tb: 0, lr: 0, tbCand: 0, lrCand: 0 };
     const shrinkStreak = { tb: 0, lr: 0 };
+    const lastMathBars = { top: 0, bottom: 0, left: 0, right: 0 };
     let visibilityAlpha = 0;
     let activeMountMode = ""; // "mpv" | "html5" | ""
     let activeSourceKind = "";
@@ -178,13 +185,19 @@
         return { ...DEFAULT_PREFS };
     }
 
-    function savePrefs() {
+    function savePrefsLocalOnly() {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
         } catch {}
+    }
+
+    function savePrefs(syncSettingsBridge = false) {
+        savePrefsLocalOnly();
+        if (!syncSettingsBridge) return;
         try {
             const bridge = getScopedSettingsBridge();
             if (bridge) {
+                suppressOnSavedUntil = Date.now() + 900;
                 if (prefs.preset && PRESETS[prefs.preset]) {
                     Promise.resolve(bridge.save("preset", prefs.preset)).catch(() => {});
                 }
@@ -218,6 +231,12 @@
         lockedBaked.bottom = 0;
         lockedBaked.left = 0;
         lockedBaked.right = 0;
+        provenMinBar.tb = 1;
+        provenMinBar.lr = 1;
+        lastMathBars.top = 0;
+        lastMathBars.bottom = 0;
+        lastMathBars.left = 0;
+        lastMathBars.right = 0;
         growStreak.tb = 0;
         growStreak.lr = 0;
         growStreak.tbCand = 0;
@@ -270,6 +289,7 @@
                 background: rgba(14, 12, 26, 0.84);
                 backdrop-filter: blur(22px) saturate(1.35);
                 -webkit-backdrop-filter: blur(22px) saturate(1.35);
+                -webkit-app-region: no-drag;
                 border: 1px solid rgba(167, 139, 250, 0.34);
                 box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 22px rgba(123, 91, 245, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
                 color: rgba(255, 255, 255, 0.94);
@@ -387,26 +407,52 @@
                 color: #c4b5fd;
                 font-weight: 600;
             }
-            #${POPOVER_ID} input[type="range"] {
-                -webkit-appearance: none;
-                appearance: none;
+            #${POPOVER_ID} .ag-range {
+                position: relative;
                 width: 100%;
-                height: 4px;
+                height: 22px;
+                display: flex;
+                align-items: center;
+                cursor: pointer;
+                touch-action: none;
+                -webkit-user-select: none;
+                user-select: none;
+                outline: none;
+            }
+            #${POPOVER_ID} .ag-range-track {
+                position: relative;
+                width: 100%;
+                height: 5px;
                 border-radius: 999px;
                 background: rgba(255, 255, 255, 0.16);
-                outline: none;
-                cursor: pointer;
+                overflow: visible;
+                pointer-events: none;
             }
-            #${POPOVER_ID} input[type="range"]::-webkit-slider-thumb {
-                -webkit-appearance: none;
-                appearance: none;
-                width: 14px;
-                height: 14px;
+            #${POPOVER_ID} .ag-range-fill {
+                position: absolute;
+                left: 0;
+                top: 0;
+                bottom: 0;
+                border-radius: 999px;
+                background: linear-gradient(90deg, #7c3aed, #a78bfa);
+                pointer-events: none;
+            }
+            #${POPOVER_ID} .ag-range-thumb {
+                position: absolute;
+                top: 50%;
+                width: 15px;
+                height: 15px;
                 border-radius: 50%;
-                background: #c4b5fd;
+                transform: translate(-50%, -50%);
+                background: #ede9fe;
                 border: 2px solid #161229;
-                box-shadow: 0 0 8px rgba(139, 92, 246, 0.65);
-                cursor: pointer;
+                box-shadow: 0 0 10px rgba(139, 92, 246, 0.78);
+                pointer-events: none;
+                transition: transform 0.08s ease;
+            }
+            #${POPOVER_ID} .ag-range.is-dragging .ag-range-thumb {
+                transform: translate(-50%, -50%) scale(1.18);
+                box-shadow: 0 0 14px rgba(167, 139, 250, 0.95);
             }
             #${POPOVER_ID} .ag-divider {
                 height: 1px;
@@ -606,18 +652,25 @@
         }
 
         if (!mpvKeepAspect || Math.abs(mpvPanscan) > 0.005 || Math.abs(mpvVideoZoom) > 0.005) {
+            lastMathBars.top = 0;
+            lastMathBars.bottom = 0;
+            lastMathBars.left = 0;
+            lastMathBars.right = 0;
             return out;
         }
-        if (!mpvVideoParams || typeof mpvVideoParams !== "object") return out;
+        if (!mpvVideoParams || typeof mpvVideoParams !== "object") {
+            // Hold last known valid mathBars across transient track-switch/seek frames (never blink to 0!)
+            return { ...lastMathBars };
+        }
         const viewW = source.w || window.innerWidth;
         const viewH = source.h || window.innerHeight;
-        if (viewW <= 0 || viewH <= 0) return out;
+        if (viewW <= 0 || viewH <= 0) return { ...lastMathBars };
 
         const paramAspect = Number(mpvVideoParams.aspect || mpvVideoParams["par-aspect"] || 0);
         const paramW = Number(mpvVideoParams.dw || mpvVideoParams.w || 0);
         const paramH = Number(mpvVideoParams.dh || mpvVideoParams.h || 0);
         const vidAspect = paramAspect > 0.2 ? paramAspect : paramW > 0 && paramH > 0 ? paramW / paramH : 0;
-        if (vidAspect <= 0.2) return out;
+        if (vidAspect <= 0.2) return { ...lastMathBars };
 
         const viewAspect = viewW / viewH;
         if (vidAspect > viewAspect * 1.015) {
@@ -629,6 +682,10 @@
             out.left = frac;
             out.right = frac;
         }
+        lastMathBars.top = out.top;
+        lastMathBars.bottom = out.bottom;
+        lastMathBars.left = out.left;
+        lastMathBars.right = out.right;
         return out;
     }
 
@@ -641,6 +698,21 @@
             return;
         }
 
+        // RULE 1 (ZERO-BLINK GUARANTEE):
+        // If MPV/HTML5 math ALREADY gives non-trivial viewport bars (true cropped 2.39:1 / 2.00:1 / 1.85:1 / 4:3 file),
+        // trust exact mathematical bars 100% — never let pixel scanning invade dark scenes inside the video!
+        if (mathBars.top > 0.015 || mathBars.bottom > 0.015 || mathBars.left > 0.015 || mathBars.right > 0.015) {
+            lockedBaked.top = 0;
+            lockedBaked.bottom = 0;
+            lockedBaked.left = 0;
+            lockedBaked.right = 0;
+            growStreak.tb = 0;
+            growStreak.lr = 0;
+            shrinkStreak.tb = 0;
+            shrinkStreak.lr = 0;
+            return;
+        }
+
         let data;
         try {
             data = sampleCtx.getImageData(0, 0, SW, SH).data;
@@ -648,11 +720,11 @@
             return;
         }
 
-        // Guard against fade-to-black / pitch-black scenes (strided center check)
+        // Guard against fade-to-black / dark scenes: require real lit content in the active center
         let brightCenterPx = 0;
         let maxLuma = 0;
-        const cx0 = Math.floor(SW * 0.25);
-        const cx1 = Math.ceil(SW * 0.75);
+        const cx0 = Math.floor(SW * 0.22);
+        const cx1 = Math.ceil(SW * 0.78);
         const cy0 = Math.floor(SH * 0.28);
         const cy1 = Math.ceil(SH * 0.72);
         for (let y = cy0; y < cy1; y += 6) {
@@ -660,97 +732,141 @@
                 const idx = (y * SW + x) * 4;
                 const peak = Math.max(data[idx], data[idx + 1], data[idx + 2]);
                 if (peak > maxLuma) maxLuma = peak;
-                if (peak > 24) brightCenterPx++;
+                if (peak > 34) brightCenterPx++;
             }
         }
-        if (maxLuma < 28 || brightCenterPx < 6) return;
+        // Hold locked bar geometry untouched during dark scenes / fades / credits!
+        if (maxLuma < 44 || brightCenterPx < 10) return;
 
-        const DARK_THRESH = 20;
-        const maxScanY = Math.floor(SH * 0.31);
-        const maxScanX = Math.floor(SW * 0.31);
+        // STRICT true-black bar threshold (<= 13 catches real encoded black bars while rejecting dark cinema shadows RGB 16-30!)
+        const BAR_BLACK_MAX = 13;
+        const ACTIVE_EDGE_MIN = 22;
+        const maxScanY = Math.floor(SH * 0.29);
+        const maxScanX = Math.floor(SW * 0.29);
+        const xStart = Math.max(2, Math.floor(SW * 0.02));
+        const xEnd = Math.min(SW - 2, Math.ceil(SW * 0.98));
+        const farLeftEnd = Math.floor(SW * 0.13);
+        const farRightStart = Math.ceil(SW * 0.87);
 
-        const isRowActiveVideo = (y) => {
+        // Measures row stats: far-edge pixels (immune to centered subtitles!) + full-row brightness
+        const analyzeRow = (y) => {
+            let farSamples = 0;
+            let farBright = 0;
             let totalSamples = 0;
-            let totalNonBlack = 0;
-            let farEdgeSamples = 0;
-            let farEdgeNonBlack = 0;
-            const xStart = Math.max(2, Math.floor(SW * 0.02));
-            const xEnd = Math.min(SW - 2, Math.ceil(SW * 0.98));
-            const farLeftEnd = Math.floor(SW * 0.13);
-            const farRightStart = Math.ceil(SW * 0.87);
-
+            let totalBright = 0;
+            let totalAboveEdge = 0;
+            let lumaSum = 0;
             for (let x = xStart; x < xEnd; x += 2) {
                 totalSamples++;
-                const isFarEdge = x < farLeftEnd || x >= farRightStart;
-                if (isFarEdge) farEdgeSamples++;
+                const isFar = x < farLeftEnd || x >= farRightStart;
+                if (isFar) farSamples++;
                 const idx = (y * SW + x) * 4;
-                if (Math.max(data[idx], data[idx + 1], data[idx + 2]) > DARK_THRESH) {
-                    totalNonBlack++;
-                    if (isFarEdge) farEdgeNonBlack++;
+                const peak = Math.max(data[idx], data[idx + 1], data[idx + 2]);
+                lumaSum += peak;
+                if (peak > BAR_BLACK_MAX) {
+                    totalBright++;
+                    if (isFar) farBright++;
+                }
+                if (peak >= ACTIVE_EDGE_MIN) {
+                    totalAboveEdge++;
                 }
             }
-            // Immune even to wide multi-line subtitles in the bottom black bar (subtitles sit inside 13%..87% and never fill 65% solid width!)
-            return farEdgeNonBlack >= farEdgeSamples * 0.12 || totalNonBlack >= totalSamples * 0.65;
+            return {
+                isVideo: (farSamples > 0 && farBright >= farSamples * 0.10) || totalBright >= totalSamples * 0.65,
+                isPureFlatBar: (farSamples > 0 && farBright <= farSamples * 0.02) && totalBright <= totalSamples * 0.64,
+                avgLuma: totalSamples > 0 ? lumaSum / totalSamples : 0,
+                edgeCoverage: totalSamples > 0 ? totalAboveEdge / totalSamples : 0,
+            };
         };
 
         const isColActiveVideo = (x) => {
             let samples = 0;
             let nonBlack = 0;
-            const yStart = Math.max(4, Math.floor(mathBars.top * SH) + 4);
-            const yEnd = Math.min(SH - 4, Math.ceil((1 - mathBars.bottom) * SH) - 4);
+            const yStart = 6;
+            const yEnd = SH - 6;
             for (let y = yStart; y < yEnd; y += 3) {
                 samples++;
                 const idx = (y * SW + x) * 4;
-                if (Math.max(data[idx], data[idx + 1], data[idx + 2]) > DARK_THRESH) {
+                if (Math.max(data[idx], data[idx + 1], data[idx + 2]) > BAR_BLACK_MAX) {
                     nonBlack++;
                 }
             }
-            return samples > 0 && nonBlack >= samples * 0.14;
+            return samples > 0 && nonBlack >= samples * 0.10;
         };
 
         let rawTop = 0;
         for (let y = 0; y < maxScanY; y++) {
-            if (isRowActiveVideo(y)) break;
+            const st = analyzeRow(y);
+            if (st.isVideo || !st.isPureFlatBar) break;
             rawTop = y + 1;
         }
         let rawBottom = 0;
         for (let y = SH - 1; y >= SH - maxScanY; y--) {
-            if (isRowActiveVideo(y)) break;
+            const st = analyzeRow(y);
+            if (st.isVideo || !st.isPureFlatBar) break;
             rawBottom = SH - y;
         }
 
-        // Exact 1/162 precision symmetry check (with lighten blend, +0..1px safety coverage eliminates BOTH black gap AND bright hairline!)
-        let symTB = 0;
-        if (rawTop >= 5 && rawBottom >= 5 && Math.abs(rawTop - rawBottom) <= 10) {
-            symTB = Math.min(rawTop, rawBottom) / SH;
+        // Update monotonic high-watermark whenever real lit video extends closer to the screen edge!
+        const minObservedTB = Math.min(rawTop, rawBottom) / SH;
+        if (minObservedTB < provenMinBar.tb) {
+            // Only tighten high-watermark if the active row actually has bright real video content (not noise)
+            const topActiveRow = analyzeRow(Math.min(SH - 1, rawTop + 1));
+            const botActiveRow = analyzeRow(Math.max(0, SH - 1 - rawBottom - 1));
+            if (topActiveRow.edgeCoverage >= 0.25 || botActiveRow.edgeCoverage >= 0.25) {
+                provenMinBar.tb = minObservedTB;
+            }
         }
 
-        if (symTB < lockedBaked.top - 0.02) {
+        // Mandatory razor-sharp horizontal step edge check (true cinema bars have an abrupt flat-black -> bright-video cliff!)
+        let symTB = 0;
+        if (rawTop >= 5 && rawBottom >= 5 && Math.abs(rawTop - rawBottom) <= 3) {
+            const topIn1 = analyzeRow(Math.min(SH - 1, rawTop + 1));
+            const topIn2 = analyzeRow(Math.min(SH - 1, rawTop + 2));
+            const botIn1 = analyzeRow(Math.max(0, SH - 1 - rawBottom - 1));
+            const botIn2 = analyzeRow(Math.max(0, SH - 1 - rawBottom - 2));
+            const sharpTop = Math.max(topIn1.edgeCoverage, topIn2.edgeCoverage) >= 0.30 && Math.max(topIn1.avgLuma, topIn2.avgLuma) >= 22;
+            const sharpBot = Math.max(botIn1.edgeCoverage, botIn2.edgeCoverage) >= 0.30 && Math.max(botIn1.avgLuma, botIn2.avgLuma) >= 22;
+            if (sharpTop && sharpBot) {
+                symTB = Math.min(rawTop, rawBottom) / SH;
+            }
+        }
+
+        // RULE 2 (NEVER BLINK INTO THE VIDEO!):
+        // - If video opens up past lockedBaked (e.g., IMAX 16:9 scene), shrink IMMEDIATELY in 2 scans!
+        // - Once locked to cinema bars (> 3%), NEVER grow deeper during dark scenes!
+        // - From full 16:9 (lockedBaked === 0): fast 6-scan lock (~1.1s) if unproven, or sustained 22-scan (~4s)
+        //   razor-sharp exact-row lock if transitioning after a full-screen 16:9 intro/IMAX scene!
+        if (minObservedTB < lockedBaked.top - 0.015) {
             shrinkStreak.tb++;
             growStreak.tb = 0;
             if (shrinkStreak.tb >= 2) {
-                lockedBaked.top = symTB;
-                lockedBaked.bottom = symTB;
+                const nextBar = minObservedTB < 0.03 ? 0 : minObservedTB;
+                lockedBaked.top = nextBar;
+                lockedBaked.bottom = nextBar;
                 shrinkStreak.tb = 0;
             }
-        } else if (symTB > Math.max(lockedBaked.top, mathBars.top) + 0.012) {
+        } else if (symTB >= 0.03 && symTB <= 0.27 && lockedBaked.top < 0.03) {
             shrinkStreak.tb = 0;
-            if (Math.abs(symTB - growStreak.tbCand) <= 0.025) {
+            const withinProven = symTB <= provenMinBar.tb + 0.015;
+            const neededScans = withinProven ? 6 : 22;
+            if (Math.abs(symTB - growStreak.tbCand) <= 0.012) {
                 growStreak.tb++;
             } else {
                 growStreak.tbCand = symTB;
                 growStreak.tb = 1;
             }
-            if (growStreak.tb >= 5) {
+            if (growStreak.tb >= neededScans) {
                 lockedBaked.top = symTB;
                 lockedBaked.bottom = symTB;
                 growStreak.tb = 0;
             }
         } else {
             shrinkStreak.tb = 0;
-            growStreak.tb = 0;
+            if (symTB === 0) growStreak.tb = 0;
         }
 
+        // Pillarbox check (4:3 inside 16:9 or 16:9 inside 21:9) with identical anti-blink high-watermark!
         let rawLeft = 0;
         for (let x = 0; x < maxScanX; x++) {
             if (isColActiveVideo(x)) break;
@@ -761,35 +877,45 @@
             if (isColActiveVideo(x)) break;
             rawRight = SW - x;
         }
+        const minObservedLR = Math.min(rawLeft, rawRight) / SW;
+        if (minObservedLR < provenMinBar.lr) {
+            provenMinBar.lr = minObservedLR;
+        }
+
         let symLR = 0;
-        if (rawLeft >= 8 && rawRight >= 8 && Math.abs(rawLeft - rawRight) <= 12) {
+        if (rawLeft >= 10 && rawRight >= 10 && Math.abs(rawLeft - rawRight) <= 4) {
             symLR = Math.min(rawLeft, rawRight) / SW;
         }
 
-        if (symLR < lockedBaked.left - 0.02) {
+        if (minObservedLR < lockedBaked.left - 0.015) {
             shrinkStreak.lr++;
             growStreak.lr = 0;
             if (shrinkStreak.lr >= 2) {
-                lockedBaked.left = symLR;
-                lockedBaked.right = symLR;
+                const nextBar = minObservedLR < 0.03 ? 0 : minObservedLR;
+                lockedBaked.left = nextBar;
+                lockedBaked.right = nextBar;
                 shrinkStreak.lr = 0;
             }
-        } else if (symLR > Math.max(lockedBaked.left, mathBars.left) + 0.012) {
+        } else if (
+            symLR >= 0.035 &&
+            symLR <= provenMinBar.lr + 0.015 &&
+            lockedBaked.left < symLR - 0.012
+        ) {
             shrinkStreak.lr = 0;
-            if (Math.abs(symLR - growStreak.lrCand) <= 0.025) {
+            if (Math.abs(symLR - growStreak.lrCand) <= 0.015) {
                 growStreak.lr++;
             } else {
                 growStreak.lrCand = symLR;
                 growStreak.lr = 1;
             }
-            if (growStreak.lr >= 5) {
+            if (growStreak.lr >= 6) {
                 lockedBaked.left = symLR;
                 lockedBaked.right = symLR;
                 growStreak.lr = 0;
             }
         } else {
             shrinkStreak.lr = 0;
-            growStreak.lr = 0;
+            if (symLR === 0) growStreak.lr = 0;
         }
     }
 
@@ -1163,9 +1289,19 @@
 
     // -------------------- Player Control Bar Button + Acrylic Popover --------------------
     function stopPlayerPropagation(el) {
-        for (const evt of ["mousedown", "mouseup", "pointerdown", "pointerup", "click", "dblclick"]) {
+        for (const evt of ["mousedown", "mouseup", "mousemove", "pointerdown", "pointerup", "pointermove", "click", "dblclick"]) {
             el.addEventListener(evt, (e) => e.stopPropagation());
         }
+    }
+
+    function scheduleSliderPreview() {
+        if (!alive || sliderPreviewRaf) return;
+        sliderPreviewRaf = requestAnimationFrame(() => {
+            sliderPreviewRaf = 0;
+            if (prefs.enabled && isPlayerRoute()) {
+                renderSingleSnapshot();
+            }
+        });
     }
 
     function closePopover() {
@@ -1194,6 +1330,22 @@
         btn.setAttribute("data-imberio-tooltip", `Ambient Glow: ${stateLabel}`);
     }
 
+    function renderCustomSliderHtml(key, label, min, max, step, curValPct) {
+        const clamped = clamp(curValPct, min, max);
+        const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
+        return `
+            <div class="ag-slider-row">
+                <div class="ag-slider-head"><span>${label}</span><span class="ag-slider-val" data-ag-val="${key}">${Math.round(clamped)}%</span></div>
+                <div class="ag-range" role="slider" tabindex="0" aria-label="${label}" aria-valuemin="${min}" aria-valuemax="${max}" aria-valuenow="${Math.round(clamped)}" data-ag-slider="${key}" data-min="${min}" data-max="${max}" data-step="${step}">
+                    <div class="ag-range-track">
+                        <div class="ag-range-fill" style="width:${pct.toFixed(2)}%"></div>
+                        <div class="ag-range-thumb" style="left:${pct.toFixed(2)}%"></div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
     function renderPopover() {
         let pop = document.getElementById(POPOVER_ID);
         if (!pop) {
@@ -1204,7 +1356,6 @@
             document.body.appendChild(pop);
         }
 
-        const pct = (v) => `${Math.round(v * 100)}%`;
         pop.innerHTML = `
             <div class="ag-head">
                 <div class="ag-title-wrap">
@@ -1222,22 +1373,10 @@
                     .join("")}
             </div>
             <div class="ag-sliders">
-                <div class="ag-slider-row">
-                    <div class="ag-slider-head"><span>Intensity</span><span class="ag-slider-val" data-ag-val="intensity">${pct(prefs.intensity)}</span></div>
-                    <input type="range" min="20" max="100" step="1" value="${Math.round(prefs.intensity * 100)}" data-ag-slider="intensity" />
-                </div>
-                <div class="ag-slider-row">
-                    <div class="ag-slider-head"><span>Blur</span><span class="ag-slider-val" data-ag-val="blur">${pct(prefs.blur)}</span></div>
-                    <input type="range" min="0" max="100" step="1" value="${Math.round(prefs.blur * 100)}" data-ag-slider="blur" />
-                </div>
-                <div class="ag-slider-row">
-                    <div class="ag-slider-head"><span>Vibrance</span><span class="ag-slider-val" data-ag-val="vibrance">${pct(prefs.vibrance)}</span></div>
-                    <input type="range" min="100" max="200" step="5" value="${Math.round(prefs.vibrance * 100)}" data-ag-slider="vibrance" />
-                </div>
-                <div class="ag-slider-row">
-                    <div class="ag-slider-head"><span>Smoothness</span><span class="ag-slider-val" data-ag-val="smoothness">${pct(prefs.smoothness)}</span></div>
-                    <input type="range" min="0" max="90" step="1" value="${Math.round(prefs.smoothness * 100)}" data-ag-slider="smoothness" />
-                </div>
+                ${renderCustomSliderHtml("intensity", "Intensity", 20, 100, 1, Math.round(prefs.intensity * 100))}
+                ${renderCustomSliderHtml("blur", "Blur", 0, 100, 1, Math.round(prefs.blur * 100))}
+                ${renderCustomSliderHtml("vibrance", "Vibrance", 100, 200, 5, Math.round(prefs.vibrance * 100))}
+                ${renderCustomSliderHtml("smoothness", "Smoothness", 0, 90, 1, Math.round(prefs.smoothness * 100))}
             </div>
             <div class="ag-divider"></div>
             <div class="ag-toggles">
@@ -1273,7 +1412,7 @@
                 prefs.smoothness = p.smoothness;
                 prefs.falloff = p.falloff;
                 prefs.enabled = true;
-                savePrefs();
+                savePrefs(true);
                 syncButtonVisual();
                 renderPopover();
                 ensureLoopRunning();
@@ -1287,7 +1426,7 @@
                 const key = btn.getAttribute("data-ag-toggle");
                 if (!key || !(key in prefs)) return;
                 prefs[key] = !prefs[key];
-                savePrefs();
+                savePrefs(true);
                 if (key === "detectBakedBars" && !prefs.detectBakedBars) {
                     lockedBaked.top = 0;
                     lockedBaked.bottom = 0;
@@ -1302,18 +1441,98 @@
             });
         });
 
-        pop.querySelectorAll("[data-ag-slider]").forEach((inp) => {
-            inp.addEventListener("input", () => {
-                const key = inp.getAttribute("data-ag-slider");
+        pop.querySelectorAll("[data-ag-slider]").forEach((sliderEl) => {
+            const key = sliderEl.getAttribute("data-ag-slider");
+            const min = Number(sliderEl.getAttribute("data-min") || 0);
+            const max = Number(sliderEl.getAttribute("data-max") || 100);
+            const step = Number(sliderEl.getAttribute("data-step") || 1);
+            const fillEl = sliderEl.querySelector(".ag-range-fill");
+            const thumbEl = sliderEl.querySelector(".ag-range-thumb");
+            const valEl = pop.querySelector(`[data-ag-val="${key}"]`);
+
+            const applySliderVal = (rawVal) => {
                 if (!key) return;
-                const num = Number(inp.value) / 100;
-                prefs[key] = num;
+                const snapped = clamp(Math.round((rawVal - min) / step) * step + min, min, max);
+                const pct = max > min ? ((snapped - min) / (max - min)) * 100 : 0;
+                prefs[key] = snapped / 100;
                 prefs.preset = "custom";
-                const valEl = pop.querySelector(`[data-ag-val="${key}"]`);
-                if (valEl) valEl.textContent = `${Math.round(num * 100)}%`;
+                sliderEl.setAttribute("aria-valuenow", String(Math.round(snapped)));
+                if (fillEl) fillEl.style.width = `${pct.toFixed(2)}%`;
+                if (thumbEl) thumbEl.style.left = `${pct.toFixed(2)}%`;
+                if (valEl) valEl.textContent = `${Math.round(snapped)}%`;
                 pop.querySelectorAll(".ag-preset-btn.is-active").forEach((n) => n.classList.remove("is-active"));
-                savePrefs();
-                if (prefs.enabled) renderSingleSnapshot();
+                scheduleSliderPreview();
+            };
+
+            const updateFromClientX = (clientX) => {
+                const rect = sliderEl.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
+                applySliderVal(min + ratio * (max - min));
+            };
+
+            let activePointerId = null;
+            let dragging = false;
+
+            const onWindowMove = (ev) => {
+                if (!dragging) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                updateFromClientX(ev.clientX);
+            };
+            const onWindowUp = (ev) => {
+                if (!dragging) return;
+                dragging = false;
+                isDraggingSlider = false;
+                sliderEl.classList.remove("is-dragging");
+                if (activePointerId !== null) {
+                    try { sliderEl.releasePointerCapture(activePointerId); } catch {}
+                    activePointerId = null;
+                }
+                window.removeEventListener("pointermove", onWindowMove, true);
+                window.removeEventListener("mousemove", onWindowMove, true);
+                window.removeEventListener("pointerup", onWindowUp, true);
+                window.removeEventListener("mouseup", onWindowUp, true);
+                window.removeEventListener("pointercancel", onWindowUp, true);
+                window.removeEventListener("blur", onWindowUp);
+                if (ev && typeof ev.clientX === "number") updateFromClientX(ev.clientX);
+                savePrefsLocalOnly();
+            };
+
+            const startDrag = (ev) => {
+                if (ev.button !== undefined && ev.button !== 0) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (dragging) return;
+                dragging = true;
+                isDraggingSlider = true;
+                sliderEl.classList.add("is-dragging");
+                if (typeof ev.pointerId === "number") {
+                    activePointerId = ev.pointerId;
+                    try { sliderEl.setPointerCapture(ev.pointerId); } catch {}
+                }
+                updateFromClientX(ev.clientX);
+                window.addEventListener("pointermove", onWindowMove, true);
+                window.addEventListener("mousemove", onWindowMove, true);
+                window.addEventListener("pointerup", onWindowUp, true);
+                window.addEventListener("mouseup", onWindowUp, true);
+                window.addEventListener("pointercancel", onWindowUp, true);
+                window.addEventListener("blur", onWindowUp);
+            };
+
+            sliderEl.addEventListener("pointerdown", startDrag);
+            sliderEl.addEventListener("mousedown", startDrag);
+            sliderEl.addEventListener("keydown", (e) => {
+                const cur = Math.round((prefs[key] || 0) * 100);
+                if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    applySliderVal(cur + step);
+                    savePrefsLocalOnly();
+                } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    applySliderVal(cur - step);
+                    savePrefsLocalOnly();
+                }
             });
         });
     }
@@ -1492,7 +1711,8 @@
             ).catch(() => {});
 
             bridge.onSaved(async () => {
-                if (!alive) return;
+                // Ignore self-echoed saves or mid-drag events so open sliders are NEVER destroyed mid-drag!
+                if (!alive || isDraggingSlider || Date.now() < suppressOnSavedUntil) return;
                 try {
                     const presetVal = await bridge.get("preset");
                     if (typeof presetVal === "string" && PRESETS[presetVal] && presetVal !== prefs.preset) {
@@ -1508,10 +1728,10 @@
                         const val = await bridge.get(key);
                         if (typeof val === "boolean") prefs[key] = val;
                     }
-                    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); } catch {}
+                    savePrefsLocalOnly();
                     if (displayCanvas) applyBlendStyle(displayCanvas);
                     ensurePlayerButton();
-                    if (popoverOpen) renderPopover();
+                    if (popoverOpen && !isDraggingSlider) renderPopover();
                     ensureLoopRunning();
                     if (prefs.enabled) renderSingleSnapshot();
                 } catch {}
@@ -1527,10 +1747,22 @@
 
             if (api.mpv && typeof api.mpv.observe === "function") {
                 mpvUnsubs.push(
+                    api.mpv.observe("path", (val) => {
+                        const nextPath = typeof val === "string" ? val : "";
+                        if (nextPath && nextPath !== mpvCurrentPath) {
+                            mpvCurrentPath = nextPath;
+                            mpvVideoParams = null;
+                            resetBarState();
+                        } else if (!nextPath) {
+                            mpvCurrentPath = "";
+                        }
+                    }),
                     api.mpv.observe("video-params", (val) => {
-                        mpvVideoParams = val && typeof val === "object" ? val : null;
-                        snapNextFrame = true;
-                        if (isPlayerRoute() && prefs.enabled) renderSingleSnapshot();
+                        if (val && typeof val === "object") {
+                            mpvVideoParams = val;
+                            snapNextFrame = true;
+                            if (isPlayerRoute() && prefs.enabled) renderSingleSnapshot();
+                        }
                     }),
                     api.mpv.observe("panscan", (val) => {
                         const n = Number(val);
@@ -1655,6 +1887,10 @@
         if (btnSyncRaf) {
             cancelAnimationFrame(btnSyncRaf);
             btnSyncRaf = 0;
+        }
+        if (sliderPreviewRaf) {
+            cancelAnimationFrame(sliderPreviewRaf);
+            sliderPreviewRaf = 0;
         }
         if (osdTimer) {
             clearTimeout(osdTimer);
