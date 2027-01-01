@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.4
+ * @version 3.4.5
  * @author iiMBdr
  * @default true
- * @changelog Fixed repeated "LibraryItemsPushedToAPI (HTTP 529)" error notifications by pacing Trakt-to-Stremio watched sync and preventing duplicate retries.
+ * @changelog Stopped background Trakt-to-Stremio library auto-pushes on app load so Stremio no longer triggers HTTP 529 LibraryItemsPushedToAPI errors.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4510,7 +4510,6 @@
             state.watchHistoryAt = 0;
             state.lastFetchedAt = Date.now();
             notifySnapshotUpdated();
-            void reconcileTraktToStremioLibrary();
         } catch (err) {
             state.error = err?.message || "Failed to load schedule";
         } finally {
