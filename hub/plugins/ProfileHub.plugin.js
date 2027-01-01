@@ -1,11 +1,11 @@
 /**
  * @name Profile Hub
  * @description Merges your top-right Profile menu (Settings, Plugins, Addons) with the Watch Party & Friends popover (StremioSync) into a single high-end Cinema Command Dock anchored to your avatar.
- * @version 1.0.0
+ * @version 1.0.1
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/profile-hub.png
  * @default false
- * @changelog Initial release: Option A Cinema Command Dock unifying Profile, Watch Party Friends, and Settings / Plugins / Addons under your top-right avatar.
+ * @changelog Increased panel height, added smooth independent scrolling for the Friends list, and permanently pinned the Settings / Plugins / Addons dock at the bottom with zero clipping.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/ProfileHub.plugin.js
  */
 
@@ -95,12 +95,15 @@
 
     function getShadowDockCss() {
         return `
-            /* Option A: High-End Cinema Command Dock Elevation */
-            #panel:not(.inplayer) {
+            /* Option A: High-End Cinema Command Dock Elevation + Flex Scroll Layout */
+            #panel:not(.inplayer):not([hidden]) {
+                display: flex !important;
+                flex-direction: column !important;
                 width: ${PANEL_WIDTH}px !important;
                 max-width: calc(100vw - 24px) !important;
+                max-height: min(740px, calc(100vh - 92px)) !important;
                 border-radius: 22px !important;
-                padding-bottom: 0 !important;
+                padding: 20px 20px 0 20px !important;
                 overflow: hidden !important;
                 background:
                     radial-gradient(360px 145px at 50% 0%, color-mix(in oklab, var(--ss-accent, #7b5bf5) 22%, transparent), transparent 72%),
@@ -113,6 +116,41 @@
                     0 28px 72px rgba(0, 0, 0, 0.78),
                     inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
             }
+            #panel:not(.inplayer):not([hidden]) > :not(#friendsBody):not(#roomFriends) {
+                flex-shrink: 0 !important;
+            }
+            /* Independent smooth scrolling for the Friends roster so adding many friends never clips the Dock */
+            #panel:not(.inplayer) #friendsBody,
+            #panel:not(.inplayer) #roomFriends {
+                flex: 1 1 auto !important;
+                min-height: 0 !important;
+                max-height: min(410px, calc(100vh - 340px)) !important;
+                overflow-y: auto !important;
+                overflow-x: hidden !important;
+                overscroll-behavior: contain !important;
+                padding-right: 4px !important;
+                margin-right: -4px !important;
+                padding-bottom: 10px !important;
+                scrollbar-width: thin !important;
+                scrollbar-color: rgba(167, 139, 250, 0.36) transparent !important;
+            }
+            #panel:not(.inplayer) #friendsBody::-webkit-scrollbar,
+            #panel:not(.inplayer) #roomFriends::-webkit-scrollbar {
+                width: 5px !important;
+            }
+            #panel:not(.inplayer) #friendsBody::-webkit-scrollbar-track,
+            #panel:not(.inplayer) #roomFriends::-webkit-scrollbar-track {
+                background: transparent !important;
+            }
+            #panel:not(.inplayer) #friendsBody::-webkit-scrollbar-thumb,
+            #panel:not(.inplayer) #roomFriends::-webkit-scrollbar-thumb {
+                background: rgba(167, 139, 250, 0.34) !important;
+                border-radius: 999px !important;
+            }
+            #panel:not(.inplayer) #friendsBody::-webkit-scrollbar-thumb:hover,
+            #panel:not(.inplayer) #roomFriends::-webkit-scrollbar-thumb:hover {
+                background: rgba(167, 139, 250, 0.58) !important;
+            }
             #panel:not(.inplayer).opening {
                 animation: imberioPhEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) !important;
             }
@@ -124,15 +162,18 @@
                 display: none !important;
             }
 
-            /* Integrated 3-Tile Cinema Command Dock Footer */
+            /* Integrated 3-Tile Cinema Command Dock Footer — Always Pinned & Full Height */
             #${DOCK_ID} {
-                margin: 14px -16px 0 -16px;
-                padding: 11px 14px 14px;
+                flex: 0 0 auto !important;
+                margin: 12px -20px 0 -20px;
+                padding: 12px 16px 15px;
                 border-top: 1px solid rgba(255, 255, 255, 0.08);
-                background: rgba(0, 0, 0, 0.22);
+                background: rgba(6, 4, 16, 0.42);
                 display: flex;
                 align-items: stretch;
                 gap: 8px;
+                position: relative;
+                z-index: 4;
             }
             #${DOCK_ID} .ph-tile {
                 flex: 1 1 0;
