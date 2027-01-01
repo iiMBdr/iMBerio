@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/StremioSync.plugin.js
- * @version 2.0.0
+ * @version 2.2.0
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Reworked Friends menu (Option B): ambient profile header on top with avatar, display name, @handle & collapsible Edit drawer; removed Watch Together title; Friends / Create / Join underline tabs defaulting to Friends; Online & Offline friend grouping.
+ * @changelog Redesigned Watch Party invite notifications with full-bleed movie and series artwork, a smooth self-filling Join button timer, and clean slide-out transitions.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -3618,9 +3618,12 @@
     const CURRENT_AVATAR_SPOTS = [
       '[class*="trigger-avatar-"] img',
       '[class*="menu-button-container-"] img',
+      '[class*="menu-toggle-"] img',
       '[class*="user-info-container-"] [class*="avatar-container-"] img',
+      '[class*="user-info-container-"] [class*="avatar-"] img',
       '[class*="profile-header-"] [class*="profile-avatar-"] img',
-      '[class*="profile-row-selected-"] img'
+      '[class*="profile-row-selected-"] img',
+      '.enhanced-profile-card.selected .enhanced-profile-avatar img'
     ].join(",");
     const STREMIO_PICTURE = /^https:\/\/web\.stremio\.com\/(?:[0-9a-f]{6,64}\/)?images\/(default_avatar|anonymous)\.png$/;
     function readAvatar() {
@@ -6755,7 +6758,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     }
     let scanning = false;
     setInterval(() => {
-      if (scanning) return;
+      if (scanning || (!inRoom() && !hostBtn && !pick)) return;
       scanning = true;
       scanSources().finally(() => {
         scanning = false;
@@ -6792,7 +6795,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         }
       }
       const poster = imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : "";
-      return { key, type, imdb, ep, poster };
+      const backdrop = imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : "";
+      return { key, type, imdb, ep, poster, backdrop };
     }
 
     function ensureWatchMeta(type, imdb) {
@@ -6800,7 +6804,13 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       const ck = type + ":" + imdb;
       const cached = watchMetaCache.get(ck);
       if (cached) return cached;
-      const entry = { name: "", poster: "https://images.metahub.space/poster/small/" + imdb + "/img", loading: true, ts: Date.now() };
+      const entry = {
+        name: "",
+        poster: "https://images.metahub.space/poster/small/" + imdb + "/img",
+        backdrop: "https://images.metahub.space/background/large/" + imdb + "/img",
+        loading: true,
+        ts: Date.now()
+      };
       watchMetaCache.set(ck, entry);
       fetch("https://v3-cinemeta.strem.io/meta/" + encodeURIComponent(type) + "/" + encodeURIComponent(imdb) + ".json")
         .then((r) => (r.ok ? r.json() : null))
@@ -6808,6 +6818,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           const m = data && data.meta;
           if (m && typeof m.name === "string" && m.name.trim()) entry.name = m.name.trim().slice(0, 80);
           if (m && typeof m.poster === "string" && /^https:\/\//i.test(m.poster)) entry.poster = m.poster;
+          if (m && typeof m.background === "string" && /^https:\/\//i.test(m.background) && !entry.backdrop) entry.backdrop = m.background;
           entry.loading = false;
           if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
             Friends.notifyWatchingChanged();
@@ -6852,13 +6863,13 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       };
     }
 
-    setInterval(async () => {
+    const pollPlayerWatchState = async () => {
       if (!isPlayer()) {
-        const had = !!playerTitle || !!playerKeyNow;
+        if (!playerTitle && !playerKeyNow) return;
         playerTitle = "";
         playerKeyNow = "";
         playerSeriesInfo = null;
-        if (had && typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
+        if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
           Friends.notifyWatchingChanged();
         }
         return;
@@ -6875,7 +6886,9 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           Friends.notifyWatchingChanged();
         }
       }
-    }, 500);
+    };
+    window.addEventListener("hashchange", () => { void pollPlayerWatchState(); });
+    setInterval(pollPlayerWatchState, 1500);
     const mediaTitle = () => playerTitle.slice(0, 120);
     const NOTICE_VIDEOS = /* @__PURE__ */ new Map();
     for (const [bytes, dur] of [[10125, 30], [15357, 120], [14363, 30], [19935, 120], [11975, 30], [17965, 120], [14816, 30], [20125, 120], [16440, 30], [21982, 120], [17692, 30], [23322, 120], [14302, 30], [19856, 120], [20550, 30], [29947, 120], [13755, 30], [19276, 120], [25028, 30], [31449, 120], [14879, 30], [20308, 120], [22680, 30], [28282, 120], [406089, 8], [429636, 10], [417188, 8], [436829, 10], [406404, 8], [431187, 10], [406636, 8], [430778, 10], [410052, 8], [431405, 10], [409851, 8], [434631, 10], [407336, 8], [431680, 10], [422926, 8], [437552, 10], [417231, 8], [432813, 10], [411630, 8], [429427, 10], [416584, 8], [437210, 10], [420256, 8], [439631, 10], [416056, 8], [432944, 10], [429881, 8], [447519, 10], [425199, 8], [438738, 10], [410511, 8], [435090, 10], [409719, 8], [434002, 10], [414378, 8], [436973, 10], [416002, 8], [431172, 10], [400976, 8], [423363, 10], [416182, 8], [435078, 10], [412188, 8], [429961, 10], [407389, 8], [431785, 10], [137472, 10], [405654, 8], [427005, 10], [414436, 8], [431578, 10], [414298, 8], [431657, 10], [433923, 8], [456547, 10], [415943, 8], [437865, 10], [408922, 8], [432012, 10], [416228, 8], [438974, 10], [413778, 8], [434794, 10], [402648, 8], [426254, 10], [403784, 8], [428818, 10], [434596, 8], [455676, 10], [55838, 10], [415159, 8], [433313, 10], [415250, 8], [432035, 10], [419446, 8], [434857, 10], [409183, 8], [433754, 10], [413419, 8], [431406, 10], [419051, 8], [437162, 10], [411119, 8], [431514, 10], [408125, 8], [431808, 10], [302671, 10], [421667, 8], [436264, 10], [416961, 8], [434055, 10], [416790, 8], [436485, 10], [92557, 30], [126277, 30], [155660, 30], [114476, 30], [120032, 30], [44168, 20], [100260, 30], [75761, 30], [111921, 30], [136997, 30], [103926, 30], [119005, 30], [52477, 20], [71602, 30], [119053, 30], [110583, 30], [72786, 30], [68203, 30], [101310, 30], [66340, 20], [101139, 30], [103694, 30], [61751, 30], [108177, 30], [72563, 30], [52312, 20], [71592, 30], [105436, 30], [154751, 30], [49408, 20], [109148, 30], [99802, 30], [74934, 30], [113779, 30], [87705, 30], [107701, 30], [47684, 20], [81867, 30], [73615, 30], [64080, 30], [98862, 30], [68828, 30], [92203, 30], [63669, 20], [73819, 30], [103398, 30], [11992, 30], [18911, 30], [14766, 30], [18677, 30], [23172, 30], [20404, 30], [22722, 30], [18408, 30], [18847, 30], [17361, 30], [27966, 30], [19987, 30], [1302411, 30], [150996, 30], [46250, 6], [1599648, 30.058], [133138, 30], [32080, 4], [1184727, 30.058], [118743, 30], [56139, 7], [2044281, 30.058], [149660, 30], [2119075, 30], [148959, 30], [2850807, 30.058], [174313, 30], [44614, 5], [1996230, 30.058], [148989, 30], [2952485, 30], [134544, 30], [143452, 30], [36189, 4], [1543594, 30.058], [136909, 30], [1328447, 30], [149707, 30]]) NOTICE_VIDEOS.set(bytes, (NOTICE_VIDEOS.get(bytes) || []).concat(dur));
@@ -7438,7 +7451,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       });
     }
     wrapShellChannel();
-    setInterval(wrapShellChannel, 2e3);
+    window.addEventListener("hashchange", wrapShellChannel);
+    setInterval(() => {
+      if (isPlayer() || inRoom()) wrapShellChannel();
+    }, 15e3);
     let lastSeekFix = 0, last = null;
     let positionedSeq = null, rdySent = null, lastPicking = false, lastCantPlay = false;
     let curKey = "", sentKey = null, titleSent = "", warnedKey = null, lastStatus = 0;
@@ -7512,6 +7528,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       else toast("Opening " + name + ": pick a source (the room's file is marked)");
     }
     let cover = null;
+    let coverTimer = null;
     function showCover(key, name) {
       if (!uiBuilt) return;
       if (hostEl.parentNode !== document.documentElement) document.documentElement.appendChild(hostEl);
@@ -7521,6 +7538,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       el.hidden = false;
       el.classList.remove("leaving");
       cover = { key, since: Date.now() };
+      if (!coverTimer) coverTimer = setInterval(syncCover, 200);
       const b = el.querySelector('[data-a="showsources"]');
       if (!b.__wired) {
         b.__wired = true;
@@ -7534,6 +7552,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     function hideCover(why) {
       if (!cover || !uiBuilt) return;
       cover = null;
+      if (coverTimer) {
+        clearInterval(coverTimer);
+        coverTimer = null;
+      }
       const el = root.getElementById("cover");
       el.classList.add("leaving");
       setTimeout(() => {
@@ -7545,7 +7567,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       if (why) note("cover lifted: " + why);
     }
     function syncCover() {
-      if (!cover) return;
+      if (!cover) {
+        if (coverTimer) { clearInterval(coverTimer); coverTimer = null; }
+        return;
+      }
       if (!inRoom()) return hideCover("you left the room");
       const h = location.hash;
       if (isPlayer()) return hideCover("the room's file is playing");
@@ -7557,7 +7582,6 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         return hideCover("add-ons too slow");
       }
     }
-    setInterval(syncCover, 200);
     window.addEventListener("keydown", (e) => {
       if (cover && e.key === "Escape" && e.isTrusted) {
         e.stopImmediatePropagation();
@@ -8865,11 +8889,27 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         });
       }
     }
-    setInterval(tick, 250);
+    let tickTimer = null;
+    function scheduleNextTick() {
+      if (tickTimer) clearTimeout(tickTimer);
+      const active = inRoom() || !!S.session || isPlayer() || !!pick || !!opening || !!following;
+      const delay = active ? 250 : 2500;
+      tickTimer = setTimeout(() => {
+        tickTimer = null;
+        if (!document.hidden || inRoom() || !!S.session || isPlayer()) {
+          tick();
+        }
+        scheduleNextTick();
+      }, delay);
+    }
+    scheduleNextTick();
     const pageName = () => location.hash.split("?")[0].split("/")[1] || "home";
     window.addEventListener("hashchange", () => {
       note("page:", pageName(), mediaKey() || "");
-      setTimeout(tick, 50);
+      setTimeout(() => {
+        tick();
+        scheduleNextTick();
+      }, 50);
     });
     const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
     const svg = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
@@ -8937,8 +8977,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
 .pace{font-size:13px;font-weight:700;line-height:1;min-width:5.4em;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;color:var(--ss-fg);transition:color 600ms ease}
 .dot.ok{background:var(--ss-action);box-shadow:0 0 8px var(--ss-action)} .dot.wait{background:var(--ss-warning);animation:pulse 1s infinite} .dot.bad{background:var(--ss-danger)}
 @keyframes pulse{50%{opacity:.35}}
-.panel{position:fixed;z-index:2147483001;width:340px;max-height:min(620px,calc(100vh - 24px));overflow:auto;border-radius:var(--ss-radius);padding:20px 20px 18px;
- background:var(--ss-modal);color:var(--ss-fg);font-size:13.5px;line-height:1.4;box-shadow:var(--ss-glow)}
+.panel{position:fixed;z-index:2147483001;width:344px;max-height:min(620px,calc(100vh - 24px));overflow:auto;border-radius:24px;padding:20px 20px 18px;
+ background:var(--ss-modal);color:var(--ss-fg);font-size:13.5px;line-height:1.4;border:1px solid rgba(255,255,255,.09);box-shadow:var(--ss-glow)}
 .panel.inplayer{max-height:calc(100vh - 13rem);box-shadow:0 0 2.7rem var(--drop-shadow-color,rgba(0,0,0,.5));backdrop-filter:blur(15px)}
 .panel.ohide{opacity:0;transition:opacity 200ms}
 /* opens like Stremio's profile menu */
@@ -8955,16 +8995,16 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
 .x{background:none;border:0;color:var(--ss-dim);font-size:18px;cursor:pointer;line-height:1;padding:4px 6px;border-radius:8px;transition:background-color var(--ss-ease),color var(--ss-ease)}
 .x:hover{color:var(--ss-fg);background:var(--ss-surface)}
 label{display:block;font-size:11px;font-weight:600;color:var(--ss-dim);margin:16px 0 7px;text-transform:uppercase;letter-spacing:.6px}
-input,select{width:100%;height:40px;border-radius:var(--ss-radius);border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-fg);padding:0 12px;font-size:13.5px;outline:none;transition:border-color var(--ss-ease)}
+input,select{width:100%;height:40px;border-radius:999px;border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-fg);padding:0 16px;font-size:13.5px;outline:none;transition:border-color var(--ss-ease),background-color var(--ss-ease)}
 input::placeholder{color:var(--ss-faint)}
 input.masked{-webkit-text-security:disc}
 input:focus,select:focus{border-color:var(--ss-accent)}
 select option{background:var(--ss-modal)}
-.seg{display:flex;background:var(--ss-surface);border-radius:var(--ss-radius);padding:3px;gap:3px}
-.seg button{flex:1;height:34px;border:0;border-radius:calc(var(--ss-radius) - 3px);background:none;color:var(--ss-dim);font-weight:600;font-size:13px;cursor:pointer;transition:background-color var(--ss-ease),color var(--ss-ease)}
+.seg{display:flex;background:var(--ss-surface);border-radius:999px;padding:3px;gap:3px}
+.seg button{flex:1;height:34px;border:0;border-radius:999px;background:none;color:var(--ss-dim);font-weight:600;font-size:13px;cursor:pointer;transition:background-color var(--ss-ease),color var(--ss-ease)}
 .seg button:hover{background:var(--ss-surface);color:var(--ss-fg)}
 .seg button.on{background:var(--ss-surface);color:var(--ss-accent)}
-.btn{width:100%;height:42px;margin-top:16px;border:0;border-radius:var(--ss-radius);background:var(--ss-accent);color:var(--ss-fg);font-weight:700;font-size:14px;cursor:pointer;transition:background-color var(--ss-ease),filter var(--ss-ease)}
+.btn{width:100%;height:42px;margin-top:16px;border:0;border-radius:999px;background:var(--ss-accent);color:var(--ss-fg);font-weight:700;font-size:14px;cursor:pointer;transition:background-color var(--ss-ease),filter var(--ss-ease)}
 .btn:hover{filter:brightness(1.12)} .btn:disabled{opacity:.6;cursor:default}
 .btn.ghost{background:var(--ss-surface);color:var(--ss-fg)} .btn.ghost:hover{filter:none;background:var(--ss-line)}
 .btn.danger{background:color-mix(in srgb,var(--ss-danger) 16%,transparent);color:color-mix(in srgb,var(--ss-danger) 55%,white)}
@@ -8983,7 +9023,7 @@ select option{background:var(--ss-modal)}
 .ic{width:1.15em;height:1.15em;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .note.how{margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}.how .bit{display:inline-flex;align-items:center;gap:4px}
 .addr{display:flex;align-items:center;gap:8px}
-.copy{border:0;background:var(--ss-surface);color:var(--ss-fg);border-radius:var(--ss-radius);height:40px;padding:0 14px;cursor:pointer;font-size:12.5px;font-weight:600;white-space:nowrap;flex:none;transition:background-color var(--ss-ease)}
+.copy{border:0;background:var(--ss-surface);color:var(--ss-fg);border-radius:999px;height:40px;padding:0 16px;cursor:pointer;font-size:12.5px;font-weight:600;white-space:nowrap;flex:none;transition:background-color var(--ss-ease)}
 .addr input{flex:1;min-width:0}.copy:hover{background:var(--ss-line)}
 .ok{color:var(--ss-action)}.warn{color:var(--ss-warning)}.err{color:color-mix(in srgb,var(--ss-danger) 60%,white)}
 .mem{display:flex;align-items:center;gap:12px;padding:7px 0}
@@ -9090,7 +9130,7 @@ ${SERVERS_CSS}
 .fr-profile-trigger:hover{color:var(--ss-accent-light,#b4a2f8);text-decoration:underline}
 .fr-sub{font-size:11px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .fr-acts{display:flex;align-items:center;gap:5px;flex:none}
-.fr-btn{cursor:pointer;border:none;border-radius:6px;padding:5px 10px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);transition:opacity .15s}
+.fr-btn{cursor:pointer;border:none;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);transition:opacity .15s}
 .fr-btn:hover{opacity:.88}
 .fr-btn:disabled{opacity:.55;cursor:default}
 .fr-btn.ok{background:var(--ss-action,#22b365)}
@@ -9104,13 +9144,43 @@ ${SERVERS_CSS}
 .fr-setup{margin-top:12px;padding:12px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 45%,var(--ss-line))}
 .fr-setup-title{font-size:13.5px;font-weight:800;color:var(--ss-fg);margin-bottom:4px}
 .fr-search-box{margin-top:8px}
-.fr-popups{position:fixed;top:70px;right:20px;z-index:2147483003;display:flex;flex-direction:column;gap:10px;width:min(320px,calc(100vw - 32px));pointer-events:none}
-.fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 92%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 55%,var(--ss-line));border-radius:var(--ss-radius,10px);padding:13px 14px;color:var(--ss-fg);box-shadow:0 12px 32px rgba(0,0,0,.55);animation:rise 200ms ease-out}
+@keyframes ssKenBurnsSlow{0%{transform:scale(1) translate3d(0,0,0)}50%{transform:scale(1.08) translate3d(-6px,-3px,0)}100%{transform:scale(1) translate3d(0,0,0)}}
+@keyframes ssEnterSlideRight{0%{opacity:0;transform:translateX(34px) scale(.97)}100%{opacity:1;transform:translateX(0) scale(1)}}
+@keyframes ssExitSlideOut{0%{opacity:1;transform:translateX(0) scale(1)}100%{opacity:0;transform:translateX(48px) scale(.97)}}
+.fr-popups{position:fixed;top:70px;right:20px;z-index:2147483003;display:flex;flex-direction:column;gap:12px;width:min(384px,calc(100vw - 32px));pointer-events:none}
+.fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 94%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 45%,var(--ss-line));border-radius:22px;padding:14px 16px;color:var(--ss-fg);box-shadow:0 2px 10px rgba(0,0,0,.48),0 22px 54px rgba(0,0,0,.78),inset 0 1px 0 rgba(255,255,255,.12);animation:ssEnterSlideRight 400ms cubic-bezier(.16,1,.3,1) forwards}
 .fr-pop-hd{display:flex;align-items:center;gap:10px}
 .fr-pop-title{font-size:13.5px;font-weight:700;line-height:1.3}
 .fr-pop-sub{font-size:12px;color:var(--ss-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fr-pop-acts{display:flex;gap:8px;margin-top:11px}
 .fr-pop-acts .fr-btn{flex:1;padding:7px 10px;font-size:12.5px}
+.fr-pop.fr-inv3a{padding:0;overflow:hidden;background:#100d20;border:1px solid rgba(196,181,253,.22);box-shadow:0 2px 10px rgba(0,0,0,.48),0 26px 64px rgba(0,0,0,.82),inset 0 1px 0 rgba(255,255,255,.14);will-change:transform,opacity;animation:ssEnterSlideRight 400ms cubic-bezier(.16,1,.3,1) forwards}
+.fr-pop.fr-inv3a.is-exiting{pointer-events:none;animation:ssExitSlideOut 360ms cubic-bezier(.4,0,.2,1) forwards}
+.fr-inv3a-hero{position:relative;height:164px;overflow:hidden;background:radial-gradient(120% 90% at 75% 15%,rgba(123,91,245,.34),transparent 62%),linear-gradient(135deg,#1c1638 0%,#100d20 100%)}
+.fr-inv3a-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 25%;opacity:0;transition:opacity 420ms ease;animation:ssKenBurnsSlow 15s ease-in-out infinite;will-change:transform,opacity;pointer-events:none}
+.fr-inv3a-bg.is-loaded{opacity:1}
+.fr-inv3a-scrim{position:absolute;inset:0;background:linear-gradient(to top,#100d20 0%,rgba(16,13,32,.48) 48%,rgba(16,13,32,.04) 100%);pointer-events:none}
+.fr-inv3a-meta{position:relative;z-index:2;height:100%;padding:16px 16px 8px;display:flex;flex-direction:column;justify-content:flex-end;box-sizing:border-box}
+.fr-inv3a-sender{display:flex;align-items:center;gap:8px;margin-bottom:6px;min-width:0}
+.fr-inv3a-av{position:relative;width:24px;height:24px;border-radius:50%;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;border:1.5px solid rgba(196,181,253,.78);box-shadow:0 2px 8px rgba(0,0,0,.45);overflow:hidden}
+.fr-inv3a-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%}
+.fr-inv3a-who{font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:165px}
+.fr-inv3a-invtxt{font-size:12px;font-weight:500;color:rgba(255,255,255,.68);text-shadow:0 1px 4px rgba(0,0,0,.5);white-space:nowrap}
+.fr-inv3a-title{font-size:19px;font-weight:800;color:#fff;letter-spacing:-.02em;line-height:1.18;text-shadow:0 2px 10px rgba(0,0,0,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-inv3a-sub{margin-top:3px;font-size:12px;color:rgba(255,255,255,.78);display:flex;align-items:center;gap:6px;min-width:0;text-shadow:0 1px 4px rgba(0,0,0,.5)}
+.fr-inv3a-ep{font-weight:800;color:#c4b5fd;flex:none}
+.fr-inv3a-dot{opacity:.45;flex:none}
+.fr-inv3a-epname{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fr-inv3a-acts{padding:8px 16px 16px;background:#100d20;display:flex;align-items:center;gap:8px}
+.fr-inv3a-join{position:relative;overflow:hidden;flex:1;height:40px;padding:0 14px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.085);color:#fff;font-size:13px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:transform 160ms cubic-bezier(.16,1,.3,1),border-color 180ms ease,box-shadow 220ms ease}
+.fr-inv3a-join:hover{transform:translateY(-1px);border-color:rgba(196,181,253,.68);box-shadow:0 8px 24px rgba(123,91,245,.35)}
+.fr-inv3a-join:active{transform:translateY(0) scale(.98)}
+.fr-inv3a-join.is-full{border-color:rgba(196,181,253,.72);box-shadow:0 0 22px rgba(123,91,245,.52)}
+.fr-inv3a-fill{position:absolute;inset:0;width:100%;transform-origin:left center;transform:scaleX(0);background:linear-gradient(135deg,#5b42f3 0%,#7b5bf5 55%,#9d7bff 100%);z-index:1;will-change:transform;pointer-events:none}
+.fr-inv3a-label{position:relative;z-index:2;display:inline-flex;align-items:center;gap:7px;text-shadow:0 1px 4px rgba(0,0,0,.38);pointer-events:none}
+.fr-inv3a-close{flex:none;width:40px;height:40px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.075);color:rgba(255,255,255,.78);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background 150ms ease,color 150ms ease,border-color 150ms ease}
+.fr-inv3a-close:hover{background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.22)}
+.fr-inv3a-close svg{pointer-events:none}
 .fr-list{gap:10px}
 .fr-row{padding:11px 12px;border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 14px rgba(0,0,0,.18);transition:border-color .15s,background .15s}
 .fr-row:hover{border-color:rgba(167,139,250,.35)}
@@ -9132,7 +9202,7 @@ ${SERVERS_CSS}
 .fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,20,.62);color:#fff;opacity:0;transition:opacity .15s}
 .fr-me-av:hover .fr-me-cam{opacity:1}
 /* Option B: Ambient Profile Header + Underline Tabs + Online/Offline Grouping */
-.ss-prof-head{position:relative;margin:-20px -20px 0;padding:16px 18px 13px;background:radial-gradient(120% 100% at 15% 0%,color-mix(in srgb,var(--ss-accent) 28%,transparent) 0%,transparent 72%);display:flex;align-items:center;gap:12px}
+.ss-prof-head{position:relative;margin:-20px -20px 0;padding:16px 18px 13px;border-radius:24px 24px 0 0;background:radial-gradient(120% 100% at 15% 0%,color-mix(in srgb,var(--ss-accent) 28%,transparent) 0%,transparent 72%);display:flex;align-items:center;gap:12px}
 .ss-prof-av{position:relative;width:48px;height:48px;border-radius:50%;padding:0;border:0;background:linear-gradient(135deg,var(--ss-accent),#2b235a);color:#fff;font-weight:700;font-size:15px;display:grid;place-items:center;cursor:pointer;overflow:hidden;flex:none;box-shadow:0 0 0 2px var(--ss-accent),0 8px 20px color-mix(in srgb,var(--ss-accent) 24%,transparent)}
 .ss-prof-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .ss-prof-av .fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,22,.68);color:#fff;opacity:0;transition:opacity .16s ease}
@@ -9148,16 +9218,16 @@ ${SERVERS_CSS}
 .ss-edit-pill{height:28px;padding:0 11px;border-radius:999px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.08);color:rgba(255,255,255,.88);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s,border-color .15s}
 .ss-edit-pill:hover{background:rgba(255,255,255,.15);border-color:rgba(255,255,255,.18)}
 .ss-edit-pill.on{background:color-mix(in srgb,var(--ss-accent) 26%,transparent);border-color:color-mix(in srgb,var(--ss-accent) 55%,transparent);color:#fff}
-.ss-prof-drawer{margin:0 -6px 10px;padding:10px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
+.ss-prof-drawer{margin:0 -6px 10px;padding:11px;border-radius:18px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
 .ss-prof-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.ss-prof-drawer input{height:34px;border-radius:9px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.11);font-size:12px;padding:0 10px}
+.ss-prof-drawer input{height:34px;border-radius:999px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.11);font-size:12px;padding:0 13px}
 .ss-prof-drawer-acts{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .ss-prof-drawer-left{display:flex;align-items:center;gap:6px}
-.ss-mini-btn{height:28px;padding:0 10px;border-radius:8px;border:0;background:rgba(255,255,255,.08);color:rgba(255,255,255,.85);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s}
+.ss-mini-btn{height:28px;padding:0 12px;border-radius:999px;border:0;background:rgba(255,255,255,.08);color:rgba(255,255,255,.85);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s}
 .ss-mini-btn:hover{background:rgba(255,255,255,.15)}
-.ss-mini-btn.subtle{background:transparent;color:rgba(255,255,255,.5);padding:0 7px}
+.ss-mini-btn.subtle{background:transparent;color:rgba(255,255,255,.5);padding:0 9px}
 .ss-mini-btn.subtle:hover{color:rgba(255,255,255,.88);background:rgba(255,255,255,.06)}
-.ss-mini-btn.primary{background:var(--ss-accent);color:#fff;padding:0 13px}
+.ss-mini-btn.primary{background:var(--ss-accent);color:#fff;padding:0 14px}
 .ss-mini-btn.primary:hover{filter:brightness(1.12)}
 .ss-utabs{display:grid;grid-template-columns:repeat(3,1fr);margin:0 -20px 14px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.08)}
 .ss-utabs button{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:38px;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:none;color:rgba(255,255,255,.5);font-size:12.5px;font-weight:600;cursor:pointer;transition:color .15s,border-color .15s}
@@ -9165,26 +9235,50 @@ ${SERVERS_CSS}
 .ss-utabs button.on{color:#fff;border-bottom-color:var(--ss-accent)}
 .ss-tab-cnt{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:17px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--ss-accent) 24%,transparent);color:#c7b8ff;font-size:10.5px;font-weight:700;line-height:1}
 .ss-search-wrap{position:relative;display:flex;align-items:center}
-.ss-search-ic{position:absolute;left:11px;width:14px;height:14px;color:rgba(255,255,255,.38);pointer-events:none}
-.ss-search-wrap input{height:38px;padding:0 74px 0 32px;border-radius:11px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.085);font-size:12.5px}
-.ss-search-wrap input:focus{border-color:var(--ss-accent)}
-.ss-search-btn{position:absolute;right:5px;height:28px;padding:0 11px;border:0;border-radius:8px;background:color-mix(in srgb,var(--ss-accent) 22%,transparent);color:#c5b5ff;font-size:11.5px;font-weight:700;cursor:pointer;transition:background-color .15s,color .15s}
-.ss-search-btn:hover{background:color-mix(in srgb,var(--ss-accent) 36%,transparent);color:#fff}
-.fr-grp-hd{font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:rgba(255,255,255,.38);margin:14px 0 6px;padding-left:2px}
+.ss-search-ic{position:absolute;left:13px;width:14px;height:14px;color:rgba(255,255,255,.4);pointer-events:none}
+.ss-search-wrap input{height:38px;padding:0 76px 0 36px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);font-size:12.5px}
+.ss-search-wrap input:focus{border-color:var(--ss-accent);background:rgba(255,255,255,.075)}
+.ss-search-btn{position:absolute;right:5px;height:28px;padding:0 12px;border:0;border-radius:999px;background:color-mix(in srgb,var(--ss-accent) 24%,transparent);color:#d8ccff;font-size:11.5px;font-weight:700;cursor:pointer;transition:background-color .15s,color .15s}
+.ss-search-btn:hover{background:var(--ss-accent);color:#fff}
+.fr-grp-hd{font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:rgba(255,255,255,.38);margin:14px 0 6px;padding-left:4px}
 .fr-grp-hd.online{color:rgba(52,211,153,.82)}
-.fr-row.fr-clean{padding:8px 9px;border-radius:12px;background:transparent;border:1px solid transparent;box-shadow:none;transition:background-color .15s,border-color .15s,opacity .15s}
-.fr-row.fr-clean:hover{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.06)}
+.fr-row.fr-clean{position:relative;padding:7px 9px;border-radius:15px;background:transparent;border:1px solid transparent;box-shadow:none;transition:background-color .15s,border-color .15s,opacity .15s}
+.fr-row.fr-clean:hover{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.065)}
 .fr-row.fr-clean.is-offline{opacity:.8}
 .fr-row.fr-clean.is-offline:hover{opacity:1}
-.fr-row.fr-clean .fr-av{width:36px;height:36px;font-size:13px}
-.fr-row.fr-clean .fr-name{font-size:13px;font-weight:600}
+.fr-row.fr-clean.menu-open{opacity:1;z-index:50;background:rgba(255,255,255,.06);border-color:rgba(167,139,250,.22)}
+.fr-row.fr-clean .fr-av{width:36px;height:36px;font-size:13px;transition:box-shadow .16s ease,transform .16s ease}
+.fr-prof-hit{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;border:0;background:none;text-align:left;cursor:pointer;color:inherit;outline:none}
+.fr-prof-hit:hover .fr-av{box-shadow:0 0 0 2px #a78bfa;transform:scale(1.04)}
+.fr-prof-hit:hover .fr-nick{color:#c4b5fd}
+.fr-name-line{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-nick{font-size:13.5px;font-weight:700;color:var(--ss-fg);overflow:hidden;text-overflow:ellipsis;transition:color .15s}
+.fr-user{font-size:11.5px;font-weight:500;color:rgba(255,255,255,.44);flex-shrink:0}
 .fr-row.fr-clean .fr-sub{font-size:11px}
 .fr-row.fr-clean .fr-btn.off-inv{background:rgba(255,255,255,.08);color:rgba(255,255,255,.85)}
 .fr-row.fr-clean .fr-btn.off-inv:hover{background:var(--ss-accent);color:#fff;opacity:1}
-.fr-row.fr-clean .fr-btn.menu{background:transparent;color:rgba(255,255,255,.52)}
-.fr-row.fr-clean .fr-btn.menu:hover{background:rgba(255,255,255,.1);color:#fff}
+.fr-row.fr-clean .fr-btn.menu{width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:rgba(255,255,255,.5);letter-spacing:0}
+.fr-row.fr-clean .fr-btn.menu:hover,.fr-row.fr-clean .fr-btn.menu.open{background:rgba(255,255,255,.1);color:#fff}
+.fr-row.fr-clean .fr-btn.menu svg{width:15px;height:15px;display:block;pointer-events:none}
+@keyframes frDdIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+.fr-dd-pill{position:absolute;right:6px;top:calc(100% + 5px);z-index:40;width:214px;padding:6px;border-radius:20px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 18px 44px rgba(0,0,0,.78);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
+.fr-dd-pill.up{top:auto;bottom:calc(100% + 5px)}
+.fr-dd-item{display:flex;align-items:center;gap:9px;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.88);font-size:12px;font-weight:600;cursor:pointer;text-align:left;transition:background-color .13s,color .13s;outline:none}
+.fr-dd-item:hover{background:rgba(139,92,246,.26);color:#fff}
+.fr-dd-item.danger{color:#fda4af}
+.fr-dd-item.danger:hover{background:rgba(244,63,94,.22);color:#fff}
+.fr-dd-item svg{width:14px;height:14px;flex:none;pointer-events:none}
+.ss-dd-wrap{position:relative}
+.ss-dd-trigger{width:100%;height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--ss-line);background:var(--ss-surface);color:var(--ss-fg);font-size:13.5px;font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;outline:none;transition:border-color var(--ss-ease),background-color var(--ss-ease)}
+.ss-dd-trigger:hover,.ss-dd-trigger.open{border-color:var(--ss-accent);background:rgba(255,255,255,.075)}
+.ss-dd-trigger svg{width:14px;height:14px;color:var(--ss-dim);transition:transform 150ms ease;flex:none}
+.ss-dd-trigger.open svg{transform:rotate(180deg);color:#fff}
+.ss-dd-menu{margin-top:6px;padding:6px;border-radius:18px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 16px 36px rgba(0,0,0,.68);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
+.ss-dd-opt{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.84);font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background-color .13s,color .13s;outline:none}
+.ss-dd-opt:hover{background:rgba(255,255,255,.08);color:#fff}
+.ss-dd-opt.on{background:rgba(123,91,245,.26);color:#ede9fe}
 `;
-    let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "";
+    let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
     const Friends = (function() {
       const KIND = 20692;
       const DIR_KIND = 30078;
@@ -9478,6 +9572,17 @@ ${SERVERS_CSS}
         } catch (e) {}
       }
 
+      function stripDefaultPoster(item) {
+        if (!item || typeof item !== "object") return item;
+        const defUrl = item.imdb ? "https://images.metahub.space/poster/small/" + item.imdb + "/img" : "";
+        if (defUrl && item.poster === defUrl) {
+          const copy = Object.assign({}, item);
+          delete copy.poster;
+          return copy;
+        }
+        return item;
+      }
+
       function makeCompactSnapshot(snapshot) {
         const nowMs = Date.now();
         const upcomingEps = Array.isArray(snapshot.episodes)
@@ -9495,7 +9600,8 @@ ${SERVERS_CSS}
           fetchedAt: snapshot.fetchedAt || nowMs,
           traktUsername: snapshot.traktUsername || "",
           episodes: upcomingEps,
-          shows: Array.isArray(snapshot.shows) ? snapshot.shows.slice(0, 220) : [],
+          shows: Array.isArray(snapshot.shows) ? snapshot.shows.slice(0, 500).map(stripDefaultPoster) : [],
+          movies: Array.isArray(snapshot.movies) ? snapshot.movies.slice(0, 600).map(stripDefaultPoster) : [],
           stats: compactStats,
           customLists: Array.isArray(snapshot.customLists) ? snapshot.customLists : [],
           statsOrder: Array.isArray(snapshot.statsOrder) ? snapshot.statsOrder : []
@@ -9547,15 +9653,16 @@ ${SERVERS_CSS}
             snapshot = makeCompactSnapshot(snapshot);
             packed = await packCalendar(snapshot);
           }
-          if (packed.data.length > 52000 && snapshot.shows) {
+          if (packed.data.length > 52000 && (snapshot.shows || snapshot.movies)) {
             snapshot = Object.assign({}, snapshot, {
-              shows: snapshot.shows.slice(0, 100),
+              shows: (snapshot.shows || []).slice(0, 220),
+              movies: (snapshot.movies || []).slice(0, 250),
               episodes: (snapshot.episodes || []).slice(0, 60)
             });
             packed = await packCalendar(snapshot);
           }
           if (packed.data.length > 56000) {
-            snapshot = Object.assign({}, snapshot, { shows: [], episodes: [] });
+            snapshot = Object.assign({}, snapshot, { shows: [], movies: [], episodes: [] });
             packed = await packCalendar(snapshot);
           }
           if (packed.data.length > 58000) return;
@@ -9742,6 +9849,16 @@ ${SERVERS_CSS}
         openFriendMenuPub = openFriendMenuPub === pub ? null : pub;
         lastView = "";
         render();
+      }
+
+      function closeFriendMenu(silent) {
+        if (!openFriendMenuPub) return false;
+        openFriendMenuPub = null;
+        if (!silent) {
+          lastView = "";
+          render();
+        }
+        return true;
       }
 
       function myFriendAvatar() {
@@ -10154,20 +10271,51 @@ ${SERVERS_CSS}
           if (!invStr || !readInvite(invStr, true)) return;
           const invId = from.slice(0, 12) + ":" + String(msg.nonce || ev.id.slice(0, 12));
           if (incomingInvites.has(invId)) return;
-          online.set(from, { at: Date.now(), username: fromUser || existing.username || "", name: fromName, avatar: fromAvatar, watching: String(msg.title || "").slice(0, 80), inRoom: true });
+          const prevOnline = online.get(from) || null;
+          const rawKey = typeof msg.mediaKey === "string" ? msg.mediaKey.trim() : "";
+          const safeKey = titleKey(rawKey) ? rawKey : (prevOnline && prevOnline.watchingKey) || "";
+          const wk = parseWatchKeyInfo(safeKey);
+          const rawBackdrop = typeof msg.backdrop === "string" ? msg.backdrop.trim() : "";
+          const safeBackdrop = /^https:\/\//i.test(rawBackdrop) ? rawBackdrop.slice(0, 300) : (wk.backdrop || "");
+          const rawPoster = typeof msg.poster === "string" ? msg.poster.trim() : "";
+          const safePoster = /^https:\/\//i.test(rawPoster) ? rawPoster.slice(0, 300) : ((prevOnline && prevOnline.watchingPoster) || wk.poster || "");
+          const safeType = msg.mediaType === "movie" || msg.mediaType === "series" ? msg.mediaType : (wk.type || (prevOnline && prevOnline.watchingType) || "");
+          const safeEp = String(msg.ep || wk.ep || (prevOnline && prevOnline.watchingEp) || "").slice(0, 20);
+          const safeTitle = String(msg.title || (prevOnline && prevOnline.watching) || "").slice(0, 120);
+          const safeAvatar = fromAvatar !== null ? fromAvatar : (existing.avatar ?? null);
+          online.set(from, {
+            ...(prevOnline || {}),
+            at: Date.now(),
+            username: fromUser || existing.username || "",
+            name: fromName,
+            avatar: safeAvatar,
+            watching: safeTitle.slice(0, 80),
+            watchingKey: safeKey || (prevOnline && prevOnline.watchingKey) || "",
+            watchingType: safeType || (prevOnline && prevOnline.watchingType) || "",
+            watchingEp: safeEp || (prevOnline && prevOnline.watchingEp) || "",
+            watchingPoster: safePoster || (prevOnline && prevOnline.watchingPoster) || "",
+            inRoom: true
+          });
           for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
-          incomingInvites.set(invId, {
+          const invObj = {
             id: invId,
             pub: from,
             username: fromUser || existing.username || "",
             name: fromName,
-            avatar: fromAvatar,
+            avatar: safeAvatar,
             invite: invStr,
-            title: String(msg.title || "").slice(0, 80),
+            title: safeTitle,
+            mediaKey: safeKey,
+            mediaType: safeType,
+            ep: safeEp,
+            backdrop: safeBackdrop,
+            poster: safePoster,
             at: Date.now()
-          });
+          };
+          incomingInvites.set(invId, invObj);
           dismissedPopups.delete(invId);
           renderPopups();
+          resolveInviteArtwork(invObj);
           renderSoon();
         }
       }
@@ -10269,17 +10417,36 @@ ${SERVERS_CSS}
           for (const ws2 of sockets.values()) refreshInboxOnSocket(ws2);
           void publishStoredCalendarToAllFriends(false);
         }, 45e3);
-        setInterval(() => {
+      }
+
+      let pendingInviteTimer = null;
+      function ensurePendingInviteTimer() {
+        if (pendingInviteTimer || pendingInvitePubs.size === 0) return;
+        pendingInviteTimer = setInterval(() => {
           flushPendingInvites();
+          if (pendingInvitePubs.size === 0 && pendingInviteTimer) {
+            clearInterval(pendingInviteTimer);
+            pendingInviteTimer = null;
+          }
         }, 1200);
       }
 
       function flushPendingInvites() {
-        if (pendingInvitePubs.size === 0) return;
+        if (pendingInvitePubs.size === 0) {
+          if (pendingInviteTimer) {
+            clearInterval(pendingInviteTimer);
+            pendingInviteTimer = null;
+          }
+          return;
+        }
         if (!inRoom() || S.conn !== "connected") return;
         for (const pub of [...pendingInvitePubs]) {
           pendingInvitePubs.delete(pub);
           inviteFriend(pub);
+        }
+        if (pendingInvitePubs.size === 0 && pendingInviteTimer) {
+          clearInterval(pendingInviteTimer);
+          pendingInviteTimer = null;
         }
       }
 
@@ -10339,6 +10506,7 @@ ${SERVERS_CSS}
         const label = f.username ? "@" + f.username : f.name;
         if (!inRoom() || S.conn !== "connected") {
           pendingInvitePubs.add(pub);
+          ensurePendingInviteTimer();
           if (!S.session) {
             toast("Creating room & inviting " + label + "…", true);
             resolveTarget(settings.server).then((u) => {
@@ -10358,11 +10526,23 @@ ${SERVERS_CSS}
         if (!code || !S.session) return false;
         const inv = makeInvite(S.session, code);
         const rm = S.room && S.room.media;
+        const w = currentWatchingInfo();
+        const rawTitle = (rm && rm.title ? String(rm.title) : w.watching || "").trim();
+        const mKey = (rm && rm.key && titleKey(rm.key)) ? rm.key : (w.watchingKey || "");
+        const wk = parseWatchKeyInfo(mKey);
+        const meta = wk.type && wk.imdb ? ensureWatchMeta(wk.type, wk.imdb) : null;
+        const backdropUrl = (meta && meta.backdrop) || wk.backdrop || "";
+        const posterUrl = (meta && meta.poster) || w.watchingPoster || wk.poster || "";
         const prof = myProfilePayload();
         const ok = sendDirect(pub, {
           t: "room_invite",
           invite: INVITE_PAGE + inv,
-          title: rm && rm.title ? rm.title : "",
+          title: rawTitle.slice(0, 120),
+          mediaKey: mKey,
+          mediaType: wk.type || w.watchingType || "",
+          ep: wk.ep || w.watchingEp || "",
+          backdrop: backdropUrl && /^https:\/\//i.test(backdropUrl) ? backdropUrl.slice(0, 300) : "",
+          poster: posterUrl && /^https:\/\//i.test(posterUrl) ? posterUrl.slice(0, 300) : "",
           username: prof.username,
           name: prof.name,
           avatar: prof.avatar,
@@ -10378,6 +10558,7 @@ ${SERVERS_CSS}
       function acceptInvite(invId) {
         const inv = incomingInvites.get(invId);
         if (!inv) return;
+        stopPopupTimer("inv:" + invId);
         incomingInvites.delete(invId);
         dismissedPopups.delete(invId);
         renderPopups();
@@ -10387,6 +10568,24 @@ ${SERVERS_CSS}
       }
 
       function declineInvite(invId) {
+        const popKey = "inv:" + invId;
+        const ctrl = popupControllers.get(popKey);
+        if (ctrl && ctrl.el && ctrl.el.isConnected && !ctrl.exiting) {
+          ctrl.exiting = true;
+          cancelAnimationFrame(ctrl.raf);
+          clearTimeout(ctrl.exitTimer);
+          ctrl.el.classList.add("is-exiting");
+          ctrl.exitTimer = setTimeout(() => {
+            popupControllers.delete(popKey);
+            if (ctrl.el && ctrl.el.parentNode) ctrl.el.remove();
+            incomingInvites.delete(invId);
+            dismissedPopups.delete(invId);
+            renderPopups();
+            renderSoon();
+          }, 340);
+          return;
+        }
+        stopPopupTimer(popKey);
         incomingInvites.delete(invId);
         dismissedPopups.delete(invId);
         renderPopups();
@@ -10450,55 +10649,335 @@ ${SERVERS_CSS}
       }
 
       function displayLabel(f) {
-        if (f.username && f.name && f.name.toLowerCase() !== f.username.toLowerCase() && f.name !== "@" + f.username) {
-          return f.name + " (@" + f.username + ")";
+        const live = f && f.pub ? online.get(f.pub) : null;
+        const rawNick = String((live && live.name) || f.name || "").replace(/^@+/, "").trim();
+        const rawUser = String((live && live.username) || f.username || "").replace(/^@+/, "").trim();
+        if (rawUser && rawNick && rawNick.toLowerCase() !== rawUser.toLowerCase()) {
+          return rawNick + " (@" + rawUser + ")";
         }
-        return f.username ? "@" + f.username : f.name || shortId(f.pub);
+        return rawNick || (rawUser ? "@" + rawUser : shortId(f.pub));
+      }
+
+      function displayLabelHTML(f) {
+        const live = f && f.pub ? online.get(f.pub) : null;
+        const rawNick = String((live && live.name) || f.name || "").replace(/^@+/, "").trim();
+        const rawUser = String((live && live.username) || f.username || "").replace(/^@+/, "").trim();
+        const nick = rawNick || rawUser || shortId(f.pub);
+        if (rawUser) {
+          return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span><span class="fr-user">(@${esc(rawUser)})</span></span>`;
+        }
+        return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span></span>`;
+      }
+
+      const INVITE_POPUP_FILL_MS = 10000;
+      const INVITE_POPUP_HOLD_MS = 1000;
+      const INVITE_POPUP_EXIT_MS = 360;
+      const popupControllers = new Map();
+      const inviteArtCache = new Map();
+
+      function stopPopupTimer(popKey) {
+        const ctrl = popupControllers.get(popKey);
+        if (!ctrl) return;
+        cancelAnimationFrame(ctrl.raf);
+        clearTimeout(ctrl.exitTimer);
+        popupControllers.delete(popKey);
+      }
+
+      function formatEpBadge(season, episode) {
+        const s = Number(season);
+        const e = Number(episode);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || e <= 0) return "";
+        return "S" + String(s).padStart(2, "0") + " · E" + String(e).padStart(2, "0");
+      }
+
+      function normalizeEpBadge(rawEp) {
+        const txt = String(rawEp || "").trim();
+        if (!txt) return "";
+        const m = txt.match(/S?(\d+)\s*[x×·:\sE]+\s*E?(\d+)/i);
+        return m ? formatEpBadge(m[1], m[2]) : txt;
+      }
+
+      function parseInviteDisplay(inv) {
+        let raw = String(inv && inv.title || "").replace(/\s+/g, " ").trim();
+        let show = raw;
+        let epBadge = normalizeEpBadge(inv && inv.ep);
+        let epName = "";
+
+        if (raw) {
+          // Format 1: "Yellowjackets - Feed on the Weak (4×5)" or "(4x5)" or "(S4E5)"
+          const mParen = raw.match(/^(.*?)\s*[-–—]\s*(.*?)\s*\(\s*(?:S?(\d+)\s*[x×E]\s*(\d+))\s*\)\s*$/i);
+          if (mParen) {
+            show = mParen[1].trim();
+            epName = mParen[2].trim();
+            epBadge = formatEpBadge(mParen[3], mParen[4]) || epBadge;
+          } else {
+            // Format 2: "Dexter: Resurrection - 2x8 - Rule Number One" or "S02E08 - Rule Number One"
+            const mMid = raw.match(/^(.*?)\s*[-–—]\s*(?:S?(\d+)\s*[x×E]\s*(\d+))\s*(?:[-–—]\s*(.*))?$/i);
+            if (mMid) {
+              show = mMid[1].trim();
+              epBadge = formatEpBadge(mMid[2], mMid[3]) || epBadge;
+              epName = (mMid[4] || "").trim();
+            } else {
+              // Format 3: "Yellowjackets · S4 E5"
+              const mDot = raw.match(/^(.*?)\s*[·•]\s*S?(\d+)\s*[x×\sE]+\s*E?(\d+)\s*$/i);
+              if (mDot) {
+                show = mDot[1].trim();
+                epBadge = formatEpBadge(mDot[2], mDot[3]) || epBadge;
+              } else {
+                const mTrail = raw.match(/^(.*?)\s*\(\s*(?:S?(\d+)\s*[x×E]\s*(\d+))\s*\)\s*$/i);
+                if (mTrail) {
+                  show = mTrail[1].trim();
+                  epBadge = formatEpBadge(mTrail[2], mTrail[3]) || epBadge;
+                }
+              }
+            }
+          }
+        }
+
+        if (!show) {
+          show = "Open Room";
+          if (!epName && !epBadge) epName = "Ready to watch together";
+        } else if (!epBadge && !epName && inv && inv.mediaType === "movie") {
+          epBadge = "Movie";
+        }
+        return { show, epBadge, epName };
+      }
+
+      function senderShortName(inv) {
+        const live = inv && inv.pub ? online.get(inv.pub) : null;
+        const rawNick = String((live && live.name) || (inv && inv.name) || "").replace(/^@+/, "").trim();
+        const rawUser = String((live && live.username) || (inv && inv.username) || "").replace(/^@+/, "").trim();
+        return rawNick || rawUser || shortId(inv && inv.pub);
+      }
+
+      function applyCardArtwork(cardEl, primaryUrl, fallbackUrl) {
+        if (!cardEl) return;
+        const img = cardEl.querySelector(".fr-inv3a-bg");
+        if (!img) return;
+        const url = primaryUrl || fallbackUrl || "";
+        if (!url || img.dataset.artUrl === url) return;
+        img.dataset.artUrl = url;
+        img.dataset.fallbackUrl = (primaryUrl && fallbackUrl && fallbackUrl !== primaryUrl) ? fallbackUrl : "";
+        img.classList.remove("is-loaded");
+        img.style.display = "";
+        img.onload = () => {
+          img.classList.add("is-loaded");
+        };
+        img.onerror = () => {
+          const fb = img.dataset.fallbackUrl || "";
+          if (fb && img.src !== fb) {
+            img.dataset.fallbackUrl = "";
+            img.src = fb;
+          } else {
+            img.classList.remove("is-loaded");
+            img.style.display = "none";
+          }
+        };
+        img.src = url;
+        if (img.complete && img.naturalWidth > 0) img.classList.add("is-loaded");
+      }
+
+      function resolveInviteArtwork(inv) {
+        if (!inv) return;
+        if (inv.backdrop) return;
+        const parsed = parseInviteDisplay(inv);
+        const query = parsed.show;
+        if (!query || query === "Open Room") return;
+        const qKey = query.toLowerCase();
+        const cached = inviteArtCache.get(qKey);
+        if (cached && cached.done) {
+          if (cached.backdrop || cached.poster) {
+            inv.backdrop = cached.backdrop || inv.backdrop;
+            inv.poster = cached.poster || inv.poster;
+            const ctrl = popupControllers.get("inv:" + inv.id);
+            if (ctrl && ctrl.el) applyCardArtwork(ctrl.el, inv.backdrop, inv.poster);
+          }
+          return;
+        }
+        const preferred = inv.mediaType === "movie" ? ["movie", "series"] : parsed.epBadge && parsed.epBadge !== "Movie" ? ["series", "movie"] : ["series", "movie"];
+        (async () => {
+          let foundBackdrop = "";
+          let foundPoster = "";
+          for (const kind of preferred) {
+            try {
+              const r = await fetch("https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + encodeURIComponent(query) + ".json");
+              if (!r.ok) continue;
+              const data = await r.json();
+              const metas = data && Array.isArray(data.metas) ? data.metas : [];
+              const exact = metas.find((m) => m && typeof m.name === "string" && m.name.trim().toLowerCase() === qKey) || metas[0];
+              if (exact) {
+                const imdb = typeof exact.id === "string" && /^tt\d+$/i.test(exact.id) ? exact.id : "";
+                if (imdb) foundBackdrop = "https://images.metahub.space/background/large/" + imdb + "/img";
+                else if (typeof exact.background === "string" && /^https:\/\//i.test(exact.background)) foundBackdrop = exact.background;
+                if (typeof exact.poster === "string" && /^https:\/\//i.test(exact.poster)) foundPoster = exact.poster;
+                else if (imdb) foundPoster = "https://images.metahub.space/poster/small/" + imdb + "/img";
+                if (foundBackdrop || foundPoster) break;
+              }
+            } catch (e) {}
+          }
+          inviteArtCache.set(qKey, { done: true, backdrop: foundBackdrop, poster: foundPoster });
+          if (foundBackdrop || foundPoster) {
+            inv.backdrop = foundBackdrop || inv.backdrop;
+            inv.poster = foundPoster || inv.poster;
+            const ctrl = popupControllers.get("inv:" + inv.id);
+            if (ctrl && ctrl.el && ctrl.el.isConnected) {
+              applyCardArtwork(ctrl.el, inv.backdrop, inv.poster);
+            }
+          }
+        })();
+      }
+
+      function attachInviteCardTimer(cardEl, invId) {
+        const popKey = "inv:" + invId;
+        stopPopupTimer(popKey);
+        const btn = cardEl.querySelector(".fr-inv3a-join");
+        const fill = cardEl.querySelector(".fr-inv3a-fill");
+        const ctrl = {
+          el: cardEl,
+          elapsed: 0,
+          holdElapsed: 0,
+          phase: "fill",
+          paused: false,
+          exiting: false,
+          raf: 0,
+          exitTimer: 0,
+          lastTs: performance.now()
+        };
+        cardEl.addEventListener("mouseenter", () => {
+          ctrl.paused = true;
+        });
+        cardEl.addEventListener("mouseleave", () => {
+          ctrl.paused = false;
+          ctrl.lastTs = performance.now();
+        });
+        const tick = (now) => {
+          if (ctrl.exiting || !cardEl.isConnected) return;
+          const dt = Math.min(64, Math.max(0, now - ctrl.lastTs));
+          ctrl.lastTs = now;
+          if (!ctrl.paused) {
+            if (ctrl.phase === "fill") {
+              ctrl.elapsed += dt;
+              const p = Math.min(1, ctrl.elapsed / INVITE_POPUP_FILL_MS);
+              if (fill) fill.style.transform = "scaleX(" + p.toFixed(4) + ")";
+              if (p >= 1) {
+                ctrl.phase = "hold";
+                ctrl.holdElapsed = 0;
+                if (btn) btn.classList.add("is-full");
+              }
+            } else if (ctrl.phase === "hold") {
+              ctrl.holdElapsed += dt;
+              if (ctrl.holdElapsed >= INVITE_POPUP_HOLD_MS) {
+                ctrl.exiting = true;
+                cardEl.classList.add("is-exiting");
+                ctrl.exitTimer = setTimeout(() => {
+                  popupControllers.delete(popKey);
+                  if (cardEl.parentNode) cardEl.remove();
+                  dismissedPopups.add(invId);
+                }, INVITE_POPUP_EXIT_MS);
+                return;
+              }
+            }
+          }
+          ctrl.raf = requestAnimationFrame(tick);
+        };
+        popupControllers.set(popKey, ctrl);
+        ctrl.raf = requestAnimationFrame(tick);
+      }
+
+      function buildInviteCardEl(inv) {
+        const who = senderShortName(inv);
+        const parsed = parseInviteDisplay(inv);
+        const subBits = [];
+        if (parsed.epBadge) subBits.push(`<span class="fr-inv3a-ep">${esc(parsed.epBadge)}</span>`);
+        if (parsed.epBadge && parsed.epName) subBits.push(`<span class="fr-inv3a-dot">·</span>`);
+        if (parsed.epName) subBits.push(`<span class="fr-inv3a-epname">${esc(parsed.epName)}</span>`);
+        const el = document.createElement("div");
+        el.className = "fr-pop fr-inv3a";
+        el.dataset.popId = "inv:" + inv.id;
+        el.innerHTML = `<div class="fr-inv3a-hero">
+            <img class="fr-inv3a-bg" style="display:none" referrerpolicy="no-referrer" alt="">
+            <div class="fr-inv3a-scrim"></div>
+            <div class="fr-inv3a-meta">
+              <div class="fr-inv3a-sender">
+                <span class="fr-inv3a-av" style="background:${colorFor(inv.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></span>
+                <span class="fr-inv3a-who">${esc(who)}</span>
+                <span class="fr-inv3a-invtxt">invited you</span>
+              </div>
+              <div class="fr-inv3a-title" title="${esc(parsed.show)}">${esc(parsed.show)}</div>
+              ${subBits.length ? `<div class="fr-inv3a-sub">${subBits.join("")}</div>` : ""}
+            </div>
+          </div>
+          <div class="fr-inv3a-acts">
+            <button type="button" class="fr-inv3a-join" data-a="acceptinvite" data-id="${esc(inv.id)}">
+              <span class="fr-inv3a-fill"></span>
+              <span class="fr-inv3a-label"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg> Join</span>
+            </button>
+            <button type="button" class="fr-inv3a-close" data-a="declineinvite" data-id="${esc(inv.id)}" title="Decline" aria-label="Decline">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>`;
+        applyCardArtwork(el, inv.backdrop, inv.poster);
+        return el;
+      }
+
+      function buildFriendReqCardEl(f) {
+        const who = displayLabel(f);
+        const el = document.createElement("div");
+        el.className = "fr-pop";
+        el.dataset.popId = "req:" + f.pub;
+        el.innerHTML = `<div class="fr-pop-hd">
+            <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+            <div class="fr-info">
+              <div class="fr-pop-title">Friend request from ${esc(who)}</div>
+              <div class="fr-pop-sub">Accept to invite each other directly in-app</div>
+            </div>
+          </div>
+          <div class="fr-pop-acts">
+            <button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button>
+            <button class="fr-btn ghost" data-a="declinefriend" data-pub="${esc(f.pub)}">Decline</button>
+          </div>`;
+        return el;
       }
 
       function renderPopups() {
         if (!frPopups) return;
-        const cards = [];
+        const wanted = new Set();
+        const existingMap = new Map();
+        for (const child of Array.from(frPopups.children)) {
+          const pid = child.dataset && child.dataset.popId;
+          if (pid) existingMap.set(pid, child);
+          else child.remove();
+        }
+
         for (const inv of incomingInvites.values()) {
           if (dismissedPopups.has(inv.id)) continue;
-          const who = inv.username ? "@" + inv.username : inv.name;
-          cards.push(`<div class="fr-pop">
-            <div class="fr-pop-hd">
-              <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></div>
-              <div class="fr-info">
-                <div class="fr-pop-title">${esc(who)} invited you to watch</div>
-                <div class="fr-pop-sub">${inv.title ? esc(inv.title) : "Watch Together room"}</div>
-              </div>
-            </div>
-            <div class="fr-pop-acts">
-              <button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join Room</button>
-              <button class="fr-btn ghost" data-a="declineinvite" data-id="${esc(inv.id)}">Decline</button>
-            </div>
-          </div>`);
+          const popKey = "inv:" + inv.id;
+          wanted.add(popKey);
+          const cur = existingMap.get(popKey);
+          if (cur) {
+            if (inv.backdrop || inv.poster) applyCardArtwork(cur, inv.backdrop, inv.poster);
+            continue;
+          }
+          const cardEl = buildInviteCardEl(inv);
+          frPopups.appendChild(cardEl);
+          attachInviteCardTimer(cardEl, inv.id);
         }
+
         for (const f of settings.friends) {
           if (f.status !== "incoming") continue;
           const pid = "req:" + f.pub;
           if (dismissedPopups.has(pid)) continue;
-          const who = f.username ? "@" + f.username : f.name;
-          cards.push(`<div class="fr-pop">
-            <div class="fr-pop-hd">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info">
-                <div class="fr-pop-title">Friend request from ${esc(who)}</div>
-                <div class="fr-pop-sub">Accept to invite each other directly in-app</div>
-              </div>
-            </div>
-            <div class="fr-pop-acts">
-              <button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button>
-              <button class="fr-btn ghost" data-a="declinefriend" data-pub="${esc(f.pub)}">Decline</button>
-            </div>
-          </div>`);
+          wanted.add(pid);
+          if (existingMap.has(pid)) continue;
+          frPopups.appendChild(buildFriendReqCardEl(f));
         }
-        const html = cards.join("");
-        if (frPopups.__html !== html) {
-          frPopups.innerHTML = html;
-          frPopups.__html = html;
+
+        for (const [pid, el] of existingMap) {
+          if (wanted.has(pid)) continue;
+          const ctrl = popupControllers.get(pid);
+          if (ctrl && ctrl.exiting) continue;
+          stopPopupTimer(pid);
+          el.remove();
         }
       }
 
@@ -10520,8 +10999,8 @@ ${SERVERS_CSS}
             else if (ex && ex.status === "incoming") btn = `<button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(r.pub)}">Accept</button>`;
             else btn = `<button class="fr-btn" data-a="addfound" data-pub="${esc(r.pub)}" data-u="${esc(r.username)}" data-n="${esc(r.name)}" data-av="${esc(r.avatar == null ? "" : String(r.avatar))}">Add</button>`;
             return `<div class="fr-row"><div class="fr-row-top">
-              <div class="fr-av" style="background:${colorFor(r.pub)}33;color:${colorFor(r.pub)}">${esc((r.username || r.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(r.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">@${esc(r.username)}</div><div class="fr-sub">${esc(r.name)}</div></div>
+              <div class="fr-av" style="background:${colorFor(r.pub)}33;color:${colorFor(r.pub)}">${esc((r.name || r.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(r.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(r)}</div><div class="fr-sub">StremioSync user</div></div>
               <div class="fr-acts">${btn}</div>
             </div></div>`;
           }).join("") + `</div>`;
@@ -10549,8 +11028,8 @@ ${SERVERS_CSS}
           out += `<div class="sec" style="margin-top:12px">Room invites (${invs.length})</div><div class="fr-list">` +
             invs.map((inv) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""><span class="fr-st watch"></span></div>
-              <div class="fr-info"><div class="fr-name">${esc(inv.username ? "@" + inv.username : inv.name)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
-              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join</button><button class="fr-btn del" data-a="declineinvite" data-id="${esc(inv.id)}" title="Dismiss">✕</button></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(inv)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
+              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join</button><button class="fr-btn del" data-a="declineinvite" data-id="${esc(inv.id)}" aria-label="Dismiss">✕</button></div>
             </div></div>`).join("") + `</div>`;
         }
 
@@ -10558,37 +11037,44 @@ ${SERVERS_CSS}
           out += `<div class="sec" style="margin-top:14px">Friend requests (${incoming.length})</div><div class="fr-list">` +
             incoming.map((f) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Wants to be friends</div></div>
-              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button><button class="fr-btn del" data-a="declinefriend" data-pub="${esc(f.pub)}" title="Decline">✕</button></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(f)}</div><div class="fr-sub">Wants to be friends</div></div>
+              <div class="fr-acts"><button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button><button class="fr-btn del" data-a="declinefriend" data-pub="${esc(f.pub)}" aria-label="Decline">✕</button></div>
             </div></div>`).join("") + `</div>`;
         }
 
         if (accepted.length) {
-          const renderRow = (f) => {
+          const DOTS_V = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+          const CAL_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`;
+          const TRASH_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
+          const renderRow = (f, openUp) => {
             const st = statusOf(f.pub);
             const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
             const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Active now") : "Offline";
             const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
-            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}">
+            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}">
               <div class="fr-row-top">
-                <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</div>
-                <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View Stats &amp; Calendar (works offline)">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
-                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn menu" data-a="friendmenu" data-pub="${esc(f.pub)}" title="More">⋯</button>`}</div>
+                <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="View ${esc(displayLabel(f))} profile">
+                  <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                  <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
+                </button>
+                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
               </div>
-              ${menuOpen ? `<div class="fr-menu-strip"><button class="fr-btn ghost" data-a="friendcalendar" data-pub="${esc(f.pub)}">View Stats &amp; Calendar</button><button class="fr-btn danger" data-a="removefriend" data-pub="${esc(f.pub)}">Remove Friend</button></div>` : ""}
+              ${menuOpen ? `<div class="fr-dd-pill${openUp ? " up" : ""}" role="menu"><button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button><button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button></div>` : ""}
             </div>`;
           };
           if (compactForRoom) {
-            out += `<div class="fr-list" style="gap:4px">` + accepted.map(renderRow).join("") + `</div>`;
+            out += `<div class="fr-list" style="gap:4px">` + accepted.map((f) => renderRow(f, false)).join("") + `</div>`;
           } else {
             const onlineFriends = accepted.filter((f) => statusOf(f.pub).online);
             const offlineFriends = accepted.filter((f) => !statusOf(f.pub).online);
+            const lastPub = (offlineFriends.length ? offlineFriends[offlineFriends.length - 1] : onlineFriends[onlineFriends.length - 1])?.pub || "";
+            const shouldFlipLast = outgoing.length === 0;
             if (onlineFriends.length) {
-              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map(renderRow).join("") + `</div>`;
+              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map((f) => renderRow(f, shouldFlipLast && f.pub === lastPub)).join("") + `</div>`;
             }
             if (offlineFriends.length) {
-              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map(renderRow).join("") + `</div>`;
+              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map((f) => renderRow(f, shouldFlipLast && f.pub === lastPub)).join("") + `</div>`;
             }
           }
         } else {
@@ -10598,9 +11084,9 @@ ${SERVERS_CSS}
         if (!compactForRoom && outgoing.length) {
           out += `<div class="sec" style="margin-top:14px">Sent requests (${outgoing.length})</div><div class="fr-list">` +
             outgoing.map((f) => `<div class="fr-row"><div class="fr-row-top">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.username || f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Waiting for them to accept…</div></div>
-              <div class="fr-acts"><button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Cancel request">✕</button></div>
+              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">${displayLabelHTML(f)}</div><div class="fr-sub">Waiting for them to accept…</div></div>
+              <div class="fr-acts"><button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" aria-label="Cancel request">✕</button></div>
             </div></div>`).join("") + `</div>`;
         }
 
@@ -10622,6 +11108,7 @@ ${SERVERS_CSS}
         pickAvatar,
         resetAvatar,
         toggleFriendMenu,
+        closeFriendMenu,
         searchUsers,
         addFriendByPub,
         acceptFriend,
@@ -10639,6 +11126,7 @@ ${SERVERS_CSS}
       };
     })();
     window.StremioSyncCalendarBridge = { request: (pub) => Friends.requestCalendar(pub) };
+    window.StremioSyncInviteBridge = { open: () => { if (!S.open) toggle(); } };
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const COLORS = ["#7b5bf5", "#3ddc84", "#ff6b9a", "#4cc9f0", "#b388ff", "#2ec4b6", "#a3e635", "#f472b6"];
     const colorFor = (id) => {
@@ -10646,29 +11134,50 @@ ${SERVERS_CSS}
       for (const c of String(id)) h = h * 31 + c.charCodeAt(0) | 0;
       return COLORS[Math.abs(h) % COLORS.length];
     };
-    let hostEl = null, dock = null;
+    let hostEl = null, dock = null, lastDockDotState = { color: "", text: "Watch together" };
+    let noDockSince = 0;
     const hasClass = (el, prefix) => !!el && !!el.classList && [...el.classList].some((c) => c.startsWith(prefix));
+    const isDockEl = (el) => !!(el && el.dataset && el.dataset.stremiosyncDock === "1");
+    const allDocks = () => Array.from(document.querySelectorAll('[data-stremiosync-dock="1"]'));
     const shown = (el) => {
+      if (!el || !el.isConnected) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+      if (r.width <= 0 || r.height <= 0) return false;
+      let cur = el;
+      while (cur && cur !== document.documentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) <= 0.01) return false;
+        cur = cur.parentElement;
+      }
+      return true;
     };
-    function dockTarget() {
-      if (isPlayer()) {
-        const box = [...document.querySelectorAll('[class*="control-bar-buttons-menu-container-"]')].find((b) => hasClass(b, "control-bar-buttons-menu-container-"));
-        if (box) return { box, kind: "player", sample: [...box.children].find((c) => hasClass(c, "control-bar-button-") && c !== dock) };
+    function findNavButtonsContainer(nav) {
+      return [...nav.children].find((c) => hasClass(c, "buttons-container-")) || null;
+    }
+    function findNavBeforeAnchor(box) {
+      return [...box.children].find((c) => !isDockEl(c) && (hasClass(c, "menu-button-container-") || hasClass(c, "label-container-"))) || null;
+    }
+    function findNavSample(box, beforeEl) {
+      return [...box.children].find((c) => hasClass(c, "button-container-") && !isDockEl(c) && c !== beforeEl) || null;
+    }
+    function paintDockEl(el) {
+      if (!el) return;
+      el.classList.toggle("active", !!S.open && el.dataset.kind === "nav");
+      const d = el.lastElementChild;
+      if (d) {
+        const color = lastDockDotState.color;
+        d.style.display = color ? "block" : "none";
+        d.style.background = color || "";
+        d.style.boxShadow = color ? "0 0 6px " + color : "";
       }
-      for (const nav of document.querySelectorAll('[class*="horizontal-nav-bar-container-"]')) {
-        if (!hasClass(nav, "horizontal-nav-bar-container-") || !shown(nav)) continue;
-        const box = [...nav.children].find((c) => hasClass(c, "buttons-container-"));
-        const before = () => [...box.children].find((c) => c !== dock && (hasClass(c, "menu-button-container-") || hasClass(c, "label-container-"))) || null;
-        if (box) return { box, kind: "nav", before, sample: [...box.children].find((c) => hasClass(c, "button-container-") && c !== dock && c !== before()) };
-      }
-      return null;
+      el.removeAttribute("title");
+      el.setAttribute("aria-label", lastDockDotState.text === "Watch together" ? lastDockDotState.text : "Watch together: " + lastDockDotState.text);
     }
     const GROUP_ICON = "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z";
     function makeDock(t) {
       const el = document.createElement("div");
       el.id = "stremiosync-dock";
+      el.dataset.stremiosyncDock = "1";
       el.dataset.kind = t.kind;
       el.setAttribute("role", "button");
       el.tabIndex = -1;
@@ -10680,8 +11189,10 @@ ${SERVERS_CSS}
       el.innerHTML = `<svg viewBox="0 0 24 24" class="${esc(iconCls)}"${iconCls ? "" : ' style="width:1.5rem;height:1.5rem"'}><path fill="currentColor" d="${GROUP_ICON}"/></svg><span style="position:absolute;top:22%;right:20%;width:7px;height:7px;border-radius:50%;pointer-events:none;display:none"></span>`;
       el.addEventListener("click", (e) => {
         e.stopPropagation();
+        dock = el;
         toggle();
       });
+      paintDockEl(el);
       return el;
     }
     let paceEl = null;
@@ -10700,12 +11211,13 @@ ${SERVERS_CSS}
       }
       return false;
     }
+    function removeAllDocks() {
+      for (const el of allDocks()) el.remove();
+      dock = null;
+    }
     function syncDock() {
       if (isOnAuthScreen()) {
-        if (dock) {
-          dock.remove();
-          dock = null;
-        }
+        removeAllDocks();
         if (paceEl && paceEl.isConnected) paceEl.remove();
         if (pill) pill.hidden = true;
         if (panel && !panel.hidden) {
@@ -10716,36 +11228,89 @@ ${SERVERS_CSS}
         return;
       }
       if (hostEl && hostEl.style.display === "none") hostEl.style.display = "";
-      const t = settings.dock !== "floating" ? dockTarget() : null;
-      if (t && t.kind === "player" && dock && dock.parentNode === t.box) {
-        if (!paceEl) paceEl = makePaceEl();
-        if (paceEl.parentNode !== t.box || paceEl.nextSibling !== dock) {
-          t.box.insertBefore(paceEl, dock);
-          paintPace();
-        }
-      } else if (paceEl && paceEl.isConnected) paceEl.remove();
-      if (!t) {
-        if (dock) {
-          dock.remove();
-          dock = null;
-        }
-        if (pill.hidden) {
+      if (settings.dock === "floating") {
+        removeAllDocks();
+        if (paceEl && paceEl.isConnected) paceEl.remove();
+        if (pill && pill.hidden) {
           pill.hidden = false;
           render();
         }
         return;
       }
-      if (dock && dock.parentNode === t.box && t.before) {
-        const b = t.before();
-        if (dock.nextSibling !== b) t.box.insertBefore(dock, b);
+
+      // 1. Keep a persistent Watch Party button mounted inside EVERY horizontal navbar
+      //    so switching tabs never destroys, reloads, or hides the button.
+      let activeNavDock = null;
+      const navs = Array.from(document.querySelectorAll('[class*="horizontal-nav-bar-container-"]'));
+      for (let i = navs.length - 1; i >= 0; i--) {
+        const nav = navs[i];
+        if (!hasClass(nav, "horizontal-nav-bar-container-")) continue;
+        const box = findNavButtonsContainer(nav);
+        if (!box) continue;
+        const before = findNavBeforeAnchor(box);
+        let existing = box.querySelector(':scope > [data-stremiosync-dock="1"]');
+        if (!existing) {
+          existing = makeDock({ box, kind: "nav", sample: findNavSample(box, before) });
+          box.insertBefore(existing, before);
+        } else if (before && existing.nextSibling !== before && !before.previousElementSibling?.isSameNode?.(existing)) {
+          // Keep positioned right before profile menu only when misaligned (never detach unnecessarily)
+          const children = Array.from(box.children);
+          if (children.indexOf(existing) > children.indexOf(before)) {
+            box.insertBefore(existing, before);
+          }
+        }
+        if (!activeNavDock && shown(nav)) {
+          activeNavDock = existing;
+        }
       }
-      if (!dock || dock.parentNode !== t.box || dock.dataset.kind !== t.kind) {
-        if (dock) dock.remove();
-        dock = makeDock(t);
-        t.box.insertBefore(dock, t.before ? t.before() : t.box.firstChild);
-        pill.hidden = true;
-        render();
-        syncDock();
+
+      // 2. Player control bar dock when inside Player
+      let activePlayerDock = null;
+      if (isPlayer()) {
+        const pBoxes = Array.from(document.querySelectorAll('[class*="control-bar-buttons-menu-container-"]'));
+        for (let i = pBoxes.length - 1; i >= 0; i--) {
+          const box = pBoxes[i];
+          if (!hasClass(box, "control-bar-buttons-menu-container-")) continue;
+          let existing = box.querySelector(':scope > [data-stremiosync-dock="1"]');
+          if (!existing) {
+            const sample = [...box.children].find((c) => hasClass(c, "control-bar-button-") && !isDockEl(c));
+            existing = makeDock({ box, kind: "player", sample });
+            box.insertBefore(existing, box.firstChild);
+          }
+          if (!activePlayerDock) activePlayerDock = existing;
+        }
+      }
+
+      const nextActive = activePlayerDock || activeNavDock;
+      if (nextActive) {
+        dock = nextActive;
+        noDockSince = 0;
+        if (pill && !pill.hidden) pill.hidden = true;
+      } else {
+        // Keep existing mounted docks intact during transient Ctrl+R / route renders;
+        // only reveal floating fallback pill if truly no navbar/player exists for >600ms.
+        const anyMounted = allDocks();
+        if (anyMounted.length > 0) {
+          dock = anyMounted[anyMounted.length - 1];
+          if (pill && !pill.hidden) pill.hidden = true;
+        } else {
+          dock = null;
+          if (!noDockSince) noDockSince = Date.now();
+          if (Date.now() - noDockSince > 600 && pill && pill.hidden) {
+            pill.hidden = false;
+            render();
+          }
+        }
+      }
+
+      if (activePlayerDock && activePlayerDock.parentNode) {
+        if (!paceEl) paceEl = makePaceEl();
+        if (paceEl.parentNode !== activePlayerDock.parentNode || paceEl.nextSibling !== activePlayerDock) {
+          activePlayerDock.parentNode.insertBefore(paceEl, activePlayerDock);
+          paintPace();
+        }
+      } else if (paceEl && paceEl.isConnected) {
+        paceEl.remove();
       }
     }
     const anchor = () => dock && dock.isConnected ? dock : pill;
@@ -10769,20 +11334,28 @@ ${SERVERS_CSS}
       uiBuilt = true;
       let lastMove = Date.now(), lastKeepAwake = 0;
       document.addEventListener("mousemove", () => {
-        lastMove = Date.now();
+        if (!isPlayer() && !S.open) return;
+        const now = Date.now();
+        if (now - lastMove < 120) return;
+        lastMove = now;
         syncIdle();
       }, true);
       const syncIdle = () => {
         let hide = false;
+        const playerEl = isPlayer() ? document.querySelector('[class*="player-container"]') : null;
+        const overlayHidden = Boolean(
+          playerEl && (
+            (typeof playerEl.className === "string" && (playerEl.className.includes("overlayHidden") || playerEl.className.includes("immersed"))) ||
+            document.querySelector('[class*="player-container"][class*="overlayHidden"],[class*="player-container"][class*="immersed"]')
+          )
+        );
         if (!S.open && isPlayer()) {
-          hide = document.querySelector('[class*="player-container"]') ? !!document.querySelector('[class*="player-container"][class*="overlayHidden"],[class*="player-container"][class*="immersed"]') : Date.now() - lastMove > 3e3;
+          hide = playerEl ? overlayHidden : Date.now() - lastMove > 3e3;
         }
         pill.classList.toggle("dim", hide);
         pill.classList.toggle("gone", hide && settings.idleLook === "invisible");
-        const overlayHidden = isPlayer() && !!document.querySelector('[class*="player-container"][class*="overlayHidden"],[class*="player-container"][class*="immersed"]');
         panel.classList.toggle("ohide", S.open && inPlayerDock() && overlayHidden);
-        syncDock();
-        const pc = inPlayerDock() ? [...document.querySelectorAll('[class*="player-container-"]')].find((e) => hasClass(e, "player-container-")) : null;
+        const pc = inPlayerDock() ? (playerEl && hasClass(playerEl, "player-container-") ? playerEl : [...document.querySelectorAll('[class*="player-container-"]')].find((e) => hasClass(e, "player-container-"))) : null;
         const home = pc || document.documentElement;
         if (hostEl.parentNode !== home) home.appendChild(hostEl);
         if (pc && S.open && Date.now() - lastKeepAwake > 1e3) {
@@ -10790,7 +11363,54 @@ ${SERVERS_CSS}
           pc.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
         }
       };
-      setInterval(syncIdle, 150);
+      let syncIdleTimer = null;
+      const scheduleSyncIdle = () => {
+        if (syncIdleTimer) clearTimeout(syncIdleTimer);
+        const fast = isPlayer() || S.open;
+        syncIdleTimer = setTimeout(() => {
+          syncIdleTimer = null;
+          if (!document.hidden || fast) syncIdle();
+          scheduleSyncIdle();
+        }, fast ? 150 : 2500);
+      };
+      let dockMicroQueued = false;
+      const queueImmediateDockSync = () => {
+        if (dockMicroQueued) return;
+        dockMicroQueued = true;
+        Promise.resolve().then(() => {
+          dockMicroQueued = false;
+          syncDock();
+        });
+      };
+      const dockObserver = new MutationObserver((mutations) => {
+        for (let i = 0; i < mutations.length; i++) {
+          const added = mutations[i].addedNodes;
+          for (let j = 0; j < added.length; j++) {
+            const node = added[j];
+            if (!(node instanceof Element) || isDockEl(node)) continue;
+            const cls = typeof node.className === "string" ? node.className : "";
+            if (
+              cls.includes("route-container") ||
+              cls.includes("horizontal-nav-bar-container-") ||
+              cls.includes("buttons-container-") ||
+              cls.includes("control-bar-buttons-menu-container-") ||
+              cls.includes("intro-container-") ||
+              node.querySelector?.('[class*="horizontal-nav-bar-container-"], [class*="control-bar-buttons-menu-container-"]')
+            ) {
+              queueImmediateDockSync();
+              return;
+            }
+          }
+        }
+      });
+      dockObserver.observe(document.getElementById("app") || document.body || document.documentElement, { childList: true, subtree: true });
+      syncDock();
+      scheduleSyncIdle();
+      window.addEventListener("hashchange", () => {
+        syncIdle();
+        queueImmediateDockSync();
+        scheduleSyncIdle();
+      });
       const leftWindow = (e) => {
         if (S.open && inPlayerDock() && !e.relatedTarget) e.stopImmediatePropagation();
       };
@@ -10802,7 +11422,7 @@ ${SERVERS_CSS}
       document.addEventListener("mousedown", (e) => {
         if (!S.open) return;
         const path = e.composedPath();
-        if (path.includes(hostEl) || dock && path.includes(dock)) return;
+        if (path.includes(hostEl) || path.some((n) => isDockEl(n))) return;
         const onControls = path.some((el) => el.classList && [...el.classList].some((c) => /^(control-bar-|nav-bar-layer|horizontal-nav-bar-|menu-layer|side-drawer|buttons-container)/.test(c)));
         if (inPlayerDock() && !onControls) swallowNextClick();
         toggle();
@@ -10910,6 +11530,10 @@ ${SERVERS_CSS}
           }
         }, 100);
       } else panel.hidden = true;
+      if (!S.open) {
+        createModeMenuOpen = false;
+        Friends.closeFriendMenu(true);
+      }
       lastView = "";
       render();
       placePanel();
@@ -10996,7 +11620,9 @@ ${SERVERS_CSS}
         syncDock();
         return;
       }
-      if (dock) dock.classList.toggle("active", !!S.open && dock.dataset.kind === "nav");
+      for (const el of allDocks()) {
+        el.classList.toggle("active", !!S.open && el.dataset.kind === "nav");
+      }
       syncSpeedButton();
       const dot = root.getElementById("pdot"), label = root.getElementById("plabel");
       let cls = "dot", text = "Watch together";
@@ -11015,13 +11641,10 @@ ${SERVERS_CSS}
       }
       dot.className = cls;
       label.textContent = text;
-      if (dock) {
-        const color = { ok: "var(--action-color, rgba(34,179,101,1))", wait: "var(--warning-color, rgba(255,165,0,1))", bad: "var(--danger-color, rgba(220,38,38,1))" }[cls.split(" ")[1]];
-        const d = dock.lastElementChild;
-        d.style.display = color ? "block" : "none";
-        d.style.background = color || "";
-        d.style.boxShadow = color ? "0 0 6px " + color : "";
-        dock.title = text === "Watch together" ? text : "Watch together: " + text;
+      const color = { ok: "var(--action-color, rgba(34,179,101,1))", wait: "var(--warning-color, rgba(255,165,0,1))", bad: "var(--danger-color, rgba(220,38,38,1))" }[cls.split(" ")[1]] || "";
+      lastDockDotState = { color, text };
+      for (const el of allDocks()) {
+        paintDockEl(el);
       }
       paintPace();
       placePill();
@@ -11466,10 +12089,37 @@ ${SERVERS_CSS}
     }
     // ---- Custom profile photo: replace Stremio's own avatar everywhere + upload control in Manage Profiles ----
     const AVATAR_EXTRA_SPOTS = '[class*="account-row"] img, [class*="profile-card"] img, [class*="avatar-container-"] img';
+    const CUSTOM_AVATAR_STYLE_ID = "stremiosync-custom-avatar-css";
     function validCustomAvatar() {
       return typeof settings.customAvatar === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]{16,36000}$/.test(settings.customAvatar) ? settings.customAvatar : "";
     }
+    function syncCustomAvatarStyle(custom) {
+      let st = document.getElementById(CUSTOM_AVATAR_STYLE_ID);
+      if (!custom) {
+        if (st) st.remove();
+        return;
+      }
+      const css = [
+        '[class*="horizontal-nav-bar-container-"] [class*="menu-button-container-"] img:not([src*="anonymous"])',
+        '[class*="horizontal-nav-bar-container-"] [class*="menu-toggle-"] img:not([src*="anonymous"])',
+        '[class*="trigger-avatar-"] img:not([src*="anonymous"])',
+        '[class*="user-info-container-"] [class*="avatar-container-"] img:not([src*="anonymous"])',
+        '[class*="user-info-container-"] [class*="avatar-"] img:not([src*="anonymous"])',
+        '[class*="profile-header-"] [class*="profile-avatar-"] img:not([src*="anonymous"])',
+        '[class*="profile-row-selected-"] img:not([src*="anonymous"])',
+        '[class*="account-row"] [class*="avatar-"] img:not([src*="anonymous"])',
+        '.enhanced-profile-card.selected .enhanced-profile-avatar img:not([src*="anonymous"])'
+      ].join(",\n") + ` {\n  content: url("${custom}") !important;\n  object-fit: cover !important;\n}`;
+      if (!st) {
+        st = document.createElement("style");
+        st.id = CUSTOM_AVATAR_STYLE_ID;
+        (document.head || document.documentElement).appendChild(st);
+      }
+      if (st.textContent !== css) st.textContent = css;
+    }
     function inAvatarPicker(img) {
+      if (!img || img.closest('[class*="horizontal-nav-bar"], .enhanced-profiles-grid')) return false;
+      if (!location.hash.startsWith("#/settings") && !document.getElementById("ss-custom-avatar-bar")) return false;
       let el = img.parentElement;
       for (let i = 0; i < 3 && el; i++, el = el.parentElement) {
         let n = 0;
@@ -11480,6 +12130,7 @@ ${SERVERS_CSS}
     }
     function applyCustomAvatarToStremioUI() {
       const custom = validCustomAvatar();
+      syncCustomAvatarStyle(custom);
       if (!custom) {
         for (const img of document.querySelectorAll("img[data-ss-orig-src]")) {
           img.src = img.dataset.ssOrigSrc;
@@ -11488,12 +12139,17 @@ ${SERVERS_CSS}
         return;
       }
       const main = new Set(document.querySelectorAll(CURRENT_AVATAR_SPOTS));
+      const profileCards = document.querySelectorAll('[class*="profile-card"]');
+      const hasMultiProfileCards = profileCards.length > 1 && Number.isInteger(settings.avatar);
+      const ownAvatarNeedle = hasMultiProfileCards ? `/images/avatars/avatar-${settings.avatar}.png` : "";
       for (const img of document.querySelectorAll(CURRENT_AVATAR_SPOTS + "," + AVATAR_EXTRA_SPOTS)) {
         if (img.closest("#ss-custom-avatar-bar") || img.closest("#stremiosync-root")) continue;
         if (!main.has(img) && inAvatarPicker(img)) continue;
         const cur = img.getAttribute("src") || "";
         if (cur === custom) continue;
         if (!/\/images\/avatars\/avatar-\d|default_avatar|anonymous/.test(cur)) continue;
+        if (/anonymous/.test(cur)) continue;
+        if (hasMultiProfileCards && !main.has(img) && img.closest('[class*="profile-card"]') && !cur.includes(ownAvatarNeedle)) continue;
         img.dataset.ssOrigSrc = cur;
         img.src = custom;
         img.style.objectFit = "cover";
@@ -11680,7 +12336,18 @@ ${SERVERS_CSS}
                   ${whereNote()}
                   <button class="btn ghost" data-a="join">Join with code</button>
                 </div>` : tab === "create" ? `
-                <label style="margin-top:4px">Who controls playback</label><select id="mode"><option value="shared">Everyone</option><option value="host">Only me (host)</option></select>
+                <label style="margin-top:4px">Who controls playback</label>
+                <div class="ss-dd-wrap">
+                  <input type="hidden" id="mode" value="${esc(settings.createMode || "shared")}">
+                  <button type="button" class="ss-dd-trigger${createModeMenuOpen ? " open" : ""}" data-a="togglecreatemode">
+                    <span>${settings.createMode === "host" ? "Only me (host)" : "Everyone"}</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  ${createModeMenuOpen ? `<div class="ss-dd-menu" role="listbox">
+                    <button type="button" class="ss-dd-opt${settings.createMode !== "host" ? " on" : ""}" data-a="setcreatemode" data-val="shared"><span>Everyone</span>${settings.createMode !== "host" ? "<span>✓</span>" : ""}</button>
+                    <button type="button" class="ss-dd-opt${settings.createMode === "host" ? " on" : ""}" data-a="setcreatemode" data-val="host"><span>Only me (host)</span>${settings.createMode === "host" ? "<span>✓</span>" : ""}</button>
+                  </div>` : ""}
+                </div>
                 ${whereNote()}
                 <button class="btn" data-a="create">Create room</button>` : `
                 <div class="ss-search-wrap">
@@ -11945,7 +12612,21 @@ ${SERVERS_CSS}
     function onClick(e) {
       const t = e.target.closest("button");
       note("panel click:", t ? t.dataset.a || (t.dataset.mode ? "mode " + t.dataset.mode : t.dataset.promote ? "make host" : t.dataset.copy ? "copy" : t.dataset.tab ? "tab " + t.dataset.tab : t.textContent.trim().slice(0, 20)) : "(not a button: " + (e.target.tagName || "?") + ")");
-      if (!t) return;
+      if (!t) {
+        if (createModeMenuOpen) {
+          createModeMenuOpen = false;
+          lastView = "";
+          render();
+        }
+        Friends.closeFriendMenu();
+        return;
+      }
+      if (t.dataset.a !== "friendmenu" && !t.closest(".fr-dd-pill")) {
+        Friends.closeFriendMenu();
+      }
+      if (t.dataset.a !== "togglecreatemode" && t.dataset.a !== "setcreatemode" && createModeMenuOpen) {
+        createModeMenuOpen = false;
+      }
       const val = (id) => {
         const el = root.getElementById(id);
         return el ? el.value.trim() : "";
@@ -12171,6 +12852,7 @@ ${SERVERS_CSS}
           if (t.dataset.pub) Friends.declineFriend(t.dataset.pub);
           break;
         case "removefriend":
+          Friends.closeFriendMenu(true);
           if (t.dataset.pub) Friends.removeFriend(t.dataset.pub);
           break;
         case "invitefriend":
@@ -12179,6 +12861,18 @@ ${SERVERS_CSS}
         case "friendmenu":
           if (t.dataset.pub) Friends.toggleFriendMenu(t.dataset.pub);
           break;
+        case "togglecreatemode":
+          createModeMenuOpen = !createModeMenuOpen;
+          lastView = "";
+          render();
+          break;
+        case "setcreatemode":
+          settings.createMode = t.dataset.val === "host" ? "host" : "shared";
+          createModeMenuOpen = false;
+          save();
+          lastView = "";
+          render();
+          break;
         case "pickavatar":
           Friends.pickAvatar();
           break;
@@ -12186,6 +12880,7 @@ ${SERVERS_CSS}
           Friends.resetAvatar();
           break;
         case "friendcalendar":
+          Friends.closeFriendMenu(true);
           if (t.dataset.pub && Friends.requestCalendar(t.dataset.pub) && S.open) toggle();
           break;
         case "acceptinvite":
@@ -12214,10 +12909,34 @@ ${SERVERS_CSS}
       buildUI();
       initPrefs();
       new MutationObserver(enhanceSettingsPage).observe(document.body, { childList: true });
-      let avatarTimer = 0;
-      new MutationObserver(() => {
-        if (avatarTimer) return;
-        avatarTimer = setTimeout(() => { avatarTimer = 0; refreshAvatarUI(); }, 150);
+      let avatarMicroQueued = false;
+      let manageProfilesTimer = 0;
+      const queueImmediateAvatarApply = () => {
+        if (avatarMicroQueued) return;
+        avatarMicroQueued = true;
+        Promise.resolve().then(() => {
+          avatarMicroQueued = false;
+          applyCustomAvatarToStremioUI();
+        });
+      };
+      new MutationObserver((records) => {
+        if (validCustomAvatar()) {
+          let relevant = false;
+          for (let i = 0; i < records.length; i++) {
+            const r = records[i];
+            if (r.type === "childList") { relevant = true; break; }
+            if (r.type === "attributes" && r.target && r.target.nodeName === "IMG") {
+              const src = r.target.getAttribute("src") || "";
+              if (/\/images\/avatars\/avatar-\d|default_avatar/.test(src)) { relevant = true; break; }
+            }
+          }
+          if (relevant) queueImmediateAvatarApply();
+        }
+        if (location.hash.startsWith("#/settings")) {
+          if (!manageProfilesTimer) {
+            manageProfilesTimer = setTimeout(() => { manageProfilesTimer = 0; enhanceManageProfilesPage(); }, 80);
+          }
+        }
       }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
       refreshAvatarUI();
       root.addEventListener("click", onClick);
@@ -12230,7 +12949,13 @@ ${SERVERS_CSS}
         if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.stopPropagation();
       }));
       render();
+      let idleLoopCounter = 0;
       setInterval(() => {
+        const activeNow = inRoom() || !!S.session || S.open;
+        idleLoopCounter++;
+        if (!activeNow && (document.hidden || idleLoopCounter % 10 !== 0)) {
+          return;
+        }
         const av = readAvatar();
         if (av !== null && av !== settings.avatar) {
           settings.avatar = av;
@@ -12285,6 +13010,7 @@ ${SERVERS_CSS}
       joinFromLink();
       window.addEventListener("hashchange", () => {
         syncDock();
+        applyCustomAvatarToStremioUI();
         render();
         joinFromLink();
       });
