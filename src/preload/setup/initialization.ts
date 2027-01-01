@@ -11,6 +11,7 @@ import { setupPluginUpdateBadge } from "../ui/mod/pluginUpdateBadge";
 import { setupNotificationsBell } from "../ui/updates/notificationsBell";
 import { setupProfilesEditButton } from "../ui/profilesEditButton";
 import { setupDefaultStremioAddons } from "./defaultAddons";
+import { setupDefaultProfilePrefs } from "./defaultProfilePrefs";
 import { getPluginIcon } from "../../utils/icons";
 import { subscribeBodyMutations } from "../../utils/domObserver";
 
@@ -112,6 +113,7 @@ export function loadEnabledPlugins(): void {
     // Install missing @default true plugins on first launch (never silently auto-update installed plugins)
     void syncMissingDefaultHubPlugins(true);
     setupDefaultStremioAddons();
+    setupDefaultProfilePrefs();
     setupAccountMenuPluginsShortcut();
     setupRouteModals();
     setupPluginUpdateBadge();

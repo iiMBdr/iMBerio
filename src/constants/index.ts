@@ -98,6 +98,7 @@ export const STORAGE_KEYS = {
     CONTROLLER_CONFIG: 'enhanced_controller_config',
     HUB_DISMISSED_DEFAULTS: 'hubDismissedDefaults',
     DEFAULT_ADDONS_SEEDED: 'imberioDefaultAddonsSeeded',
+    DEFAULT_PREFS_SEEDED: 'imberioDefaultPrefsSeeded',
     WINDOW_CONTROLS_STYLE: 'windowControlsStyle',
     SKIP_INTRO_ENABLED: 'enhanced_skip_intro_enabled',
     CAST_XRAY_ENABLED: 'enhanced_cast_xray_enabled',

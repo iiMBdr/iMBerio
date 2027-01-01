@@ -240,11 +240,13 @@ export function setShowUiOnPauseEnabledState(enabled: boolean): void {
 }
 
 export function syncShowUiOnPauseSettingsUI(): void {
-    const toggle = document.getElementById(TOGGLE_ID);
-    if (!toggle) return;
     const checked = isShowUiOnPauseEnabled();
-    toggle.classList.toggle("checked", checked);
-    toggle.setAttribute("aria-checked", checked ? "true" : "false");
+    for (const id of [TOGGLE_ID, "nativeShowUiOnPauseToggle"]) {
+        const toggle = document.getElementById(id);
+        if (!toggle) continue;
+        toggle.classList.toggle("checked", checked);
+        toggle.setAttribute("aria-checked", checked ? "true" : "false");
+    }
 }
 
 export function setupPauseUiControl(): void {

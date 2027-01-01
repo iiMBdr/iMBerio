@@ -19,6 +19,7 @@ import { buildUpdatesCategoryContent } from "./updatesSettings";
 import { settingsSearch } from "./settingsSearch";
 import { syncAccountPage } from "./accountEnhancements";
 import { syncInterfaceWindowControls } from "./interfaceEnhancements";
+import { syncNativePlayerPauseUiRow } from "./nativePlayerEnhancements";
 
 const logger = getLogger("SettingsBuilder");
 
@@ -394,13 +395,14 @@ function observeSettingsNav(content: Element): void {
         }
         const onlyEnhancedInjection = mutations.every((m) => {
             const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
-            return Boolean(targetEl?.closest("[data-enhanced-account-profiles], [data-enhanced-account-help], [data-enhanced-wc-row]"));
+            return Boolean(targetEl?.closest("[data-enhanced-account-profiles], [data-enhanced-account-help], [data-enhanced-wc-row], [data-enhanced-pause-ui-row]"));
         });
         if (onlyEnhancedInjection) return;
         settingsBuilder.syncNav();
         settingsSearch.sync(observedSettingsContent);
         syncAccountPage();
         syncInterfaceWindowControls();
+        syncNativePlayerPauseUiRow();
     });
     settingsSearch.attach(content);
     navObserver.observe(content, { childList: true, subtree: true });
@@ -582,7 +584,8 @@ export const settingsBuilder = {
             }
             syncAccountPage();
             syncInterfaceWindowControls();
-            return !!match || isContentRoute || isShortcutsRoute || location.hash.startsWith("#/settings/account") || location.hash === "#/settings" || location.hash.startsWith("#/settings/interface");
+            syncNativePlayerPauseUiRow();
+            return !!match || isContentRoute || isShortcutsRoute || location.hash.startsWith("#/settings/account") || location.hash === "#/settings" || location.hash.startsWith("#/settings/interface") || location.hash.startsWith("#/settings/player");
         };
 
         if (applyRouteState()) {

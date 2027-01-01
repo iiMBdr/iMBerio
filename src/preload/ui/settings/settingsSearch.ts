@@ -27,6 +27,15 @@ const STATIC_NATIVE_ENTRIES: readonly EnhancedSearchEntry[] = [
         keywords: "window controls titlebar buttons close minimize maximize macos traffic lights win11 windows 11 adaptive style",
     },
     {
+        id: "native:show-ui-on-pause",
+        category: "player",
+        route: "#/settings/player",
+        targetSelector: "[data-enhanced-pause-ui-row]",
+        label: "Show UI on Pause",
+        crumb: "Preferences › Player",
+        keywords: "show ui on pause hide controls title back button clean pause hover cursor away player",
+    },
+    {
         id: "native:manage-profiles",
         category: "account",
         route: "#/settings/account",
