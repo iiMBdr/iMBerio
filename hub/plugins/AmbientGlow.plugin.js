@@ -1,10 +1,10 @@
 /**
  * @name Ambient Glow
- * @description Replaces top and bottom aspect-ratio black bars with a clear, real-time GPU ambient extension flowing seamlessly from the active video frame.
- * @version 1.3.0
+ * @description Replaces top and bottom aspect-ratio and letterboxed black bars with a clear, real-time GPU ambient extension flowing seamlessly from the active video frame.
+ * @version 1.4.0
  * @author iiMBdr
  * @default false
- * @changelog Pure mathematical aspect-ratio engine (top & bottom letterbox bars only): removed all color/pixel bar guessing and side-bar detection so dark rooms and vertical clips never blink or trigger false glow, removed CPU pixel readback for 100% GPU pipeline, and kept silky pointer-captured sliders.
+ * @changelog Updated default balance to Intensity 100%, Blur 0%, Vibrance 100%, Smoothness 0%, and added a zero-blink symmetric top/bottom hardcoded-matte detector so 16:9 letterboxed releases (like 2.39:1 shows encoded inside 1920x1080) glow reliably without blinking on dark scenes or touching side bars.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js
  */
 
@@ -17,16 +17,18 @@
 
     const PLUGIN_FILENAME = "AmbientGlow.plugin.js";
     const PLUGIN_BASE = "AmbientGlow";
-    const STORAGE_KEY = "imberio_ambient_glow_prefs_v3";
+    const STORAGE_KEY = "imberio_ambient_glow_prefs_v4";
     const STYLE_ID = "imberio-ambient-glow-style";
     const CANVAS_ID = "imberio-ambient-glow-canvas";
     const BTN_ID = "imberio-ambient-glow-btn";
     const POPOVER_ID = "imberio-ambient-glow-popover";
     const OSD_ID = "imberio-ambient-glow-osd";
 
-    // 100% GPU-resident offscreen buffers (zero getImageData CPU readback!)
+    // GPU-resident offscreen buffers + tiny vertical-precision probe only for 16:9 hardcoded-matte streams
     const SW = 288;
     const SH = 162;
+    const PW = 32;
+    const PH = 270;
     const GW = 384;
     const GH = 216;
     const PAD = 28;
@@ -34,9 +36,13 @@
     const BH = GH + PAD * 2;
     const FRAME_INTERVAL_MS = 24; // ~42fps smoothly captures every 24/30fps film frame
     const STATS_SYNC_INTERVAL_MS = 1800;
+    const MATTE_PROBE_FAST_MS = 180;
+    const MATTE_PROBE_LOCKED_MS = 520;
+    const MATTE_MIN_FRAC = 0.035;
+    const MATTE_MAX_FRAC = 0.195;
 
     const PRESETS = {
-        clear: { intensity: 0.92, blur: 0.14, vibrance: 1.15, smoothness: 0.20, falloff: 0.24 },
+        clear: { intensity: 1.00, blur: 0.00, vibrance: 1.00, smoothness: 0.00, falloff: 0.24 },
         cinema: { intensity: 0.86, blur: 0.26, vibrance: 1.24, smoothness: 0.30, falloff: 0.38 },
         vivid: { intensity: 0.95, blur: 0.24, vibrance: 1.50, smoothness: 0.26, falloff: 0.28 },
         dreamy: { intensity: 0.78, blur: 0.74, vibrance: 1.42, smoothness: 0.66, falloff: 0.48 },
@@ -44,12 +50,12 @@
 
     const DEFAULT_PREFS = {
         enabled: true,
-        preset: "cinema",
-        intensity: 0.86,
-        blur: 0.26,
-        vibrance: 1.24,
-        smoothness: 0.30,
-        falloff: 0.38,
+        preset: "clear",
+        intensity: 1.00,
+        blur: 0.00,
+        vibrance: 1.00,
+        smoothness: 0.00,
+        falloff: 0.24,
         subtitleSafe: true,
         edgeAuraOnFullFrame: false,
         blendMode: "lighten", // "lighten" (zero-seam + subtitle-safe) | "screen" | "normal"
@@ -102,11 +108,28 @@
     let activeSourceKind = "";
     let lastClipPath = "";
 
-    // 100% GPU-accelerated offscreen canvases (no willReadFrequently -> zero CPU software fallback!)
+    // Zero-blink hardcoded-matte detector state (used ONLY when container aspect ratio is 16:9 / mathBarTB === 0)
+    let lastMatteProbeAt = 0;
+    let matteLockedBar = 0;
+    let matteCandidateBar = 0;
+    let matteCandidateHits = 0;
+    let matteShrinkHits = 0;
+    let matteGrowCandidate = 0;
+    let matteGrowHits = 0;
+    let seenFullFrameProof = false;
+    let fullFrameProofHits = 0;
+
+    // 100% GPU-accelerated offscreen canvases
     const sampleCanvas = document.createElement("canvas");
     sampleCanvas.width = SW;
     sampleCanvas.height = SH;
     const sampleCtx = sampleCanvas.getContext("2d", { alpha: false });
+
+    // Dedicated tiny vertical-precision probe canvas (32x270 = 8.6K px, only read when mathBarTB === 0)
+    const probeCanvas = document.createElement("canvas");
+    probeCanvas.width = PW;
+    probeCanvas.height = PH;
+    const probeCtx = probeCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
 
     const rawGlowCanvas = document.createElement("canvas");
     rawGlowCanvas.width = GW;
@@ -186,10 +209,35 @@
 
     function loadPrefs() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("imberio_ambient_glow_prefs_v2");
-            if (raw) {
-                const parsed = JSON.parse(raw);
+            const rawV4 = localStorage.getItem(STORAGE_KEY);
+            if (rawV4) {
+                const parsed = JSON.parse(rawV4);
                 if (parsed && typeof parsed === "object") {
+                    return { ...DEFAULT_PREFS, ...parsed };
+                }
+            }
+            const legacyRaw =
+                localStorage.getItem("imberio_ambient_glow_prefs_v3") ||
+                localStorage.getItem("imberio_ambient_glow_prefs_v2");
+            if (legacyRaw) {
+                const parsed = JSON.parse(legacyRaw);
+                if (parsed && typeof parsed === "object") {
+                    const isUntouchedLegacyCinemaDefault =
+                        parsed.preset === "cinema" &&
+                        Math.abs(Number(parsed.intensity) - 0.86) < 0.005 &&
+                        Math.abs(Number(parsed.blur) - 0.26) < 0.005 &&
+                        Math.abs(Number(parsed.vibrance) - 1.24) < 0.005 &&
+                        Math.abs(Number(parsed.smoothness) - 0.30) < 0.005;
+                    if (isUntouchedLegacyCinemaDefault) {
+                        return {
+                            ...DEFAULT_PREFS,
+                            enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_PREFS.enabled,
+                            subtitleSafe: typeof parsed.subtitleSafe === "boolean" ? parsed.subtitleSafe : DEFAULT_PREFS.subtitleSafe,
+                            edgeAuraOnFullFrame: typeof parsed.edgeAuraOnFullFrame === "boolean" ? parsed.edgeAuraOnFullFrame : DEFAULT_PREFS.edgeAuraOnFullFrame,
+                            showPlayerButton: typeof parsed.showPlayerButton === "boolean" ? parsed.showPlayerButton : DEFAULT_PREFS.showPlayerButton,
+                            shortcutEnabled: typeof parsed.shortcutEnabled === "boolean" ? parsed.shortcutEnabled : DEFAULT_PREFS.shortcutEnabled,
+                        };
+                    }
                     return { ...DEFAULT_PREFS, ...parsed };
                 }
             }
@@ -233,6 +281,18 @@
         return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
     }
 
+    function resetMatteDetectorState() {
+        lastMatteProbeAt = 0;
+        matteLockedBar = 0;
+        matteCandidateBar = 0;
+        matteCandidateHits = 0;
+        matteShrinkHits = 0;
+        matteGrowCandidate = 0;
+        matteGrowHits = 0;
+        seenFullFrameProof = false;
+        fullFrameProofHits = 0;
+    }
+
     function resetBarState() {
         curBarTB = 0;
         visibilityAlpha = 0;
@@ -241,6 +301,7 @@
         mpvOutH = 0;
         lastStatsSyncAt = 0;
         snapNextFrame = true;
+        resetMatteDetectorState();
     }
 
     // -------------------- Styles --------------------
@@ -639,6 +700,7 @@
             if (!alive || !stats || typeof stats !== "object") return;
             const p = typeof stats.path === "string" ? stats.path : "";
             if (p && lastMediaPath && p !== lastMediaPath) {
+                resetMatteDetectorState();
                 snapNextFrame = true;
             }
             if (p) lastMediaPath = p;
@@ -699,6 +761,254 @@
         return barFrac > 0.006 ? clamp(barFrac, 0, 0.34) : 0;
     }
 
+    // -------------------- Zero-Blink Hardcoded Top/Bottom Matte Detector (Fallback ONLY for 16:9 Matted Encodes) --------------------
+    const PROBE_ALL_COLS = [1, 3, 5, 7, 9, 11, 14, 17, 20, 22, 24, 26, 28, 30];
+    const PROBE_OUTER_COLS = [1, 3, 5, 7, 24, 26, 28, 30];
+
+    function scanProbeRow(data, y, cols) {
+        let maxLuma = 0;
+        let maxCh = 0;
+        let active9 = 0;
+        const rowOff = y * PW * 4;
+        for (let i = 0; i < cols.length; i++) {
+            const idx = rowOff + cols[i] * 4;
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            const luma = (77 * r + 150 * g + 29 * b) >> 8;
+            const ch = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            if (luma > maxLuma) maxLuma = luma;
+            if (ch > maxCh) maxCh = ch;
+            if (luma >= 9) active9++;
+        }
+        return { maxLuma, maxCh, active9 };
+    }
+
+    function scanEdgeBand(data, yStart, yEnd, cols) {
+        let peak = 0;
+        let activeCols = 0;
+        const lo = clamp(Math.min(yStart, yEnd), 0, PH - 1);
+        const hi = clamp(Math.max(yStart, yEnd), 0, PH - 1);
+        for (let i = 0; i < cols.length; i++) {
+            const x = cols[i];
+            let colMax = 0;
+            for (let y = lo; y <= hi; y++) {
+                const idx = (y * PW + x) * 4;
+                const luma = (77 * data[idx] + 150 * data[idx + 1] + 29 * data[idx + 2]) >> 8;
+                if (luma > colMax) colMax = luma;
+            }
+            if (colMax > peak) peak = colMax;
+            if (colMax >= 9) activeCols++;
+        }
+        return { peak, activeCols };
+    }
+
+    function probeHardcodedTopBottomMatte(source, now, forceImmediate) {
+        if (!probeCtx) return matteLockedBar;
+        const interval =
+            matteShrinkHits > 0
+                ? 110
+                : matteLockedBar > 0 || seenFullFrameProof
+                    ? MATTE_PROBE_LOCKED_MS
+                    : MATTE_PROBE_FAST_MS;
+        if (!forceImmediate && lastMatteProbeAt > 0 && now - lastMatteProbeAt < interval) {
+            return matteLockedBar;
+        }
+        lastMatteProbeAt = now;
+
+        let data;
+        try {
+            probeCtx.drawImage(source.el, 0, 0, source.w, source.h, 0, 0, PW, PH);
+            data = probeCtx.getImageData(0, 0, PW, PH).data;
+        } catch {
+            return matteLockedBar;
+        }
+
+        const maxScanRow = Math.round(PH * 0.22);
+
+        // 1. Check inner frame peak luminance so pitch-black / fade transitions NEVER alter locked state
+        let innerPeak = 0;
+        for (const frac of [0.30, 0.40, 0.50, 0.60, 0.70]) {
+            const s = scanProbeRow(data, Math.round(PH * frac), PROBE_ALL_COLS);
+            if (s.maxLuma > innerPeak) innerPeak = s.maxLuma;
+        }
+        if (innerPeak < 16) {
+            return matteLockedBar;
+        }
+
+        // 2. Scan TOP matte across ALL 14 columns (top never has normal subtitles)
+        let topRow = maxScanRow;
+        for (let y = 0; y < maxScanRow; y++) {
+            const s = scanProbeRow(data, y, PROBE_ALL_COLS);
+            if (s.maxLuma > 10 || s.maxCh > 12) {
+                topRow = y;
+                break;
+            }
+        }
+
+        // 3. Scan BOTTOM matte across BOTH all columns and outer-only columns (subtitle-immune)
+        let botRowAll = maxScanRow;
+        for (let d = 0; d < maxScanRow; d++) {
+            const s = scanProbeRow(data, PH - 1 - d, PROBE_ALL_COLS);
+            if (s.maxLuma > 10 || s.maxCh > 12) {
+                botRowAll = d;
+                break;
+            }
+        }
+        let botRowOuter = maxScanRow;
+        for (let d = 0; d < maxScanRow; d++) {
+            const s = scanProbeRow(data, PH - 1 - d, PROBE_OUTER_COLS);
+            if (s.maxLuma > 10 || s.maxCh > 12) {
+                botRowOuter = d;
+                break;
+            }
+        }
+
+        // Choose subtitle-immune bottom row only when outer columns agree symmetrically with top
+        let botRow = botRowAll;
+        let botColsUsed = PROBE_ALL_COLS;
+        if (Math.abs(topRow - botRowAll) > 6 && Math.abs(topRow - botRowOuter) <= 6 && botRowOuter >= botRowAll) {
+            botRow = botRowOuter;
+            botColsUsed = PROBE_OUTER_COLS;
+        }
+
+        // If both top & bottom hit maxScanRow, frame is too dark at borders -> hold previous lock
+        if (topRow >= maxScanRow && botRow >= maxScanRow) {
+            return matteLockedBar;
+        }
+
+        // 4. Hard full-frame proof / ratchet-down when real video pixels appear above locked matte line
+        const topFrac = topRow / PH;
+        const botFrac = botRow / PH;
+        if (topFrac <= 0.02) {
+            const topEdgeCheck = scanProbeRow(data, topRow, PROBE_ALL_COLS);
+            if (topEdgeCheck.maxLuma >= 18) {
+                fullFrameProofHits++;
+                if (fullFrameProofHits >= 2) seenFullFrameProof = true;
+                matteCandidateHits = 0;
+                matteGrowHits = 0;
+                if (matteLockedBar > 0) {
+                    matteShrinkHits++;
+                    if (matteShrinkHits >= 2) {
+                        matteLockedBar = 0;
+                        matteShrinkHits = 0;
+                    }
+                }
+                return matteLockedBar;
+            }
+        }
+        fullFrameProofHits = 0;
+
+        if (matteLockedBar > 0 && topFrac < matteLockedBar - 0.018) {
+            const check = scanProbeRow(data, topRow, PROBE_ALL_COLS);
+            if (check.maxLuma >= 20) {
+                matteShrinkHits++;
+                if (matteShrinkHits >= 2) {
+                    matteLockedBar = topFrac < MATTE_MIN_FRAC ? 0 : topFrac;
+                    matteShrinkHits = 0;
+                }
+                return matteLockedBar;
+            }
+        }
+        matteShrinkHits = 0;
+
+        // 5. Evaluate symmetric cinema matte candidate
+        // Offset +0.75 probe rows (~2px on 1080p) covers the half-black encoder feather edge so zero 1px black seam remains!
+        const topEdgeFrac = (topRow + 0.75) / PH;
+        const botEdgeFrac = (botRow + 0.75) / PH;
+        const symFrac = Math.min(topEdgeFrac, botEdgeFrac);
+        const symDiff = Math.abs(topFrac - botFrac);
+        if (symFrac < MATTE_MIN_FRAC || symFrac > MATTE_MAX_FRAC || symDiff > 0.022) {
+            matteCandidateHits = 0;
+            matteGrowHits = 0;
+            return matteLockedBar;
+        }
+
+        // Verify uniform pure-black matte interior (skipping 2 rows closest to transition edge)
+        let topMatteMax = 0;
+        for (let y = 1; y < topRow - 2; y += 2) {
+            const s = scanProbeRow(data, y, PROBE_ALL_COLS);
+            if (s.maxLuma > topMatteMax) topMatteMax = s.maxLuma;
+        }
+        let botMatteMax = 0;
+        for (let d = 1; d < botRow - 2; d += 2) {
+            const s = scanProbeRow(data, PH - 1 - d, botColsUsed);
+            if (s.maxLuma > botMatteMax) botMatteMax = s.maxLuma;
+        }
+        if (topMatteMax > 8 || botMatteMax > 8) {
+            matteCandidateHits = 0;
+            matteGrowHits = 0;
+            return matteLockedBar;
+        }
+
+        // Verify crisp horizontal step-edge right inside BOTH top and bottom boundaries
+        const topEdge = scanEdgeBand(data, topRow, topRow + 3, PROBE_ALL_COLS);
+        const botEdge = scanEdgeBand(data, PH - 1 - botRow - 3, PH - 1 - botRow, PROBE_ALL_COLS);
+        const sharpStep =
+            topEdge.peak >= 14 &&
+            botEdge.peak >= 14 &&
+            topEdge.activeCols >= 2 &&
+            botEdge.activeCols >= 2 &&
+            topEdge.peak - topMatteMax >= 10 &&
+            botEdge.peak - botMatteMax >= 10;
+
+        if (!sharpStep) {
+            matteCandidateHits = 0;
+            matteGrowHits = 0;
+            return matteLockedBar;
+        }
+
+        // 6. Lock or smoothly refine without ever blinking
+        if (matteLockedBar === 0) {
+            const razorSharpPaused =
+                forceImmediate &&
+                !seenFullFrameProof &&
+                symDiff <= 0.015 &&
+                topMatteMax <= 5 &&
+                botMatteMax <= 5 &&
+                topEdge.peak >= 16 &&
+                botEdge.peak >= 16 &&
+                topEdge.activeCols >= 3 &&
+                botEdge.activeCols >= 3;
+
+            if (razorSharpPaused) {
+                matteLockedBar = symFrac;
+                matteCandidateHits = 0;
+                snapNextFrame = true;
+                return matteLockedBar;
+            }
+
+            const neededHits = seenFullFrameProof ? 8 : 2;
+            if (matteCandidateHits > 0 && Math.abs(symFrac - matteCandidateBar) <= 0.015) {
+                matteCandidateHits++;
+                matteCandidateBar = (matteCandidateBar * (matteCandidateHits - 1) + symFrac) / matteCandidateHits;
+            } else {
+                matteCandidateBar = symFrac;
+                matteCandidateHits = 1;
+            }
+            if (matteCandidateHits >= neededHits) {
+                matteLockedBar = matteCandidateBar;
+                matteCandidateHits = 0;
+            }
+        } else if (Math.abs(symFrac - matteLockedBar) <= 0.015) {
+            matteLockedBar = matteLockedBar * 0.85 + symFrac * 0.15;
+            matteGrowHits = 0;
+        } else if (symFrac > matteLockedBar + 0.015) {
+            if (matteGrowHits > 0 && Math.abs(symFrac - matteGrowCandidate) <= 0.015) {
+                matteGrowHits++;
+            } else {
+                matteGrowCandidate = symFrac;
+                matteGrowHits = 1;
+            }
+            if (matteGrowHits >= 10) {
+                matteLockedBar = matteGrowCandidate;
+                matteGrowHits = 0;
+            }
+        }
+
+        return matteLockedBar;
+    }
+
     // -------------------- Clear Progressive Top & Bottom Extension Renderer --------------------
     function sampleSourceIntoBuffer(source, barTB) {
         if (!sampleCtx) return false;
@@ -739,7 +1049,14 @@
             void syncMpvPlaybackAspect(mpvVidAspect <= 0.2);
         }
 
-        const targetBarTB = computeExactTopBottomBar(source);
+        const mathBarTB = computeExactTopBottomBar(source);
+        let targetBarTB = mathBarTB;
+        if (mathBarTB > 0.006) {
+            if (matteLockedBar > 0) resetMatteDetectorState();
+        } else {
+            targetBarTB = probeHardcodedTopBottomMatte(source, now, forceSnap || isPaused);
+        }
+
         const barLerp = forceSnap || snapNextFrame ? 1 : 0.22;
         curBarTB += (targetBarTB - curBarTB) * barLerp;
 
@@ -943,7 +1260,11 @@
             renderAmbientFrame(now, false);
         }
 
-        if (isPaused && Math.abs(visibilityAlpha - (visibilityAlpha > 0.5 ? 1 : 0)) < 0.02) {
+        if (
+            isPaused &&
+            matteCandidateHits === 0 &&
+            Math.abs(visibilityAlpha - (visibilityAlpha > 0.5 ? 1 : 0)) < 0.02
+        ) {
             return;
         }
         rafId = requestAnimationFrame(tick);
@@ -1333,9 +1654,9 @@
                         type: "select",
                         label: "Glow Style Preset",
                         description: "Controls clarity vs softness of the top & bottom aspect-ratio glow.",
-                        defaultValue: prefs.preset === "custom" ? "cinema" : prefs.preset,
+                        defaultValue: prefs.preset === "custom" ? "clear" : prefs.preset,
                         options: [
-                            { label: "Clear (Crisp Extension)", value: "clear" },
+                            { label: "Clear (100% / 0% / 100% / 0% Default)", value: "clear" },
                             { label: "Cinema (Balanced Extension)", value: "cinema" },
                             { label: "Vivid (Rich Extension)", value: "vivid" },
                             { label: "Dreamy (Soft Diffused Glow)", value: "dreamy" },
