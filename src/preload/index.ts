@@ -27,6 +27,7 @@ import { setupTransparencyBridge } from "./ui/transparencyBridge";
 import { setupVideoBridge, ensureBridgeVideo, exposePipBridge } from "./ui/videoBridge";
 import { setupChapterMarkers, setChapterMarkersEnabledState } from "./ui/player/chapterMarkers";
 import { setupSkipIntroControl } from "./ui/player/skipIntroControl";
+import { setupPauseUiControl } from "./ui/player/pauseUiControl";
 import { setupCastXRayControl } from "./ui/player/castXRayControl";
 import { setupShaderControls, setShaderControlsState } from "./ui/player/shaderControls";
 import { setupAudioControls, setAudioModeState } from "./ui/player/audioControls";
@@ -328,6 +329,7 @@ window.addEventListener("load", () => {
 
     loadEnabledPlugins();
     setupNativeTooltip();
+    setupPauseUiControl();
     setupCastXRayControl();
     setupLibrarySortMenu();
     setupMediaSessionBridge();

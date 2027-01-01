@@ -102,6 +102,7 @@ export const STORAGE_KEYS = {
     SKIP_INTRO_ENABLED: 'enhanced_skip_intro_enabled',
     CAST_XRAY_ENABLED: 'enhanced_cast_xray_enabled',
     CAST_XRAY_PAUSE_STRIP: 'enhanced_cast_xray_pause_strip',
+    SHOW_UI_ON_PAUSE: 'enhanced_show_ui_on_pause',
     AUTO_STAGE_UPDATE_ON_QUIT: 'autoStageUpdateOnQuit',
 } as const;
 

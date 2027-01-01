@@ -7,6 +7,11 @@ import { isThumbnailPreviewEnabled, setThumbnailPreviewEnabledState } from "../p
 import { isChapterMarkersEnabled, setChapterMarkersEnabledState } from "../player/chapterMarkers";
 import { isSkipIntroEnabled, setSkipIntroEnabledState, syncSkipIntroSettingsUI } from "../player/skipIntroControl";
 import {
+    isShowUiOnPauseEnabled,
+    setShowUiOnPauseEnabledState,
+    syncShowUiOnPauseSettingsUI,
+} from "../player/pauseUiControl";
+import {
     isCastXRayEnabled,
     isCastXRayPauseStripEnabled,
     setCastXRayEnabledState,
@@ -59,6 +64,20 @@ export function buildPlayerCategoryContent(category: HTMLElement): void {
     }
 
     category.appendChild(createSubsectionTitle("Playback & Overlay"));
+
+    // Show UI on Pause toggle
+    category.appendChild(
+        createToggleOption({
+            id: "showUiOnPauseToggle",
+            label: "Show UI on Pause",
+            description: "Keep the back button, title bar, and player controls visible when paused. Turn off to hide all UI on pause (hover over the player to reveal, move cursor away to hide).",
+            checked: isShowUiOnPauseEnabled(),
+            onChange: (next) => {
+                setShowUiOnPauseEnabledState(next);
+            },
+        }).row
+    );
+    syncShowUiOnPauseSettingsUI();
 
     // Thumbnail Preview (ThumbFast) toggle
     category.appendChild(
