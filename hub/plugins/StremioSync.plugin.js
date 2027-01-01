@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.3
+ * @version 2.3.4
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Updated DM notification popups to update in place when a friend sends rapid messages, preserving quick-reply focus and typed text without recreating the card.
+ * @changelog Fixed chat scrolling snapping back down while reading older messages, added per-chat Clear All with two-tap confirmation, and auto-focused the message input when opening any chat.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9304,10 +9304,14 @@ ${SERVERS_CSS}
 .ss-chat-hd{display:flex;align-items:center;gap:8px;padding:0 6px 10px;border-bottom:1px solid rgba(255,255,255,.08);flex:none}
 .ss-chat-back{width:28px;height:28px;border-radius:50%;border:0;background:rgba(255,255,255,.07);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s}
 .ss-chat-back:hover{background:rgba(255,255,255,.15)}
+.ss-chat-clear{height:28px;min-width:28px;padding:0;border-radius:999px;border:1px solid transparent;background:rgba(255,255,255,.06);color:rgba(255,255,255,.62);display:inline-flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;flex:none;transition:background .14s,color .14s,border-color .14s,padding .14s}
+.ss-chat-clear:hover{background:rgba(248,113,113,.16);color:#fca5a5}
+.ss-chat-clear.armed{padding:0 10px;background:rgba(239,68,68,.22);border-color:rgba(248,113,113,.52);color:#fecaca;font-size:11px;font-weight:700}
+.ss-chat-clear[hidden]{display:none}
 .ss-chat-hd-info{flex:1;min-width:0}
 .ss-chat-hd-name{font-size:13.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ss-chat-hd-sub{font-size:11px;color:var(--ss-dim)}
-.ss-chat-msgs{flex:1;min-height:0;overflow-y:auto;padding:10px 6px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin}
+.ss-chat-msgs{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:10px 6px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin}
 .ss-msg-wrap{display:flex;flex-direction:column;max-width:88%}
 .ss-msg-wrap.me{align-self:flex-end;align-items:flex-end}
 .ss-msg-wrap.them{align-self:flex-start;align-items:flex-start}
@@ -9382,6 +9386,7 @@ ${SERVERS_CSS}
 .fr-dm-bar i{display:block;width:100%;height:100%;background:linear-gradient(90deg,#7b5bf5,#c4b5fd);transform-origin:left center;transform:scaleX(1);will-change:transform}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
+    let chatForceScrollBottom = false, chatAutoFocusPending = false, chatClearConfirmPub = "", chatClearConfirmTimer = 0;
     const Friends = (function() {
       const KIND = 20692;
       const DIR_KIND = 30078;
@@ -9439,11 +9444,12 @@ ${SERVERS_CSS}
           if (parsed && typeof parsed === "object" && parsed.threads && typeof parsed.threads === "object") {
             return {
               threads: parsed.threads,
-              unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {}
+              unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {},
+              clearedAt: parsed.clearedAt && typeof parsed.clearedAt === "object" ? parsed.clearedAt : {}
             };
           }
         } catch {}
-        return { threads: {}, unread: {} };
+        return { threads: {}, unread: {}, clearedAt: {} };
       })();
 
       function saveChatStore() {
@@ -9458,8 +9464,12 @@ ${SERVERS_CSS}
         return chatStore.threads[pub];
       }
 
-      function appendChatMsg(pub, msgObj, isIncoming) {
+      function appendChatMsg(pub, msgObj, isIncoming, isStored) {
         if (!pub || !msgObj || !msgObj.id) return false;
+        const clearedTs = Number(chatStore.clearedAt && chatStore.clearedAt[pub]) || 0;
+        if (clearedTs && msgObj.ts && (isStored || (isIncoming && Date.now() - Number(msgObj.ts) > 3e4)) && Number(msgObj.ts) <= clearedTs) {
+          return false;
+        }
         const list = getThread(pub);
         if (list.some((m) => m && m.id === msgObj.id)) return false;
         list.push(msgObj);
@@ -9726,6 +9736,10 @@ ${SERVERS_CSS}
         activeChatPub = pub;
         pendingChatEmbed = null;
         chatDraftText = "";
+        chatClearConfirmPub = "";
+        clearTimeout(chatClearConfirmTimer);
+        chatForceScrollBottom = true;
+        chatAutoFocusPending = true;
         markChatRead(pub);
         dismissChatPopup(pub, true);
         if (!S.open) toggle();
@@ -9739,8 +9753,28 @@ ${SERVERS_CSS}
         activeChatPub = "";
         pendingChatEmbed = null;
         chatDraftText = "";
+        chatClearConfirmPub = "";
+        clearTimeout(chatClearConfirmTimer);
+        chatAutoFocusPending = false;
         lastView = "";
         render();
+      }
+
+      function clearChatThread(pub) {
+        if (!pub) return;
+        chatStore.threads[pub] = [];
+        delete chatStore.unread[pub];
+        if (!chatStore.clearedAt || typeof chatStore.clearedAt !== "object") chatStore.clearedAt = {};
+        chatStore.clearedAt[pub] = Date.now();
+        chatClearConfirmPub = "";
+        clearTimeout(chatClearConfirmTimer);
+        dismissChatPopup(pub, true);
+        saveChatStore();
+        renderSoon();
+      }
+
+      function hasChatMessages(pub) {
+        return getThread(pub).length > 0;
       }
 
       function setPendingChatEmbedFromText(raw) {
@@ -10712,7 +10746,7 @@ ${SERVERS_CSS}
             media: safeMedia,
             ts: tsVal
           };
-          const added = appendChatMsg(from, entry, true);
+          const added = appendChatMsg(from, entry, true, isStored);
           if (added) {
             if (entry.media && (!entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
               void hydrateMediaMeta(entry.media).then(() => { saveChatStore(); renderSoon(); });
@@ -12104,6 +12138,8 @@ ${SERVERS_CSS}
         getActiveChatPub: () => activeChatPub,
         openChatWith,
         closeChatThread,
+        clearChatThread,
+        hasChatMessages,
         sendChatMessage,
         setPendingChatEmbedFromText,
         clearPendingChatEmbed,
@@ -12679,6 +12715,20 @@ ${SERVERS_CSS}
       }
       updateDynamic(v);
       placePanel();
+      if (chatAutoFocusPending) {
+        const inp = root.getElementById("chatInput");
+        if (inp) {
+          chatAutoFocusPending = false;
+          const focusChatInput = () => {
+            if (!inp.isConnected) return;
+            try { inp.focus({ preventScroll: true }); } catch { inp.focus(); }
+            const len = inp.value.length;
+            try { inp.setSelectionRange(len, len); } catch {}
+          };
+          focusChatInput();
+          requestAnimationFrame(focusChatInput);
+        }
+      }
     }
     const PREFS = [
       {
@@ -13386,6 +13436,7 @@ ${SERVERS_CSS}
                       <div class="ss-chat-hd-name">${esc(Friends.displayLabel(activeFriend))}</div>
                       <div class="ss-chat-hd-sub">${activeFriendSt && activeFriendSt.online ? "Active now" : "Offline"}</div>
                     </div>
+                    <button type="button" id="chatClearBtn" class="ss-chat-clear" data-a="armclearchat" data-pub="${esc(activeFriend.pub)}" title="Clear chat" aria-label="Clear chat"${Friends.hasChatMessages(activeFriend.pub) ? "" : " hidden"}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
                     <button type="button" class="fr-btn" style="padding:5px 11px;font-size:11px" data-a="invitefriend" data-pub="${esc(activeFriend.pub)}">Invite</button>
                   </div>
                   <div class="ss-chat-msgs" id="chatMsgsBox"></div>
@@ -13550,13 +13601,36 @@ ${SERVERS_CSS}
           setHTML(cib, Friends.chatInboxHTML());
         }
         const cmb = root.getElementById("chatMsgsBox");
-        if (cmb && Friends.getActiveChatPub()) {
+        const curChatPub = Friends.getActiveChatPub();
+        if (cmb && curChatPub) {
           const prevHtml = cmb.__html;
-          const nextHtml = Friends.chatMessagesHTML(Friends.getActiveChatPub());
+          const nextHtml = Friends.chatMessagesHTML(curChatPub);
           if (prevHtml !== nextHtml) {
+            const isInitial = prevHtml === undefined;
+            const distFromBottom = cmb.scrollHeight - cmb.scrollTop - cmb.clientHeight;
+            const wasNearBottom = distFromBottom <= 36;
+            const savedTop = cmb.scrollTop;
             setHTML(cmb, nextHtml);
-            cmb.scrollTop = cmb.scrollHeight;
+            if (isInitial || chatForceScrollBottom || wasNearBottom) {
+              chatForceScrollBottom = false;
+              cmb.scrollTop = cmb.scrollHeight;
+            } else {
+              cmb.scrollTop = savedTop;
+            }
           }
+        }
+        const ccb = root.getElementById("chatClearBtn");
+        if (ccb && curChatPub) {
+          const hasMsgs = Friends.hasChatMessages(curChatPub);
+          ccb.hidden = !hasMsgs;
+          const armed = hasMsgs && chatClearConfirmPub === curChatPub;
+          ccb.classList.toggle("armed", armed);
+          ccb.dataset.a = armed ? "confirmclearchat" : "armclearchat";
+          ccb.title = armed ? "Click again to clear all messages" : "Clear chat";
+          const wantIcon = armed
+            ? "Clear?"
+            : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+          if (ccb.innerHTML !== wantIcon) ccb.innerHTML = wantIcon;
         }
         const cpb = root.getElementById("chatPasteBox");
         if (cpb) {
@@ -13970,15 +14044,40 @@ ${SERVERS_CSS}
         case "chatback":
           Friends.closeChatThread();
           break;
+        case "armclearchat": {
+          const targetPub = t.dataset.pub || Friends.getActiveChatPub();
+          if (!targetPub) break;
+          chatClearConfirmPub = targetPub;
+          clearTimeout(chatClearConfirmTimer);
+          chatClearConfirmTimer = setTimeout(() => {
+            if (chatClearConfirmPub === targetPub) {
+              chatClearConfirmPub = "";
+              renderSoon();
+            }
+          }, 4e3);
+          render();
+          break;
+        }
+        case "confirmclearchat": {
+          const targetPub = t.dataset.pub || Friends.getActiveChatPub();
+          if (!targetPub) break;
+          Friends.clearChatThread(targetPub);
+          const inp = root.getElementById("chatInput");
+          if (inp) inp.focus();
+          break;
+        }
         case "sendchat": {
           const activePub = Friends.getActiveChatPub();
           if (!activePub) break;
           const inp = root.getElementById("chatInput");
           const txt = inp ? inp.value : "";
+          chatForceScrollBottom = true;
           const res = Friends.sendChatMessage(activePub, txt, null);
           if (res && res.ok && inp) {
             inp.value = "";
             inp.focus();
+          } else {
+            chatForceScrollBottom = false;
           }
           break;
         }
