@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.1.2
+ * @version 2.2.0
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Preserved movies and compact poster deduplication in offline friend calendar snapshots so friends see full Series + Movies counts without hitting relay limits.
+ * @changelog Redesigned Watch Party invite notifications with full-bleed movie and series artwork, a smooth self-filling Join button timer, and clean slide-out transitions.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -6795,7 +6795,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         }
       }
       const poster = imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : "";
-      return { key, type, imdb, ep, poster };
+      const backdrop = imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : "";
+      return { key, type, imdb, ep, poster, backdrop };
     }
 
     function ensureWatchMeta(type, imdb) {
@@ -6803,7 +6804,13 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       const ck = type + ":" + imdb;
       const cached = watchMetaCache.get(ck);
       if (cached) return cached;
-      const entry = { name: "", poster: "https://images.metahub.space/poster/small/" + imdb + "/img", loading: true, ts: Date.now() };
+      const entry = {
+        name: "",
+        poster: "https://images.metahub.space/poster/small/" + imdb + "/img",
+        backdrop: "https://images.metahub.space/background/large/" + imdb + "/img",
+        loading: true,
+        ts: Date.now()
+      };
       watchMetaCache.set(ck, entry);
       fetch("https://v3-cinemeta.strem.io/meta/" + encodeURIComponent(type) + "/" + encodeURIComponent(imdb) + ".json")
         .then((r) => (r.ok ? r.json() : null))
@@ -6811,6 +6818,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           const m = data && data.meta;
           if (m && typeof m.name === "string" && m.name.trim()) entry.name = m.name.trim().slice(0, 80);
           if (m && typeof m.poster === "string" && /^https:\/\//i.test(m.poster)) entry.poster = m.poster;
+          if (m && typeof m.background === "string" && /^https:\/\//i.test(m.background) && !entry.backdrop) entry.backdrop = m.background;
           entry.loading = false;
           if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
             Friends.notifyWatchingChanged();
@@ -9136,13 +9144,43 @@ ${SERVERS_CSS}
 .fr-setup{margin-top:12px;padding:12px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 45%,var(--ss-line))}
 .fr-setup-title{font-size:13.5px;font-weight:800;color:var(--ss-fg);margin-bottom:4px}
 .fr-search-box{margin-top:8px}
-.fr-popups{position:fixed;top:70px;right:20px;z-index:2147483003;display:flex;flex-direction:column;gap:10px;width:min(320px,calc(100vw - 32px));pointer-events:none}
-.fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 92%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 55%,var(--ss-line));border-radius:20px;padding:13px 14px;color:var(--ss-fg);box-shadow:0 12px 32px rgba(0,0,0,.55);animation:rise 200ms ease-out}
+@keyframes ssKenBurnsSlow{0%{transform:scale(1) translate3d(0,0,0)}50%{transform:scale(1.08) translate3d(-6px,-3px,0)}100%{transform:scale(1) translate3d(0,0,0)}}
+@keyframes ssEnterSlideRight{0%{opacity:0;transform:translateX(34px) scale(.97)}100%{opacity:1;transform:translateX(0) scale(1)}}
+@keyframes ssExitSlideOut{0%{opacity:1;transform:translateX(0) scale(1)}100%{opacity:0;transform:translateX(48px) scale(.97)}}
+.fr-popups{position:fixed;top:70px;right:20px;z-index:2147483003;display:flex;flex-direction:column;gap:12px;width:min(384px,calc(100vw - 32px));pointer-events:none}
+.fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 94%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 45%,var(--ss-line));border-radius:22px;padding:14px 16px;color:var(--ss-fg);box-shadow:0 2px 10px rgba(0,0,0,.48),0 22px 54px rgba(0,0,0,.78),inset 0 1px 0 rgba(255,255,255,.12);animation:ssEnterSlideRight 400ms cubic-bezier(.16,1,.3,1) forwards}
 .fr-pop-hd{display:flex;align-items:center;gap:10px}
 .fr-pop-title{font-size:13.5px;font-weight:700;line-height:1.3}
 .fr-pop-sub{font-size:12px;color:var(--ss-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fr-pop-acts{display:flex;gap:8px;margin-top:11px}
 .fr-pop-acts .fr-btn{flex:1;padding:7px 10px;font-size:12.5px}
+.fr-pop.fr-inv3a{padding:0;overflow:hidden;background:#100d20;border:1px solid rgba(196,181,253,.22);box-shadow:0 2px 10px rgba(0,0,0,.48),0 26px 64px rgba(0,0,0,.82),inset 0 1px 0 rgba(255,255,255,.14);will-change:transform,opacity;animation:ssEnterSlideRight 400ms cubic-bezier(.16,1,.3,1) forwards}
+.fr-pop.fr-inv3a.is-exiting{pointer-events:none;animation:ssExitSlideOut 360ms cubic-bezier(.4,0,.2,1) forwards}
+.fr-inv3a-hero{position:relative;height:164px;overflow:hidden;background:radial-gradient(120% 90% at 75% 15%,rgba(123,91,245,.34),transparent 62%),linear-gradient(135deg,#1c1638 0%,#100d20 100%)}
+.fr-inv3a-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 25%;opacity:0;transition:opacity 420ms ease;animation:ssKenBurnsSlow 15s ease-in-out infinite;will-change:transform,opacity;pointer-events:none}
+.fr-inv3a-bg.is-loaded{opacity:1}
+.fr-inv3a-scrim{position:absolute;inset:0;background:linear-gradient(to top,#100d20 0%,rgba(16,13,32,.48) 48%,rgba(16,13,32,.04) 100%);pointer-events:none}
+.fr-inv3a-meta{position:relative;z-index:2;height:100%;padding:16px 16px 8px;display:flex;flex-direction:column;justify-content:flex-end;box-sizing:border-box}
+.fr-inv3a-sender{display:flex;align-items:center;gap:8px;margin-bottom:6px;min-width:0}
+.fr-inv3a-av{position:relative;width:24px;height:24px;border-radius:50%;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;border:1.5px solid rgba(196,181,253,.78);box-shadow:0 2px 8px rgba(0,0,0,.45);overflow:hidden}
+.fr-inv3a-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%}
+.fr-inv3a-who{font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:165px}
+.fr-inv3a-invtxt{font-size:12px;font-weight:500;color:rgba(255,255,255,.68);text-shadow:0 1px 4px rgba(0,0,0,.5);white-space:nowrap}
+.fr-inv3a-title{font-size:19px;font-weight:800;color:#fff;letter-spacing:-.02em;line-height:1.18;text-shadow:0 2px 10px rgba(0,0,0,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-inv3a-sub{margin-top:3px;font-size:12px;color:rgba(255,255,255,.78);display:flex;align-items:center;gap:6px;min-width:0;text-shadow:0 1px 4px rgba(0,0,0,.5)}
+.fr-inv3a-ep{font-weight:800;color:#c4b5fd;flex:none}
+.fr-inv3a-dot{opacity:.45;flex:none}
+.fr-inv3a-epname{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fr-inv3a-acts{padding:8px 16px 16px;background:#100d20;display:flex;align-items:center;gap:8px}
+.fr-inv3a-join{position:relative;overflow:hidden;flex:1;height:40px;padding:0 14px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.085);color:#fff;font-size:13px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:transform 160ms cubic-bezier(.16,1,.3,1),border-color 180ms ease,box-shadow 220ms ease}
+.fr-inv3a-join:hover{transform:translateY(-1px);border-color:rgba(196,181,253,.68);box-shadow:0 8px 24px rgba(123,91,245,.35)}
+.fr-inv3a-join:active{transform:translateY(0) scale(.98)}
+.fr-inv3a-join.is-full{border-color:rgba(196,181,253,.72);box-shadow:0 0 22px rgba(123,91,245,.52)}
+.fr-inv3a-fill{position:absolute;inset:0;width:100%;transform-origin:left center;transform:scaleX(0);background:linear-gradient(135deg,#5b42f3 0%,#7b5bf5 55%,#9d7bff 100%);z-index:1;will-change:transform;pointer-events:none}
+.fr-inv3a-label{position:relative;z-index:2;display:inline-flex;align-items:center;gap:7px;text-shadow:0 1px 4px rgba(0,0,0,.38);pointer-events:none}
+.fr-inv3a-close{flex:none;width:40px;height:40px;padding:0;border-radius:12px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.075);color:rgba(255,255,255,.78);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background 150ms ease,color 150ms ease,border-color 150ms ease}
+.fr-inv3a-close:hover{background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.22)}
+.fr-inv3a-close svg{pointer-events:none}
 .fr-list{gap:10px}
 .fr-row{padding:11px 12px;border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 14px rgba(0,0,0,.18);transition:border-color .15s,background .15s}
 .fr-row:hover{border-color:rgba(167,139,250,.35)}
@@ -10233,20 +10271,51 @@ ${SERVERS_CSS}
           if (!invStr || !readInvite(invStr, true)) return;
           const invId = from.slice(0, 12) + ":" + String(msg.nonce || ev.id.slice(0, 12));
           if (incomingInvites.has(invId)) return;
-          online.set(from, { at: Date.now(), username: fromUser || existing.username || "", name: fromName, avatar: fromAvatar, watching: String(msg.title || "").slice(0, 80), inRoom: true });
+          const prevOnline = online.get(from) || null;
+          const rawKey = typeof msg.mediaKey === "string" ? msg.mediaKey.trim() : "";
+          const safeKey = titleKey(rawKey) ? rawKey : (prevOnline && prevOnline.watchingKey) || "";
+          const wk = parseWatchKeyInfo(safeKey);
+          const rawBackdrop = typeof msg.backdrop === "string" ? msg.backdrop.trim() : "";
+          const safeBackdrop = /^https:\/\//i.test(rawBackdrop) ? rawBackdrop.slice(0, 300) : (wk.backdrop || "");
+          const rawPoster = typeof msg.poster === "string" ? msg.poster.trim() : "";
+          const safePoster = /^https:\/\//i.test(rawPoster) ? rawPoster.slice(0, 300) : ((prevOnline && prevOnline.watchingPoster) || wk.poster || "");
+          const safeType = msg.mediaType === "movie" || msg.mediaType === "series" ? msg.mediaType : (wk.type || (prevOnline && prevOnline.watchingType) || "");
+          const safeEp = String(msg.ep || wk.ep || (prevOnline && prevOnline.watchingEp) || "").slice(0, 20);
+          const safeTitle = String(msg.title || (prevOnline && prevOnline.watching) || "").slice(0, 120);
+          const safeAvatar = fromAvatar !== null ? fromAvatar : (existing.avatar ?? null);
+          online.set(from, {
+            ...(prevOnline || {}),
+            at: Date.now(),
+            username: fromUser || existing.username || "",
+            name: fromName,
+            avatar: safeAvatar,
+            watching: safeTitle.slice(0, 80),
+            watchingKey: safeKey || (prevOnline && prevOnline.watchingKey) || "",
+            watchingType: safeType || (prevOnline && prevOnline.watchingType) || "",
+            watchingEp: safeEp || (prevOnline && prevOnline.watchingEp) || "",
+            watchingPoster: safePoster || (prevOnline && prevOnline.watchingPoster) || "",
+            inRoom: true
+          });
           for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
-          incomingInvites.set(invId, {
+          const invObj = {
             id: invId,
             pub: from,
             username: fromUser || existing.username || "",
             name: fromName,
-            avatar: fromAvatar,
+            avatar: safeAvatar,
             invite: invStr,
-            title: String(msg.title || "").slice(0, 80),
+            title: safeTitle,
+            mediaKey: safeKey,
+            mediaType: safeType,
+            ep: safeEp,
+            backdrop: safeBackdrop,
+            poster: safePoster,
             at: Date.now()
-          });
+          };
+          incomingInvites.set(invId, invObj);
           dismissedPopups.delete(invId);
           renderPopups();
+          resolveInviteArtwork(invObj);
           renderSoon();
         }
       }
@@ -10457,11 +10526,23 @@ ${SERVERS_CSS}
         if (!code || !S.session) return false;
         const inv = makeInvite(S.session, code);
         const rm = S.room && S.room.media;
+        const w = currentWatchingInfo();
+        const rawTitle = (rm && rm.title ? String(rm.title) : w.watching || "").trim();
+        const mKey = (rm && rm.key && titleKey(rm.key)) ? rm.key : (w.watchingKey || "");
+        const wk = parseWatchKeyInfo(mKey);
+        const meta = wk.type && wk.imdb ? ensureWatchMeta(wk.type, wk.imdb) : null;
+        const backdropUrl = (meta && meta.backdrop) || wk.backdrop || "";
+        const posterUrl = (meta && meta.poster) || w.watchingPoster || wk.poster || "";
         const prof = myProfilePayload();
         const ok = sendDirect(pub, {
           t: "room_invite",
           invite: INVITE_PAGE + inv,
-          title: rm && rm.title ? rm.title : "",
+          title: rawTitle.slice(0, 120),
+          mediaKey: mKey,
+          mediaType: wk.type || w.watchingType || "",
+          ep: wk.ep || w.watchingEp || "",
+          backdrop: backdropUrl && /^https:\/\//i.test(backdropUrl) ? backdropUrl.slice(0, 300) : "",
+          poster: posterUrl && /^https:\/\//i.test(posterUrl) ? posterUrl.slice(0, 300) : "",
           username: prof.username,
           name: prof.name,
           avatar: prof.avatar,
@@ -10477,6 +10558,7 @@ ${SERVERS_CSS}
       function acceptInvite(invId) {
         const inv = incomingInvites.get(invId);
         if (!inv) return;
+        stopPopupTimer("inv:" + invId);
         incomingInvites.delete(invId);
         dismissedPopups.delete(invId);
         renderPopups();
@@ -10486,6 +10568,24 @@ ${SERVERS_CSS}
       }
 
       function declineInvite(invId) {
+        const popKey = "inv:" + invId;
+        const ctrl = popupControllers.get(popKey);
+        if (ctrl && ctrl.el && ctrl.el.isConnected && !ctrl.exiting) {
+          ctrl.exiting = true;
+          cancelAnimationFrame(ctrl.raf);
+          clearTimeout(ctrl.exitTimer);
+          ctrl.el.classList.add("is-exiting");
+          ctrl.exitTimer = setTimeout(() => {
+            popupControllers.delete(popKey);
+            if (ctrl.el && ctrl.el.parentNode) ctrl.el.remove();
+            incomingInvites.delete(invId);
+            dismissedPopups.delete(invId);
+            renderPopups();
+            renderSoon();
+          }, 340);
+          return;
+        }
+        stopPopupTimer(popKey);
         incomingInvites.delete(invId);
         dismissedPopups.delete(invId);
         renderPopups();
@@ -10569,49 +10669,315 @@ ${SERVERS_CSS}
         return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span></span>`;
       }
 
+      const INVITE_POPUP_FILL_MS = 10000;
+      const INVITE_POPUP_HOLD_MS = 1000;
+      const INVITE_POPUP_EXIT_MS = 360;
+      const popupControllers = new Map();
+      const inviteArtCache = new Map();
+
+      function stopPopupTimer(popKey) {
+        const ctrl = popupControllers.get(popKey);
+        if (!ctrl) return;
+        cancelAnimationFrame(ctrl.raf);
+        clearTimeout(ctrl.exitTimer);
+        popupControllers.delete(popKey);
+      }
+
+      function formatEpBadge(season, episode) {
+        const s = Number(season);
+        const e = Number(episode);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || e <= 0) return "";
+        return "S" + String(s).padStart(2, "0") + " · E" + String(e).padStart(2, "0");
+      }
+
+      function normalizeEpBadge(rawEp) {
+        const txt = String(rawEp || "").trim();
+        if (!txt) return "";
+        const m = txt.match(/S?(\d+)\s*[x×·:\sE]+\s*E?(\d+)/i);
+        return m ? formatEpBadge(m[1], m[2]) : txt;
+      }
+
+      function parseInviteDisplay(inv) {
+        let raw = String(inv && inv.title || "").replace(/\s+/g, " ").trim();
+        let show = raw;
+        let epBadge = normalizeEpBadge(inv && inv.ep);
+        let epName = "";
+
+        if (raw) {
+          // Format 1: "Yellowjackets - Feed on the Weak (4×5)" or "(4x5)" or "(S4E5)"
+          const mParen = raw.match(/^(.*?)\s*[-–—]\s*(.*?)\s*\(\s*(?:S?(\d+)\s*[x×E]\s*(\d+))\s*\)\s*$/i);
+          if (mParen) {
+            show = mParen[1].trim();
+            epName = mParen[2].trim();
+            epBadge = formatEpBadge(mParen[3], mParen[4]) || epBadge;
+          } else {
+            // Format 2: "Dexter: Resurrection - 2x8 - Rule Number One" or "S02E08 - Rule Number One"
+            const mMid = raw.match(/^(.*?)\s*[-–—]\s*(?:S?(\d+)\s*[x×E]\s*(\d+))\s*(?:[-–—]\s*(.*))?$/i);
+            if (mMid) {
+              show = mMid[1].trim();
+              epBadge = formatEpBadge(mMid[2], mMid[3]) || epBadge;
+              epName = (mMid[4] || "").trim();
+            } else {
+              // Format 3: "Yellowjackets · S4 E5"
+              const mDot = raw.match(/^(.*?)\s*[·•]\s*S?(\d+)\s*[x×\sE]+\s*E?(\d+)\s*$/i);
+              if (mDot) {
+                show = mDot[1].trim();
+                epBadge = formatEpBadge(mDot[2], mDot[3]) || epBadge;
+              } else {
+                const mTrail = raw.match(/^(.*?)\s*\(\s*(?:S?(\d+)\s*[x×E]\s*(\d+))\s*\)\s*$/i);
+                if (mTrail) {
+                  show = mTrail[1].trim();
+                  epBadge = formatEpBadge(mTrail[2], mTrail[3]) || epBadge;
+                }
+              }
+            }
+          }
+        }
+
+        if (!show) {
+          show = "Open Room";
+          if (!epName && !epBadge) epName = "Ready to watch together";
+        } else if (!epBadge && !epName && inv && inv.mediaType === "movie") {
+          epBadge = "Movie";
+        }
+        return { show, epBadge, epName };
+      }
+
+      function senderShortName(inv) {
+        const live = inv && inv.pub ? online.get(inv.pub) : null;
+        const rawNick = String((live && live.name) || (inv && inv.name) || "").replace(/^@+/, "").trim();
+        const rawUser = String((live && live.username) || (inv && inv.username) || "").replace(/^@+/, "").trim();
+        return rawNick || rawUser || shortId(inv && inv.pub);
+      }
+
+      function applyCardArtwork(cardEl, primaryUrl, fallbackUrl) {
+        if (!cardEl) return;
+        const img = cardEl.querySelector(".fr-inv3a-bg");
+        if (!img) return;
+        const url = primaryUrl || fallbackUrl || "";
+        if (!url || img.dataset.artUrl === url) return;
+        img.dataset.artUrl = url;
+        img.dataset.fallbackUrl = (primaryUrl && fallbackUrl && fallbackUrl !== primaryUrl) ? fallbackUrl : "";
+        img.classList.remove("is-loaded");
+        img.style.display = "";
+        img.onload = () => {
+          img.classList.add("is-loaded");
+        };
+        img.onerror = () => {
+          const fb = img.dataset.fallbackUrl || "";
+          if (fb && img.src !== fb) {
+            img.dataset.fallbackUrl = "";
+            img.src = fb;
+          } else {
+            img.classList.remove("is-loaded");
+            img.style.display = "none";
+          }
+        };
+        img.src = url;
+        if (img.complete && img.naturalWidth > 0) img.classList.add("is-loaded");
+      }
+
+      function resolveInviteArtwork(inv) {
+        if (!inv) return;
+        if (inv.backdrop) return;
+        const parsed = parseInviteDisplay(inv);
+        const query = parsed.show;
+        if (!query || query === "Open Room") return;
+        const qKey = query.toLowerCase();
+        const cached = inviteArtCache.get(qKey);
+        if (cached && cached.done) {
+          if (cached.backdrop || cached.poster) {
+            inv.backdrop = cached.backdrop || inv.backdrop;
+            inv.poster = cached.poster || inv.poster;
+            const ctrl = popupControllers.get("inv:" + inv.id);
+            if (ctrl && ctrl.el) applyCardArtwork(ctrl.el, inv.backdrop, inv.poster);
+          }
+          return;
+        }
+        const preferred = inv.mediaType === "movie" ? ["movie", "series"] : parsed.epBadge && parsed.epBadge !== "Movie" ? ["series", "movie"] : ["series", "movie"];
+        (async () => {
+          let foundBackdrop = "";
+          let foundPoster = "";
+          for (const kind of preferred) {
+            try {
+              const r = await fetch("https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + encodeURIComponent(query) + ".json");
+              if (!r.ok) continue;
+              const data = await r.json();
+              const metas = data && Array.isArray(data.metas) ? data.metas : [];
+              const exact = metas.find((m) => m && typeof m.name === "string" && m.name.trim().toLowerCase() === qKey) || metas[0];
+              if (exact) {
+                const imdb = typeof exact.id === "string" && /^tt\d+$/i.test(exact.id) ? exact.id : "";
+                if (imdb) foundBackdrop = "https://images.metahub.space/background/large/" + imdb + "/img";
+                else if (typeof exact.background === "string" && /^https:\/\//i.test(exact.background)) foundBackdrop = exact.background;
+                if (typeof exact.poster === "string" && /^https:\/\//i.test(exact.poster)) foundPoster = exact.poster;
+                else if (imdb) foundPoster = "https://images.metahub.space/poster/small/" + imdb + "/img";
+                if (foundBackdrop || foundPoster) break;
+              }
+            } catch (e) {}
+          }
+          inviteArtCache.set(qKey, { done: true, backdrop: foundBackdrop, poster: foundPoster });
+          if (foundBackdrop || foundPoster) {
+            inv.backdrop = foundBackdrop || inv.backdrop;
+            inv.poster = foundPoster || inv.poster;
+            const ctrl = popupControllers.get("inv:" + inv.id);
+            if (ctrl && ctrl.el && ctrl.el.isConnected) {
+              applyCardArtwork(ctrl.el, inv.backdrop, inv.poster);
+            }
+          }
+        })();
+      }
+
+      function attachInviteCardTimer(cardEl, invId) {
+        const popKey = "inv:" + invId;
+        stopPopupTimer(popKey);
+        const btn = cardEl.querySelector(".fr-inv3a-join");
+        const fill = cardEl.querySelector(".fr-inv3a-fill");
+        const ctrl = {
+          el: cardEl,
+          elapsed: 0,
+          holdElapsed: 0,
+          phase: "fill",
+          paused: false,
+          exiting: false,
+          raf: 0,
+          exitTimer: 0,
+          lastTs: performance.now()
+        };
+        cardEl.addEventListener("mouseenter", () => {
+          ctrl.paused = true;
+        });
+        cardEl.addEventListener("mouseleave", () => {
+          ctrl.paused = false;
+          ctrl.lastTs = performance.now();
+        });
+        const tick = (now) => {
+          if (ctrl.exiting || !cardEl.isConnected) return;
+          const dt = Math.min(64, Math.max(0, now - ctrl.lastTs));
+          ctrl.lastTs = now;
+          if (!ctrl.paused) {
+            if (ctrl.phase === "fill") {
+              ctrl.elapsed += dt;
+              const p = Math.min(1, ctrl.elapsed / INVITE_POPUP_FILL_MS);
+              if (fill) fill.style.transform = "scaleX(" + p.toFixed(4) + ")";
+              if (p >= 1) {
+                ctrl.phase = "hold";
+                ctrl.holdElapsed = 0;
+                if (btn) btn.classList.add("is-full");
+              }
+            } else if (ctrl.phase === "hold") {
+              ctrl.holdElapsed += dt;
+              if (ctrl.holdElapsed >= INVITE_POPUP_HOLD_MS) {
+                ctrl.exiting = true;
+                cardEl.classList.add("is-exiting");
+                ctrl.exitTimer = setTimeout(() => {
+                  popupControllers.delete(popKey);
+                  if (cardEl.parentNode) cardEl.remove();
+                  dismissedPopups.add(invId);
+                }, INVITE_POPUP_EXIT_MS);
+                return;
+              }
+            }
+          }
+          ctrl.raf = requestAnimationFrame(tick);
+        };
+        popupControllers.set(popKey, ctrl);
+        ctrl.raf = requestAnimationFrame(tick);
+      }
+
+      function buildInviteCardEl(inv) {
+        const who = senderShortName(inv);
+        const parsed = parseInviteDisplay(inv);
+        const subBits = [];
+        if (parsed.epBadge) subBits.push(`<span class="fr-inv3a-ep">${esc(parsed.epBadge)}</span>`);
+        if (parsed.epBadge && parsed.epName) subBits.push(`<span class="fr-inv3a-dot">·</span>`);
+        if (parsed.epName) subBits.push(`<span class="fr-inv3a-epname">${esc(parsed.epName)}</span>`);
+        const el = document.createElement("div");
+        el.className = "fr-pop fr-inv3a";
+        el.dataset.popId = "inv:" + inv.id;
+        el.innerHTML = `<div class="fr-inv3a-hero">
+            <img class="fr-inv3a-bg" style="display:none" referrerpolicy="no-referrer" alt="">
+            <div class="fr-inv3a-scrim"></div>
+            <div class="fr-inv3a-meta">
+              <div class="fr-inv3a-sender">
+                <span class="fr-inv3a-av" style="background:${colorFor(inv.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></span>
+                <span class="fr-inv3a-who">${esc(who)}</span>
+                <span class="fr-inv3a-invtxt">invited you</span>
+              </div>
+              <div class="fr-inv3a-title" title="${esc(parsed.show)}">${esc(parsed.show)}</div>
+              ${subBits.length ? `<div class="fr-inv3a-sub">${subBits.join("")}</div>` : ""}
+            </div>
+          </div>
+          <div class="fr-inv3a-acts">
+            <button type="button" class="fr-inv3a-join" data-a="acceptinvite" data-id="${esc(inv.id)}">
+              <span class="fr-inv3a-fill"></span>
+              <span class="fr-inv3a-label"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg> Join</span>
+            </button>
+            <button type="button" class="fr-inv3a-close" data-a="declineinvite" data-id="${esc(inv.id)}" title="Decline" aria-label="Decline">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>`;
+        applyCardArtwork(el, inv.backdrop, inv.poster);
+        return el;
+      }
+
+      function buildFriendReqCardEl(f) {
+        const who = displayLabel(f);
+        const el = document.createElement("div");
+        el.className = "fr-pop";
+        el.dataset.popId = "req:" + f.pub;
+        el.innerHTML = `<div class="fr-pop-hd">
+            <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+            <div class="fr-info">
+              <div class="fr-pop-title">Friend request from ${esc(who)}</div>
+              <div class="fr-pop-sub">Accept to invite each other directly in-app</div>
+            </div>
+          </div>
+          <div class="fr-pop-acts">
+            <button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button>
+            <button class="fr-btn ghost" data-a="declinefriend" data-pub="${esc(f.pub)}">Decline</button>
+          </div>`;
+        return el;
+      }
+
       function renderPopups() {
         if (!frPopups) return;
-        const cards = [];
+        const wanted = new Set();
+        const existingMap = new Map();
+        for (const child of Array.from(frPopups.children)) {
+          const pid = child.dataset && child.dataset.popId;
+          if (pid) existingMap.set(pid, child);
+          else child.remove();
+        }
+
         for (const inv of incomingInvites.values()) {
           if (dismissedPopups.has(inv.id)) continue;
-          const who = displayLabel(inv);
-          cards.push(`<div class="fr-pop">
-            <div class="fr-pop-hd">
-              <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></div>
-              <div class="fr-info">
-                <div class="fr-pop-title">${esc(who)} invited you to watch</div>
-                <div class="fr-pop-sub">${inv.title ? esc(inv.title) : "Watch Together room"}</div>
-              </div>
-            </div>
-            <div class="fr-pop-acts">
-              <button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join Room</button>
-              <button class="fr-btn ghost" data-a="declineinvite" data-id="${esc(inv.id)}">Decline</button>
-            </div>
-          </div>`);
+          const popKey = "inv:" + inv.id;
+          wanted.add(popKey);
+          const cur = existingMap.get(popKey);
+          if (cur) {
+            if (inv.backdrop || inv.poster) applyCardArtwork(cur, inv.backdrop, inv.poster);
+            continue;
+          }
+          const cardEl = buildInviteCardEl(inv);
+          frPopups.appendChild(cardEl);
+          attachInviteCardTimer(cardEl, inv.id);
         }
+
         for (const f of settings.friends) {
           if (f.status !== "incoming") continue;
           const pid = "req:" + f.pub;
           if (dismissedPopups.has(pid)) continue;
-          const who = displayLabel(f);
-          cards.push(`<div class="fr-pop">
-            <div class="fr-pop-hd">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info">
-                <div class="fr-pop-title">Friend request from ${esc(who)}</div>
-                <div class="fr-pop-sub">Accept to invite each other directly in-app</div>
-              </div>
-            </div>
-            <div class="fr-pop-acts">
-              <button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button>
-              <button class="fr-btn ghost" data-a="declinefriend" data-pub="${esc(f.pub)}">Decline</button>
-            </div>
-          </div>`);
+          wanted.add(pid);
+          if (existingMap.has(pid)) continue;
+          frPopups.appendChild(buildFriendReqCardEl(f));
         }
-        const html = cards.join("");
-        if (frPopups.__html !== html) {
-          frPopups.innerHTML = html;
-          frPopups.__html = html;
+
+        for (const [pid, el] of existingMap) {
+          if (wanted.has(pid)) continue;
+          const ctrl = popupControllers.get(pid);
+          if (ctrl && ctrl.exiting) continue;
+          stopPopupTimer(pid);
+          el.remove();
         }
       }
 
