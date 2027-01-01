@@ -1,10 +1,10 @@
 /**
  * @name Ambient Glow
- * @description Replaces cinema black bars on top, bottom, and sides with a clear, real-time immersive ambient extension flowing seamlessly from the active video frame.
- * @version 1.2.0
+ * @description Replaces top and bottom aspect-ratio black bars with a clear, real-time GPU ambient extension flowing seamlessly from the active video frame.
+ * @version 1.3.0
  * @author iiMBdr
  * @default false
- * @changelog Fixed slider dragging getting stuck (eliminated mid-drag popover rebuild & IPC storm) and completely rewrote cinema bar detection with mathematical-first locking, strict sharp-edge baked-bar verification, and monotonic high-watermark anti-blink protection so the glow never invades the video.
+ * @changelog Pure mathematical aspect-ratio engine (top & bottom letterbox bars only): removed all color/pixel bar guessing and side-bar detection so dark rooms and vertical clips never blink or trigger false glow, removed CPU pixel readback for 100% GPU pipeline, and kept silky pointer-captured sliders.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js
  */
 
@@ -17,14 +17,14 @@
 
     const PLUGIN_FILENAME = "AmbientGlow.plugin.js";
     const PLUGIN_BASE = "AmbientGlow";
-    const STORAGE_KEY = "imberio_ambient_glow_prefs_v2";
+    const STORAGE_KEY = "imberio_ambient_glow_prefs_v3";
     const STYLE_ID = "imberio-ambient-glow-style";
     const CANVAS_ID = "imberio-ambient-glow-canvas";
     const BTN_ID = "imberio-ambient-glow-btn";
     const POPOVER_ID = "imberio-ambient-glow-popover";
     const OSD_ID = "imberio-ambient-glow-osd";
 
-    // Fine-resolution bar scan (162px vertical -> ~6px accuracy at 1080p!) + crisp GPU extension buffers (384x216)
+    // 100% GPU-resident offscreen buffers (zero getImageData CPU readback!)
     const SW = 288;
     const SH = 162;
     const GW = 384;
@@ -32,8 +32,8 @@
     const PAD = 28;
     const BW = GW + PAD * 2;
     const BH = GH + PAD * 2;
-    const FRAME_INTERVAL_MS = 24; // ~42fps captures every 24/30fps film frame smoothly
-    const BAR_SCAN_INTERVAL_MS = 180;
+    const FRAME_INTERVAL_MS = 24; // ~42fps smoothly captures every 24/30fps film frame
+    const STATS_SYNC_INTERVAL_MS = 1800;
 
     const PRESETS = {
         clear: { intensity: 0.92, blur: 0.14, vibrance: 1.15, smoothness: 0.20, falloff: 0.24 },
@@ -50,7 +50,6 @@
         vibrance: 1.24,
         smoothness: 0.30,
         falloff: 0.38,
-        detectBakedBars: true,
         subtitleSafe: true,
         edgeAuraOnFullFrame: false,
         blendMode: "lighten", // "lighten" (zero-seam + subtitle-safe) | "screen" | "normal"
@@ -71,7 +70,8 @@
     let prefs = loadPrefs();
     let rafId = 0;
     let lastFrameAt = 0;
-    let lastBarScanAt = 0;
+    let lastStatsSyncAt = 0;
+    let statsInFlight = false;
     let snapNextFrame = true;
     let popoverOpen = false;
     let isDraggingSlider = false;
@@ -81,35 +81,32 @@
     let domObserver = null;
     let btnSyncRaf = 0;
 
-    // Playback & MPV metadata state
+    // Exact mathematical video metadata from MPV / HTML5 (NEVER color-based!)
     let isPaused = false;
     let subActive = false;
-    let mpvCurrentPath = "";
-    let mpvVideoParams = null;
+    let mpvVidAspect = 0;
+    let mpvAspectOverride = 0;
     let mpvPanscan = 0;
     let mpvVideoZoom = 0;
     let mpvKeepAspect = true;
+    let mpvOutW = 0;
+    let mpvOutH = 0;
+    let lastMediaPath = "";
     const mpvUnsubs = [];
     const playerUnsubs = [];
 
-    // Bar detection state (normalized [0..0.32] fractions of frame W/H)
-    const curBars = { top: 0, bottom: 0, left: 0, right: 0 };
-    const lockedBaked = { top: 0, bottom: 0, left: 0, right: 0 };
-    // High-watermark: smallest bar depth proven to contain real lit video in this file (1 = unproven)
-    const provenMinBar = { tb: 1, lr: 1 };
-    const growStreak = { tb: 0, lr: 0, tbCand: 0, lrCand: 0 };
-    const shrinkStreak = { tb: 0, lr: 0 };
-    const lastMathBars = { top: 0, bottom: 0, left: 0, right: 0 };
+    // Smooth top/bottom letterbox fraction [0..0.34] — left/right are ALWAYS 0
+    let curBarTB = 0;
     let visibilityAlpha = 0;
     let activeMountMode = ""; // "mpv" | "html5" | ""
     let activeSourceKind = "";
     let lastClipPath = "";
 
-    // Sample buffer (288x162): fine bar-edge detection + crisp GPU extension source
+    // 100% GPU-accelerated offscreen canvases (no willReadFrequently -> zero CPU software fallback!)
     const sampleCanvas = document.createElement("canvas");
     sampleCanvas.width = SW;
     sampleCanvas.height = SH;
-    const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true, alpha: false });
+    const sampleCtx = sampleCanvas.getContext("2d", { alpha: false });
 
     const rawGlowCanvas = document.createElement("canvas");
     rawGlowCanvas.width = GW;
@@ -126,7 +123,6 @@
     padCanvas.height = BH;
     const padCtx = padCanvas.getContext("2d", { alpha: false });
 
-    // Dual-depth progressive blur buffers: crisp near video edge -> soft ambient toward bezel
     const nearBlurCanvas = document.createElement("canvas");
     nearBlurCanvas.width = BW;
     nearBlurCanvas.height = BH;
@@ -147,6 +143,22 @@
 
     function clamp(v, lo, hi) {
         return Math.max(lo, Math.min(hi, v));
+    }
+
+    function parseAspectRatioValue(raw) {
+        if (typeof raw === "number") {
+            return Number.isFinite(raw) && raw > 0.2 ? raw : 0;
+        }
+        if (typeof raw !== "string") return 0;
+        const s = raw.trim().toLowerCase();
+        if (!s || s === "no" || s === "-1" || s === "auto" || s === "default") return 0;
+        if (s.includes(":")) {
+            const [a, b] = s.split(":").map(Number);
+            if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0) return a / b;
+            return 0;
+        }
+        const n = Number(s);
+        return Number.isFinite(n) && n > 0.2 ? n : 0;
     }
 
     function getScopedSettingsBridge() {
@@ -174,7 +186,7 @@
 
     function loadPrefs() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
+            const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("imberio_ambient_glow_prefs_v2");
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (parsed && typeof parsed === "object") {
@@ -201,7 +213,6 @@
                 if (prefs.preset && PRESETS[prefs.preset]) {
                     Promise.resolve(bridge.save("preset", prefs.preset)).catch(() => {});
                 }
-                Promise.resolve(bridge.save("detectBakedBars", Boolean(prefs.detectBakedBars))).catch(() => {});
                 Promise.resolve(bridge.save("subtitleSafe", Boolean(prefs.subtitleSafe))).catch(() => {});
                 Promise.resolve(bridge.save("edgeAuraOnFullFrame", Boolean(prefs.edgeAuraOnFullFrame))).catch(() => {});
                 Promise.resolve(bridge.save("showPlayerButton", Boolean(prefs.showPlayerButton))).catch(() => {});
@@ -223,27 +234,12 @@
     }
 
     function resetBarState() {
-        curBars.top = 0;
-        curBars.bottom = 0;
-        curBars.left = 0;
-        curBars.right = 0;
-        lockedBaked.top = 0;
-        lockedBaked.bottom = 0;
-        lockedBaked.left = 0;
-        lockedBaked.right = 0;
-        provenMinBar.tb = 1;
-        provenMinBar.lr = 1;
-        lastMathBars.top = 0;
-        lastMathBars.bottom = 0;
-        lastMathBars.left = 0;
-        lastMathBars.right = 0;
-        growStreak.tb = 0;
-        growStreak.lr = 0;
-        growStreak.tbCand = 0;
-        growStreak.lrCand = 0;
-        shrinkStreak.tb = 0;
-        shrinkStreak.lr = 0;
+        curBarTB = 0;
         visibilityAlpha = 0;
+        mpvVidAspect = 0;
+        mpvOutW = 0;
+        mpvOutH = 0;
+        lastStatsSyncAt = 0;
         snapNextFrame = true;
     }
 
@@ -393,7 +389,7 @@
             #${POPOVER_ID} .ag-slider-row {
                 display: flex;
                 flex-direction: column;
-                gap: 4px;
+                gap: 3px;
             }
             #${POPOVER_ID} .ag-slider-head {
                 display: flex;
@@ -628,299 +624,83 @@
         }
     }
 
-    // -------------------- Bar Geometry Detection (Math + Baked-In Pixels) --------------------
-    function computeMathBars(source) {
-        const out = { top: 0, bottom: 0, left: 0, right: 0 };
+    // -------------------- Pure Mathematical Aspect-Ratio Bar Engine (Top & Bottom Only) --------------------
+    async function syncMpvPlaybackAspect(force = false) {
+        if (!alive || statsInFlight || !isPlayerRoute()) return;
+        const now = performance.now();
+        if (!force && now - lastStatsSyncAt < STATS_SYNC_INTERVAL_MS) return;
+        const api = typeof StremioEnhancedAPI !== "undefined" ? StremioEnhancedAPI : window.StremioEnhancedAPI;
+        if (!api?.shell || typeof api.shell.getPlaybackStats !== "function") return;
 
+        statsInFlight = true;
+        lastStatsSyncAt = now;
+        try {
+            const stats = await api.shell.getPlaybackStats();
+            if (!alive || !stats || typeof stats !== "object") return;
+            const p = typeof stats.path === "string" ? stats.path : "";
+            if (p && lastMediaPath && p !== lastMediaPath) {
+                snapNextFrame = true;
+            }
+            if (p) lastMediaPath = p;
+
+            const dw = Number(stats.dwidth || stats.width || 0);
+            const dh = Number(stats.dheight || stats.height || 0);
+            if (dw > 0 && dh > 0) {
+                mpvVidAspect = dw / dh;
+            }
+            const ow = Number(stats.outputWidth || 0);
+            const oh = Number(stats.outputHeight || 0);
+            if (ow > 0 && oh > 0) {
+                mpvOutW = ow;
+                mpvOutH = oh;
+            }
+        } catch {
+            // Ignore transient IPC errors
+        } finally {
+            statsInFlight = false;
+        }
+    }
+
+    /**
+     * Computes exact top & bottom letterbox bar fraction [0..0.34] purely from
+     * video aspect ratio vs viewport aspect ratio (+ MPV zoom/panscan/aspect-override).
+     * NEVER scans pixel colors and NEVER targets left/right sides!
+     */
+    function computeExactTopBottomBar(source) {
         if (source.kind === "html5") {
             const rect = source.el.getBoundingClientRect();
             const viewW = rect.width || window.innerWidth;
             const viewH = rect.height || window.innerHeight;
-            if (viewW <= 0 || viewH <= 0) return out;
+            if (viewW <= 0 || viewH <= 0) return 0;
             const viewAspect = viewW / viewH;
             const vidAspect = source.w / source.h;
-            if (vidAspect > viewAspect * 1.015) {
-                const frac = clamp((1 - viewAspect / vidAspect) * 0.5, 0, 0.34);
-                out.top = frac;
-                out.bottom = frac;
-            } else if (vidAspect < viewAspect * 0.985) {
-                const frac = clamp((1 - vidAspect / viewAspect) * 0.5, 0, 0.34);
-                out.left = frac;
-                out.right = frac;
-            }
-            return out;
+            if (vidAspect <= viewAspect * 1.012) return 0;
+            return clamp((1 - viewAspect / vidAspect) * 0.5, 0, 0.34);
         }
 
-        if (!mpvKeepAspect || Math.abs(mpvPanscan) > 0.005 || Math.abs(mpvVideoZoom) > 0.005) {
-            lastMathBars.top = 0;
-            lastMathBars.bottom = 0;
-            lastMathBars.left = 0;
-            lastMathBars.right = 0;
-            return out;
-        }
-        if (!mpvVideoParams || typeof mpvVideoParams !== "object") {
-            // Hold last known valid mathBars across transient track-switch/seek frames (never blink to 0!)
-            return { ...lastMathBars };
-        }
-        const viewW = source.w || window.innerWidth;
-        const viewH = source.h || window.innerHeight;
-        if (viewW <= 0 || viewH <= 0) return { ...lastMathBars };
+        if (!mpvKeepAspect) return 0;
+        const vidAspect = mpvAspectOverride > 0.2 ? mpvAspectOverride : mpvVidAspect;
+        if (vidAspect <= 0.2) return 0;
 
-        const paramAspect = Number(mpvVideoParams.aspect || mpvVideoParams["par-aspect"] || 0);
-        const paramW = Number(mpvVideoParams.dw || mpvVideoParams.w || 0);
-        const paramH = Number(mpvVideoParams.dh || mpvVideoParams.h || 0);
-        const vidAspect = paramAspect > 0.2 ? paramAspect : paramW > 0 && paramH > 0 ? paramW / paramH : 0;
-        if (vidAspect <= 0.2) return { ...lastMathBars };
+        const viewW = source.w || mpvOutW || window.innerWidth;
+        const viewH = source.h || mpvOutH || window.innerHeight;
+        if (viewW <= 0 || viewH <= 0) return 0;
 
         const viewAspect = viewW / viewH;
-        if (vidAspect > viewAspect * 1.015) {
-            const frac = clamp((1 - viewAspect / vidAspect) * 0.5, 0, 0.34);
-            out.top = frac;
-            out.bottom = frac;
-        } else if (vidAspect < viewAspect * 0.985) {
-            const frac = clamp((1 - vidAspect / viewAspect) * 0.5, 0, 0.34);
-            out.left = frac;
-            out.right = frac;
-        }
-        lastMathBars.top = out.top;
-        lastMathBars.bottom = out.bottom;
-        lastMathBars.left = out.left;
-        lastMathBars.right = out.right;
-        return out;
+        // Only widescreen video taller-viewport letterboxing (top & bottom black bars)
+        if (vidAspect <= viewAspect * 1.012) return 0;
+
+        // Account accurately for MPV's panscan [0..1] and video-zoom (2^zoom)
+        const baseActiveH = viewAspect / vidAspect;
+        const panscanActiveH = baseActiveH + (1 - baseActiveH) * clamp(mpvPanscan, 0, 1);
+        const zoomScale = Math.pow(2, clamp(mpvVideoZoom, -5, 5));
+        const finalActiveH = clamp(panscanActiveH * zoomScale, 0.2, 1);
+        const barFrac = (1 - finalActiveH) * 0.5;
+        return barFrac > 0.006 ? clamp(barFrac, 0, 0.34) : 0;
     }
 
-    function scanBakedBarsFromSample(mathBars) {
-        if (!prefs.detectBakedBars || !sampleCtx) {
-            lockedBaked.top = 0;
-            lockedBaked.bottom = 0;
-            lockedBaked.left = 0;
-            lockedBaked.right = 0;
-            return;
-        }
-
-        // RULE 1 (ZERO-BLINK GUARANTEE):
-        // If MPV/HTML5 math ALREADY gives non-trivial viewport bars (true cropped 2.39:1 / 2.00:1 / 1.85:1 / 4:3 file),
-        // trust exact mathematical bars 100% — never let pixel scanning invade dark scenes inside the video!
-        if (mathBars.top > 0.015 || mathBars.bottom > 0.015 || mathBars.left > 0.015 || mathBars.right > 0.015) {
-            lockedBaked.top = 0;
-            lockedBaked.bottom = 0;
-            lockedBaked.left = 0;
-            lockedBaked.right = 0;
-            growStreak.tb = 0;
-            growStreak.lr = 0;
-            shrinkStreak.tb = 0;
-            shrinkStreak.lr = 0;
-            return;
-        }
-
-        let data;
-        try {
-            data = sampleCtx.getImageData(0, 0, SW, SH).data;
-        } catch {
-            return;
-        }
-
-        // Guard against fade-to-black / dark scenes: require real lit content in the active center
-        let brightCenterPx = 0;
-        let maxLuma = 0;
-        const cx0 = Math.floor(SW * 0.22);
-        const cx1 = Math.ceil(SW * 0.78);
-        const cy0 = Math.floor(SH * 0.28);
-        const cy1 = Math.ceil(SH * 0.72);
-        for (let y = cy0; y < cy1; y += 6) {
-            for (let x = cx0; x < cx1; x += 6) {
-                const idx = (y * SW + x) * 4;
-                const peak = Math.max(data[idx], data[idx + 1], data[idx + 2]);
-                if (peak > maxLuma) maxLuma = peak;
-                if (peak > 34) brightCenterPx++;
-            }
-        }
-        // Hold locked bar geometry untouched during dark scenes / fades / credits!
-        if (maxLuma < 44 || brightCenterPx < 10) return;
-
-        // STRICT true-black bar threshold (<= 13 catches real encoded black bars while rejecting dark cinema shadows RGB 16-30!)
-        const BAR_BLACK_MAX = 13;
-        const ACTIVE_EDGE_MIN = 22;
-        const maxScanY = Math.floor(SH * 0.29);
-        const maxScanX = Math.floor(SW * 0.29);
-        const xStart = Math.max(2, Math.floor(SW * 0.02));
-        const xEnd = Math.min(SW - 2, Math.ceil(SW * 0.98));
-        const farLeftEnd = Math.floor(SW * 0.13);
-        const farRightStart = Math.ceil(SW * 0.87);
-
-        // Measures row stats: far-edge pixels (immune to centered subtitles!) + full-row brightness
-        const analyzeRow = (y) => {
-            let farSamples = 0;
-            let farBright = 0;
-            let totalSamples = 0;
-            let totalBright = 0;
-            let totalAboveEdge = 0;
-            let lumaSum = 0;
-            for (let x = xStart; x < xEnd; x += 2) {
-                totalSamples++;
-                const isFar = x < farLeftEnd || x >= farRightStart;
-                if (isFar) farSamples++;
-                const idx = (y * SW + x) * 4;
-                const peak = Math.max(data[idx], data[idx + 1], data[idx + 2]);
-                lumaSum += peak;
-                if (peak > BAR_BLACK_MAX) {
-                    totalBright++;
-                    if (isFar) farBright++;
-                }
-                if (peak >= ACTIVE_EDGE_MIN) {
-                    totalAboveEdge++;
-                }
-            }
-            return {
-                isVideo: (farSamples > 0 && farBright >= farSamples * 0.10) || totalBright >= totalSamples * 0.65,
-                isPureFlatBar: (farSamples > 0 && farBright <= farSamples * 0.02) && totalBright <= totalSamples * 0.64,
-                avgLuma: totalSamples > 0 ? lumaSum / totalSamples : 0,
-                edgeCoverage: totalSamples > 0 ? totalAboveEdge / totalSamples : 0,
-            };
-        };
-
-        const isColActiveVideo = (x) => {
-            let samples = 0;
-            let nonBlack = 0;
-            const yStart = 6;
-            const yEnd = SH - 6;
-            for (let y = yStart; y < yEnd; y += 3) {
-                samples++;
-                const idx = (y * SW + x) * 4;
-                if (Math.max(data[idx], data[idx + 1], data[idx + 2]) > BAR_BLACK_MAX) {
-                    nonBlack++;
-                }
-            }
-            return samples > 0 && nonBlack >= samples * 0.10;
-        };
-
-        let rawTop = 0;
-        for (let y = 0; y < maxScanY; y++) {
-            const st = analyzeRow(y);
-            if (st.isVideo || !st.isPureFlatBar) break;
-            rawTop = y + 1;
-        }
-        let rawBottom = 0;
-        for (let y = SH - 1; y >= SH - maxScanY; y--) {
-            const st = analyzeRow(y);
-            if (st.isVideo || !st.isPureFlatBar) break;
-            rawBottom = SH - y;
-        }
-
-        // Update monotonic high-watermark whenever real lit video extends closer to the screen edge!
-        const minObservedTB = Math.min(rawTop, rawBottom) / SH;
-        if (minObservedTB < provenMinBar.tb) {
-            // Only tighten high-watermark if the active row actually has bright real video content (not noise)
-            const topActiveRow = analyzeRow(Math.min(SH - 1, rawTop + 1));
-            const botActiveRow = analyzeRow(Math.max(0, SH - 1 - rawBottom - 1));
-            if (topActiveRow.edgeCoverage >= 0.25 || botActiveRow.edgeCoverage >= 0.25) {
-                provenMinBar.tb = minObservedTB;
-            }
-        }
-
-        // Mandatory razor-sharp horizontal step edge check (true cinema bars have an abrupt flat-black -> bright-video cliff!)
-        let symTB = 0;
-        if (rawTop >= 5 && rawBottom >= 5 && Math.abs(rawTop - rawBottom) <= 3) {
-            const topIn1 = analyzeRow(Math.min(SH - 1, rawTop + 1));
-            const topIn2 = analyzeRow(Math.min(SH - 1, rawTop + 2));
-            const botIn1 = analyzeRow(Math.max(0, SH - 1 - rawBottom - 1));
-            const botIn2 = analyzeRow(Math.max(0, SH - 1 - rawBottom - 2));
-            const sharpTop = Math.max(topIn1.edgeCoverage, topIn2.edgeCoverage) >= 0.30 && Math.max(topIn1.avgLuma, topIn2.avgLuma) >= 22;
-            const sharpBot = Math.max(botIn1.edgeCoverage, botIn2.edgeCoverage) >= 0.30 && Math.max(botIn1.avgLuma, botIn2.avgLuma) >= 22;
-            if (sharpTop && sharpBot) {
-                symTB = Math.min(rawTop, rawBottom) / SH;
-            }
-        }
-
-        // RULE 2 (NEVER BLINK INTO THE VIDEO!):
-        // - If video opens up past lockedBaked (e.g., IMAX 16:9 scene), shrink IMMEDIATELY in 2 scans!
-        // - Once locked to cinema bars (> 3%), NEVER grow deeper during dark scenes!
-        // - From full 16:9 (lockedBaked === 0): fast 6-scan lock (~1.1s) if unproven, or sustained 22-scan (~4s)
-        //   razor-sharp exact-row lock if transitioning after a full-screen 16:9 intro/IMAX scene!
-        if (minObservedTB < lockedBaked.top - 0.015) {
-            shrinkStreak.tb++;
-            growStreak.tb = 0;
-            if (shrinkStreak.tb >= 2) {
-                const nextBar = minObservedTB < 0.03 ? 0 : minObservedTB;
-                lockedBaked.top = nextBar;
-                lockedBaked.bottom = nextBar;
-                shrinkStreak.tb = 0;
-            }
-        } else if (symTB >= 0.03 && symTB <= 0.27 && lockedBaked.top < 0.03) {
-            shrinkStreak.tb = 0;
-            const withinProven = symTB <= provenMinBar.tb + 0.015;
-            const neededScans = withinProven ? 6 : 22;
-            if (Math.abs(symTB - growStreak.tbCand) <= 0.012) {
-                growStreak.tb++;
-            } else {
-                growStreak.tbCand = symTB;
-                growStreak.tb = 1;
-            }
-            if (growStreak.tb >= neededScans) {
-                lockedBaked.top = symTB;
-                lockedBaked.bottom = symTB;
-                growStreak.tb = 0;
-            }
-        } else {
-            shrinkStreak.tb = 0;
-            if (symTB === 0) growStreak.tb = 0;
-        }
-
-        // Pillarbox check (4:3 inside 16:9 or 16:9 inside 21:9) with identical anti-blink high-watermark!
-        let rawLeft = 0;
-        for (let x = 0; x < maxScanX; x++) {
-            if (isColActiveVideo(x)) break;
-            rawLeft = x + 1;
-        }
-        let rawRight = 0;
-        for (let x = SW - 1; x >= SW - maxScanX; x--) {
-            if (isColActiveVideo(x)) break;
-            rawRight = SW - x;
-        }
-        const minObservedLR = Math.min(rawLeft, rawRight) / SW;
-        if (minObservedLR < provenMinBar.lr) {
-            provenMinBar.lr = minObservedLR;
-        }
-
-        let symLR = 0;
-        if (rawLeft >= 10 && rawRight >= 10 && Math.abs(rawLeft - rawRight) <= 4) {
-            symLR = Math.min(rawLeft, rawRight) / SW;
-        }
-
-        if (minObservedLR < lockedBaked.left - 0.015) {
-            shrinkStreak.lr++;
-            growStreak.lr = 0;
-            if (shrinkStreak.lr >= 2) {
-                const nextBar = minObservedLR < 0.03 ? 0 : minObservedLR;
-                lockedBaked.left = nextBar;
-                lockedBaked.right = nextBar;
-                shrinkStreak.lr = 0;
-            }
-        } else if (
-            symLR >= 0.035 &&
-            symLR <= provenMinBar.lr + 0.015 &&
-            lockedBaked.left < symLR - 0.012
-        ) {
-            shrinkStreak.lr = 0;
-            if (Math.abs(symLR - growStreak.lrCand) <= 0.015) {
-                growStreak.lr++;
-            } else {
-                growStreak.lrCand = symLR;
-                growStreak.lr = 1;
-            }
-            if (growStreak.lr >= 6) {
-                lockedBaked.left = symLR;
-                lockedBaked.right = symLR;
-                growStreak.lr = 0;
-            }
-        } else {
-            shrinkStreak.lr = 0;
-            if (symLR === 0) growStreak.lr = 0;
-        }
-    }
-
-    // -------------------- Clear Progressive Cinema Extension Renderer --------------------
-    function sampleSourceIntoBuffer(source) {
+    // -------------------- Clear Progressive Top & Bottom Extension Renderer --------------------
+    function sampleSourceIntoBuffer(source, barTB) {
         if (!sampleCtx) return false;
         try {
             if (source.kind === "mpv") {
@@ -929,12 +709,9 @@
             }
             sampleCtx.fillStyle = "#000";
             sampleCtx.fillRect(0, 0, SW, SH);
-            const mb = computeMathBars(source);
-            const dx = mb.left * SW;
-            const dy = mb.top * SH;
-            const dw = Math.max(1, (1 - mb.left - mb.right) * SW);
-            const dh = Math.max(1, (1 - mb.top - mb.bottom) * SH);
-            sampleCtx.drawImage(source.el, 0, 0, source.w, source.h, dx, dy, dw, dh);
+            const dy = barTB * SH;
+            const dh = Math.max(1, (1 - barTB * 2) * SH);
+            sampleCtx.drawImage(source.el, 0, 0, source.w, source.h, 0, dy, SW, dh);
             return true;
         } catch {
             return false;
@@ -958,37 +735,26 @@
             resetBarState();
         }
 
-        const okSample = sampleSourceIntoBuffer(source);
-        if (!okSample) return;
-
-        const mathBars = computeMathBars(source);
-        if (forceSnap || now - lastBarScanAt >= BAR_SCAN_INTERVAL_MS) {
-            lastBarScanAt = now;
-            scanBakedBarsFromSample(mathBars);
+        if (source.kind === "mpv" && (mpvVidAspect <= 0.2 || now - lastStatsSyncAt >= STATS_SYNC_INTERVAL_MS)) {
+            void syncMpvPlaybackAspect(mpvVidAspect <= 0.2);
         }
 
-        const targetTop = clamp(Math.max(mathBars.top, lockedBaked.top), 0, 0.34);
-        const targetBottom = clamp(Math.max(mathBars.bottom, lockedBaked.bottom), 0, 0.34);
-        const targetLeft = clamp(Math.max(mathBars.left, lockedBaked.left), 0, 0.34);
-        const targetRight = clamp(Math.max(mathBars.right, lockedBaked.right), 0, 0.34);
+        const targetBarTB = computeExactTopBottomBar(source);
+        const barLerp = forceSnap || snapNextFrame ? 1 : 0.22;
+        curBarTB += (targetBarTB - curBarTB) * barLerp;
 
-        const barLerp = forceSnap || snapNextFrame ? 1 : 0.18;
-        curBars.top += (targetTop - curBars.top) * barLerp;
-        curBars.bottom += (targetBottom - curBars.bottom) * barLerp;
-        curBars.left += (targetLeft - curBars.left) * barLerp;
-        curBars.right += (targetRight - curBars.right) * barLerp;
-
-        const hasLetterbox = curBars.top > 0.008 || curBars.bottom > 0.008;
-        const hasPillarbox = curBars.left > 0.008 || curBars.right > 0.008;
-        const shouldShow = hasLetterbox || hasPillarbox || prefs.edgeAuraOnFullFrame;
-
+        const hasLetterbox = curBarTB > 0.006;
+        const shouldShow = hasLetterbox || prefs.edgeAuraOnFullFrame;
         const targetVis = shouldShow ? 1 : 0;
-        visibilityAlpha += (targetVis - visibilityAlpha) * (forceSnap ? 1 : 0.16);
+        visibilityAlpha += (targetVis - visibilityAlpha) * (forceSnap ? 1 : 0.18);
 
         if (visibilityAlpha < 0.008) {
             hideDisplayCanvas();
             return;
         }
+
+        const okSample = sampleSourceIntoBuffer(source, curBarTB);
+        if (!okSample) return;
 
         const canvas = ensureDisplayCanvas(source);
         if (!canvas || !displayCtx || !rawGlowCtx || !smoothCtx || !padCtx || !nearBlurCtx || !farBlurCtx || !farMaskCtx) {
@@ -998,87 +764,39 @@
             canvas.style.display = "block";
         }
 
-        const effTop = hasLetterbox ? curBars.top : prefs.edgeAuraOnFullFrame && !hasPillarbox ? 0.055 : 0;
-        const effBottom = hasLetterbox ? curBars.bottom : prefs.edgeAuraOnFullFrame && !hasPillarbox ? 0.055 : 0;
-        const effLeft = hasPillarbox ? curBars.left : 0;
-        const effRight = hasPillarbox ? curBars.right : 0;
+        const effBar = hasLetterbox ? curBarTB : prefs.edgeAuraOnFullFrame ? 0.055 : 0;
+        const barPx = effBar * GH;
 
-        // Trim 1.5px inward past any dark H.264/HEVC edge anti-aliasing so ZERO black bar pixels ever enter the mirror fold!
-        const trimY = hasLetterbox ? 1.5 : 0;
-        const trimX = hasPillarbox ? 1.5 : 0;
-        const actLeftS = curBars.left * SW + trimX;
-        const actTopS = curBars.top * SH + trimY;
-        const actWS = Math.max(8, (1 - curBars.left - curBars.right) * SW - trimX * 2);
-        const actHS = Math.max(8, (1 - curBars.top - curBars.bottom) * SH - trimY * 2);
+        // Trim 1.2px inward past edge anti-aliasing so zero black-bar pixels enter the mirror fold
+        const trimY = hasLetterbox ? 1.2 : 0;
+        const actTopS = curBarTB * SH + trimY;
+        const actHS = Math.max(8, (1 - curBarTB * 2) * SH - trimY * 2);
 
-        const topPx = effTop * GH;
-        const botPx = effBottom * GH;
-        const leftPx = effLeft * GW;
-        const rightPx = effRight * GW;
+        // 1:1 spatial scale mirrored edge strips (preserves real proportions of scenes & light!)
+        const stripS = clamp(effBar * SH * 1.05, 6, actHS * 0.44);
 
-        // 1:1 natural spatial scale mirror strips — preserves real proportions of skies, horizons, silhouettes & lights!
-        const topStripS = clamp(effTop * SH * 1.05, 6, actHS * 0.44);
-        const botStripS = clamp(effBottom * SH * 1.05, 6, actHS * 0.44);
-        const leftStripS = clamp(effLeft * SW * 1.05, 8, actWS * 0.44);
-        const rightStripS = clamp(effRight * SW * 1.05, 8, actWS * 0.44);
-
-        // 1. Build 1:1 edge-anchored mirrored extension into rawGlowCanvas
+        // 1. Build 1:1 top & bottom mirrored extension into rawGlowCanvas
         rawGlowCtx.globalCompositeOperation = "source-over";
         rawGlowCtx.globalAlpha = 1;
-        // Draw clean trimmed active video right in its exact position so near-edge blur pulls ONLY pure movie colors (zero dark seam!)
         rawGlowCtx.drawImage(
             sampleCanvas,
-            actLeftS, actTopS, actWS, actHS,
-            effLeft * GW, effTop * GH,
-            Math.max(4, (1 - effLeft - effRight) * GW),
-            Math.max(4, (1 - effTop - effBottom) * GH)
+            0, actTopS, SW, actHS,
+            0, barPx, GW, Math.max(4, GH - barPx * 2)
         );
 
-        if (topPx > 0.5) {
+        if (barPx > 0.5) {
+            // Top bar mirrored cleanly upward from exact top edge of video
             rawGlowCtx.save();
-            rawGlowCtx.translate(0, topPx);
+            rawGlowCtx.translate(0, barPx);
             rawGlowCtx.scale(1, -1);
-            rawGlowCtx.drawImage(
-                sampleCanvas,
-                actLeftS, actTopS, actWS, topStripS,
-                effLeft * GW, 0, Math.max(4, (1 - effLeft - effRight) * GW), topPx
-            );
+            rawGlowCtx.drawImage(sampleCanvas, 0, actTopS, SW, stripS, 0, 0, GW, barPx);
             rawGlowCtx.restore();
-        }
 
-        if (botPx > 0.5) {
+            // Bottom bar mirrored cleanly downward from exact bottom edge of video
             rawGlowCtx.save();
-            rawGlowCtx.translate(0, GH - botPx);
+            rawGlowCtx.translate(0, GH - barPx);
             rawGlowCtx.scale(1, -1);
-            rawGlowCtx.drawImage(
-                sampleCanvas,
-                actLeftS, actTopS + actHS - botStripS, actWS, botStripS,
-                effLeft * GW, -botPx, Math.max(4, (1 - effLeft - effRight) * GW), botPx
-            );
-            rawGlowCtx.restore();
-        }
-
-        if (leftPx > 0.5) {
-            rawGlowCtx.save();
-            rawGlowCtx.translate(leftPx, 0);
-            rawGlowCtx.scale(-1, 1);
-            rawGlowCtx.drawImage(
-                sampleCanvas,
-                actLeftS, actTopS, leftStripS, actHS,
-                0, effTop * GH, leftPx, Math.max(4, (1 - effTop - effBottom) * GH)
-            );
-            rawGlowCtx.restore();
-        }
-
-        if (rightPx > 0.5) {
-            rawGlowCtx.save();
-            rawGlowCtx.translate(GW - rightPx, 0);
-            rawGlowCtx.scale(-1, 1);
-            rawGlowCtx.drawImage(
-                sampleCanvas,
-                actLeftS + actWS - rightStripS, actTopS, rightStripS, actHS,
-                -rightPx, effTop * GH, rightPx, Math.max(4, (1 - effTop - effBottom) * GH)
-            );
+            rawGlowCtx.drawImage(sampleCanvas, 0, actTopS + actHS - stripS, SW, stripS, 0, -barPx, GW, barPx);
             rawGlowCtx.restore();
         }
 
@@ -1093,7 +811,7 @@
         smoothCtx.drawImage(rawGlowCanvas, 0, 0);
         smoothCtx.globalAlpha = 1;
 
-        // 3. Edge-clamped padded buffer so neither crisp nor soft blur ever darkens at screen edges
+        // 3. Edge-clamped padded buffer (zero dark outer-edge vignette!)
         padCtx.drawImage(smoothCanvas, 0, 0, GW, GH, PAD, PAD, GW, GH);
         padCtx.drawImage(smoothCanvas, 0, 0, GW, 1, PAD, 0, GW, PAD);
         padCtx.drawImage(smoothCanvas, 0, GH - 1, GW, 1, PAD, PAD + GH, GW, PAD);
@@ -1104,9 +822,7 @@
         padCtx.drawImage(smoothCanvas, 0, GH - 1, 1, 1, 0, PAD + GH, PAD, PAD);
         padCtx.drawImage(smoothCanvas, GW - 1, GH - 1, 1, 1, PAD + GW, PAD + GH, PAD, PAD);
 
-        // 4. Dual-Depth Progressive Blur:
-        //    - Near Layer: subtle optical softness preserving clear scene structure right off the video border!
-        //    - Far Layer: deeper ambient glow blending smoothly in toward the outer screen edges!
+        // 4. Dual-Depth Progressive Blur: clear near video border -> soft ambient outward!
         const sat = prefs.vibrance.toFixed(2);
         const bright = (0.90 + prefs.intensity * 0.08).toFixed(2);
         const nearPx = (1.0 + prefs.blur * 7.2).toFixed(1);
@@ -1122,106 +838,69 @@
         farBlurCtx.drawImage(padCanvas, 0, 0);
         farBlurCtx.restore();
 
-        // Build progressive depth mask for Far Layer (0% at movie border -> smooth outer ambient bloom toward bezel)
         farMaskCtx.globalCompositeOperation = "source-over";
         farMaskCtx.clearRect(0, 0, GW, GH);
         farMaskCtx.drawImage(farBlurCanvas, PAD, PAD, GW, GH, 0, 0, GW, GH);
         farMaskCtx.globalCompositeOperation = "destination-in";
         const farMaxAlpha = clamp(0.42 + prefs.blur * 0.48, 0.35, 0.90);
-        if (topPx > 1 || botPx > 1) {
-            const dGrad = farMaskCtx.createLinearGradient(0, 0, 0, GH);
-            dGrad.addColorStop(0, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
-            if (topPx > 1) dGrad.addColorStop(clamp(effTop, 0.01, 0.45), "rgba(255,255,255,0)");
-            if (botPx > 1) dGrad.addColorStop(clamp(1 - effBottom, 0.55, 0.99), "rgba(255,255,255,0)");
-            dGrad.addColorStop(1, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
-            farMaskCtx.fillStyle = dGrad;
-            farMaskCtx.fillRect(0, 0, GW, GH);
-        } else if (leftPx > 1 || rightPx > 1) {
-            const dGrad = farMaskCtx.createLinearGradient(0, 0, GW, 0);
-            dGrad.addColorStop(0, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
-            if (leftPx > 1) dGrad.addColorStop(clamp(effLeft, 0.01, 0.45), "rgba(255,255,255,0)");
-            if (rightPx > 1) dGrad.addColorStop(clamp(1 - effRight, 0.55, 0.99), "rgba(255,255,255,0)");
-            dGrad.addColorStop(1, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
-            farMaskCtx.fillStyle = dGrad;
-            farMaskCtx.fillRect(0, 0, GW, GH);
-        }
+        const dGrad = farMaskCtx.createLinearGradient(0, 0, 0, GH);
+        dGrad.addColorStop(0, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
+        dGrad.addColorStop(clamp(effBar, 0.01, 0.45), "rgba(255,255,255,0)");
+        dGrad.addColorStop(clamp(1 - effBar, 0.55, 0.99), "rgba(255,255,255,0)");
+        dGrad.addColorStop(1, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
+        farMaskCtx.fillStyle = dGrad;
+        farMaskCtx.fillRect(0, 0, GW, GH);
         farMaskCtx.globalCompositeOperation = "source-over";
 
-        // 5. Final composite onto displayCanvas: Crisp Near Extension + Progressive Outer Glow
+        // 5. Final composite onto displayCanvas
         displayCtx.globalCompositeOperation = "source-over";
         displayCtx.clearRect(0, 0, GW, GH);
-        const masterAlpha = clamp(prefs.intensity * visibilityAlpha, 0, 1);
-        displayCtx.globalAlpha = masterAlpha;
+        displayCtx.globalAlpha = clamp(prefs.intensity * visibilityAlpha, 0, 1);
         displayCtx.drawImage(nearBlurCanvas, PAD, PAD, GW, GH, 0, 0, GW, GH);
         displayCtx.drawImage(farMaskCanvas, 0, 0);
         displayCtx.globalAlpha = 1;
 
-        // Subtle organic cinema vignette falloff toward monitor bezel (full 100% brightness right at the video edge!)
+        // Subtle organic cinema falloff toward top & bottom monitor edges
         const outerMin = clamp(1 - prefs.falloff, 0.30, 0.96);
         displayCtx.globalCompositeOperation = "destination-in";
-        if (topPx > 1 || botPx > 1) {
-            const vGrad = displayCtx.createLinearGradient(0, 0, 0, GH);
-            vGrad.addColorStop(0, `rgba(255,255,255,${outerMin.toFixed(3)})`);
-            if (topPx > 1) vGrad.addColorStop(clamp(effTop, 0.01, 0.45), "rgba(255,255,255,1)");
-            if (botPx > 1) vGrad.addColorStop(clamp(1 - effBottom, 0.55, 0.99), "rgba(255,255,255,1)");
-            vGrad.addColorStop(1, `rgba(255,255,255,${outerMin.toFixed(3)})`);
-            displayCtx.fillStyle = vGrad;
-            displayCtx.fillRect(0, 0, GW, GH);
-        }
-        if (leftPx > 1 || rightPx > 1) {
-            const hGrad = displayCtx.createLinearGradient(0, 0, GW, 0);
-            hGrad.addColorStop(0, `rgba(255,255,255,${outerMin.toFixed(3)})`);
-            if (leftPx > 1) hGrad.addColorStop(clamp(effLeft, 0.01, 0.45), "rgba(255,255,255,1)");
-            if (rightPx > 1) hGrad.addColorStop(clamp(1 - effRight, 0.55, 0.99), "rgba(255,255,255,1)");
-            hGrad.addColorStop(1, `rgba(255,255,255,${outerMin.toFixed(3)})`);
-            displayCtx.fillStyle = hGrad;
-            displayCtx.fillRect(0, 0, GW, GH);
-        }
+        const vGrad = displayCtx.createLinearGradient(0, 0, 0, GH);
+        vGrad.addColorStop(0, `rgba(255,255,255,${outerMin.toFixed(3)})`);
+        vGrad.addColorStop(clamp(effBar, 0.01, 0.45), "rgba(255,255,255,1)");
+        vGrad.addColorStop(clamp(1 - effBar, 0.55, 0.99), "rgba(255,255,255,1)");
+        vGrad.addColorStop(1, `rgba(255,255,255,${outerMin.toFixed(3)})`);
+        displayCtx.fillStyle = vGrad;
+        displayCtx.fillRect(0, 0, GW, GH);
 
-        // ZERO-SHADOW NATIVE-RESOLUTION CUTOUT:
-        // Use hardware CSS clip-path: polygon(evenodd, ...) instead of low-res canvas destination-out!
-        // Eliminates the 5-10px bilinear alpha dip that looks like a dark drop shadow separating video & glow!
-        if (hasLetterbox || hasPillarbox) {
-            const L = (effLeft * 100).toFixed(3);
-            const R = ((1 - effRight) * 100).toFixed(3);
-            const T = (effTop * 100).toFixed(3);
-            const B = ((1 - effBottom) * 100).toFixed(3);
-            const nextClip = `polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, ${L}% ${T}%, ${R}% ${T}%, ${R}% ${B}%, ${L}% ${B}%, ${L}% ${T}%)`;
+        // ZERO-SHADOW NATIVE-RESOLUTION TOP & BOTTOM CUTOUT (hardware clip-path, 0px drop shadow, 0px video invasion!)
+        if (hasLetterbox) {
+            const T = (effBar * 100).toFixed(3);
+            const B = ((1 - effBar) * 100).toFixed(3);
+            const nextClip = `polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, 0% ${T}%, 100% ${T}%, 100% ${B}%, 0% ${B}%, 0% ${T}%)`;
             if (lastClipPath !== nextClip) {
                 lastClipPath = nextClip;
                 canvas.style.clipPath = nextClip;
             }
         } else {
-            // Optional subtle outer aura on full-bleed 16:9 (no black bars)
             if (lastClipPath !== "") {
                 lastClipPath = "";
                 canvas.style.clipPath = "";
             }
             displayCtx.globalCompositeOperation = "destination-out";
-            const padOut = 12;
-            const cutLeft = effLeft > 0.002 ? effLeft * GW : -padOut;
-            const cutTop = effTop > 0.002 ? effTop * GH : -padOut;
-            const cutRight = effRight > 0.002 ? (1 - effRight) * GW : GW + padOut;
-            const cutBottom = effBottom > 0.002 ? (1 - effBottom) * GH : GH + padOut;
-            const cutW = Math.max(0, cutRight - cutLeft);
-            const cutH = Math.max(0, cutBottom - cutTop);
-            if (cutW > 2 && cutH > 2) {
-                displayCtx.save();
-                displayCtx.fillStyle = "#000";
-                displayCtx.shadowColor = "#000";
-                displayCtx.shadowBlur = 10.0;
-                displayCtx.fillRect(cutLeft, cutTop, cutW, cutH);
-                displayCtx.restore();
-            }
+            displayCtx.save();
+            displayCtx.fillStyle = "#000";
+            displayCtx.shadowColor = "#000";
+            displayCtx.shadowBlur = 10.0;
+            displayCtx.fillRect(-12, barPx, GW + 24, Math.max(0, GH - barPx * 2));
+            displayCtx.restore();
         }
 
         // Subtle subtitle contrast cushion ONLY when a subtitle line is actively shown inside bottom bar
-        if (prefs.subtitleSafe && subActive && botPx > 6) {
+        if (prefs.subtitleSafe && subActive && barPx > 6) {
             displayCtx.globalCompositeOperation = "destination-out";
             const cx = GW * 0.5;
-            const cy = GH - botPx * 0.46;
+            const cy = GH - barPx * 0.46;
             const rx = GW * 0.34;
-            const ry = Math.max(8, botPx * 0.52);
+            const ry = Math.max(8, barPx * 0.52);
             displayCtx.save();
             displayCtx.translate(cx, cy);
             displayCtx.scale(1, ry / rx);
@@ -1381,10 +1060,6 @@
             <div class="ag-divider"></div>
             <div class="ag-toggles">
                 <div class="ag-toggle-row">
-                    <span>Auto-detect cinema bars</span>
-                    <button type="button" class="ag-switch${prefs.detectBakedBars ? " is-on" : ""}" data-ag-toggle="detectBakedBars"></button>
-                </div>
-                <div class="ag-toggle-row">
                     <span>Subtitle-safe glow</span>
                     <button type="button" class="ag-switch${prefs.subtitleSafe ? " is-on" : ""}" data-ag-toggle="subtitleSafe"></button>
                 </div>
@@ -1427,12 +1102,6 @@
                 if (!key || !(key in prefs)) return;
                 prefs[key] = !prefs[key];
                 savePrefs(true);
-                if (key === "detectBakedBars" && !prefs.detectBakedBars) {
-                    lockedBaked.top = 0;
-                    lockedBaked.bottom = 0;
-                    lockedBaked.left = 0;
-                    lockedBaked.right = 0;
-                }
                 if (displayCanvas) applyBlendStyle(displayCanvas);
                 syncButtonVisual();
                 renderPopover();
@@ -1553,7 +1222,7 @@
 
     function toggleEnabledWithOsd() {
         prefs.enabled = !prefs.enabled;
-        savePrefs();
+        savePrefs(false);
         syncButtonVisual();
         if (popoverOpen) renderPopover();
         ensureLoopRunning();
@@ -1663,7 +1332,7 @@
                         key: "preset",
                         type: "select",
                         label: "Glow Style Preset",
-                        description: "Controls clarity vs softness of the ambient cinema bar extension.",
+                        description: "Controls clarity vs softness of the top & bottom aspect-ratio glow.",
                         defaultValue: prefs.preset === "custom" ? "cinema" : prefs.preset,
                         options: [
                             { label: "Clear (Crisp Extension)", value: "clear" },
@@ -1673,24 +1342,17 @@
                         ],
                     },
                     {
-                        key: "detectBakedBars",
-                        type: "toggle",
-                        label: "Auto-Detect Baked-In Cinema Bars",
-                        description: "Detects 21:9 / 2.39:1 black bars encoded inside 16:9 video files (immune to dark scenes).",
-                        defaultValue: prefs.detectBakedBars,
-                    },
-                    {
                         key: "subtitleSafe",
                         type: "toggle",
                         label: "Subtitle-Safe Blending",
-                        description: "Uses Screen blending plus a soft lower-center cushion so subtitles stay crisp over bright glow.",
+                        description: "Keeps subtitles crisp over bright bottom glow with zero seam on video edges.",
                         defaultValue: prefs.subtitleSafe,
                     },
                     {
                         key: "edgeAuraOnFullFrame",
                         type: "toggle",
                         label: "Subtle Edge Aura on Full 16:9",
-                        description: "Adds a soft ambient rim even when a show fills the entire screen with no black bars.",
+                        description: "Adds a soft ambient rim even when a show fills 100% of the screen with no top/bottom bars.",
                         defaultValue: prefs.edgeAuraOnFullFrame,
                     },
                     {
@@ -1711,7 +1373,6 @@
             ).catch(() => {});
 
             bridge.onSaved(async () => {
-                // Ignore self-echoed saves or mid-drag events so open sliders are NEVER destroyed mid-drag!
                 if (!alive || isDraggingSlider || Date.now() < suppressOnSavedUntil) return;
                 try {
                     const presetVal = await bridge.get("preset");
@@ -1724,7 +1385,7 @@
                         prefs.smoothness = p.smoothness;
                         prefs.falloff = p.falloff;
                     }
-                    for (const key of ["detectBakedBars", "subtitleSafe", "edgeAuraOnFullFrame", "showPlayerButton", "shortcutEnabled"]) {
+                    for (const key of ["subtitleSafe", "edgeAuraOnFullFrame", "showPlayerButton", "shortcutEnabled"]) {
                         const val = await bridge.get(key);
                         if (typeof val === "boolean") prefs[key] = val;
                     }
@@ -1740,29 +1401,43 @@
     }
 
     // -------------------- MPV & Player Event Hooks --------------------
+    function applyVideoParamsObj(val) {
+        if (!val || typeof val !== "object") return;
+        const paramAspect = Number(val.aspect || val["par-aspect"] || 0);
+        const dw = Number(val.dw || val.w || 0);
+        const dh = Number(val.dh || val.h || 0);
+        const nextAspect = paramAspect > 0.2 ? paramAspect : dw > 0 && dh > 0 ? dw / dh : 0;
+        if (nextAspect > 0.2) {
+            mpvVidAspect = nextAspect;
+            snapNextFrame = true;
+            if (isPlayerRoute() && prefs.enabled) renderSingleSnapshot();
+        }
+    }
+
     function setupPlayerHooks() {
         try {
             const api = typeof StremioEnhancedAPI !== "undefined" ? StremioEnhancedAPI : window.StremioEnhancedAPI;
             if (!api) return;
 
+            // NOTE: Never observe "path" directly — mpvPlayerController treats a duplicate observe('path')
+            // as a ShellVideo remount and resets observers. Read path & initial dwidth/dheight via getPlaybackStats()!
             if (api.mpv && typeof api.mpv.observe === "function") {
                 mpvUnsubs.push(
-                    api.mpv.observe("path", (val) => {
-                        const nextPath = typeof val === "string" ? val : "";
-                        if (nextPath && nextPath !== mpvCurrentPath) {
-                            mpvCurrentPath = nextPath;
-                            mpvVideoParams = null;
-                            resetBarState();
-                        } else if (!nextPath) {
-                            mpvCurrentPath = "";
-                        }
-                    }),
                     api.mpv.observe("video-params", (val) => {
-                        if (val && typeof val === "object") {
-                            mpvVideoParams = val;
+                        applyVideoParamsObj(val);
+                    }),
+                    api.mpv.observe("video-params/aspect", (val) => {
+                        const a = parseAspectRatioValue(val);
+                        if (a > 0.2) {
+                            mpvVidAspect = a;
                             snapNextFrame = true;
                             if (isPlayerRoute() && prefs.enabled) renderSingleSnapshot();
                         }
+                    }),
+                    api.mpv.observe("video-aspect-override", (val) => {
+                        mpvAspectOverride = parseAspectRatioValue(val);
+                        snapNextFrame = true;
+                        if (isPlayerRoute() && prefs.enabled) renderSingleSnapshot();
                     }),
                     api.mpv.observe("panscan", (val) => {
                         const n = Number(val);
@@ -1785,6 +1460,7 @@
                 playerUnsubs.push(
                     api.player.on("play", () => {
                         isPaused = false;
+                        void syncMpvPlaybackAspect(true);
                         ensureLoopRunning();
                     }),
                     api.player.on("pause", () => {
@@ -1795,6 +1471,9 @@
                         snapNextFrame = true;
                         renderSingleSnapshot();
                         ensureLoopRunning();
+                    }),
+                    api.player.on("trackchange", () => {
+                        void syncMpvPlaybackAspect(true);
                     }),
                     api.player.on("ended", () => {
                         isPaused = false;
@@ -1819,6 +1498,7 @@
         } else {
             resetBarState();
             ensurePlayerButton();
+            void syncMpvPlaybackAspect(true);
             ensureLoopRunning();
         }
     }
@@ -1949,6 +1629,7 @@
 
         if (isPlayerRoute()) {
             ensurePlayerButton();
+            void syncMpvPlaybackAspect(true);
             ensureLoopRunning();
         }
     }
