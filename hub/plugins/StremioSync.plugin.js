@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.0
+ * @version 2.3.1
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Merged Create & Join into a unified Party tab, added E2E-encrypted Friend Chat with seamless inbox rows and friend-row chat icons, added clickable Cinematic Banner movie/show embeds (paste URL or right-click Send to Friend), and added auto-expiring v2.2.0 invite cards inside chat.
+ * @changelog Added acrylic incoming DM notification popups with auto-dismiss timeout bar (pauses on hover, shows movie/show thumbnail for embeds, and 1-click Reply to open the thread).
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9352,6 +9352,26 @@ ${SERVERS_CSS}
 .ss-chat-compose input:focus{border-color:var(--ss-accent)}
 .ss-chat-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--ss-accent,#7b5bf5);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:filter .14s}
 .ss-chat-send:hover{filter:brightness(1.14)}
+/* Incoming DM Notification Popup (with smooth timeout bar, hover-pause, clean slide-out) */
+.fr-pop.fr-dm-pop{position:relative;overflow:hidden;padding:13px 14px 15px;border-radius:20px;background:color-mix(in srgb,#131024 94%,transparent);border:1px solid rgba(196,181,253,.28);box-shadow:0 2px 10px rgba(0,0,0,.45),0 20px 48px rgba(0,0,0,.76),inset 0 1px 0 rgba(255,255,255,.12);animation:ssEnterSlideRight 360ms cubic-bezier(.16,1,.3,1) forwards}
+.fr-pop.fr-dm-pop.is-exiting{pointer-events:none;animation:ssExitSlideOut 320ms cubic-bezier(.4,0,.2,1) forwards}
+.fr-dm-hd{display:flex;align-items:center;gap:10px;min-width:0}
+.fr-dm-meta{flex:1;min-width:0}
+.fr-dm-top{display:flex;align-items:center;gap:6px;min-width:0}
+.fr-dm-name{font-size:13px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-dm-tag{font-size:10px;font-weight:700;padding:1.5px 7px;border-radius:999px;background:rgba(123,91,245,.26);color:#d8ccff;flex:none}
+.fr-dm-text{margin-top:3px;font-size:12.5px;color:rgba(255,255,255,.84);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.fr-dm-media{margin-top:8px;padding:7px 9px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(196,181,253,.22);display:flex;align-items:center;gap:9px;min-width:0}
+.fr-dm-poster{width:30px;height:44px;border-radius:5px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
+.fr-dm-mtitle{font-size:12.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-dm-msub{font-size:11px;color:rgba(255,255,255,.62);margin-top:1px}
+.fr-dm-acts{display:flex;align-items:center;gap:8px;margin-top:10px}
+.fr-dm-reply{flex:1;height:32px;border-radius:999px;border:0;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;font-size:12px;font-weight:700;cursor:pointer;transition:filter .14s,transform .12s}
+.fr-dm-reply:hover{filter:brightness(1.12);transform:translateY(-1px)}
+.fr-dm-x{width:32px;height:32px;border-radius:999px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.07);color:rgba(255,255,255,.75);display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s,color .14s}
+.fr-dm-x:hover{background:rgba(255,255,255,.16);color:#fff}
+.fr-dm-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.08)}
+.fr-dm-bar i{display:block;width:100%;height:100%;background:linear-gradient(90deg,#7b5bf5,#c4b5fd);transform-origin:left center;transform:scaleX(1);will-change:transform}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
     const Friends = (function() {
@@ -9397,6 +9417,8 @@ ${SERVERS_CSS}
       // ---- E2E Friend Chat, 3B Movie/Show Embeds & 4A Expiring Chat Invites ----
       const CHAT_STORAGE_KEY = "stremiosync_chat_v1";
       const MAX_CHAT_PER_FRIEND = 80;
+      const CHAT_POPUP_TTL_MS = 6500;
+      const incomingChatPopups = new Map(); // pub -> { pub, msgId, name, username, avatar, text, media, at }
       let activeChatPub = "";
       let pendingChatEmbed = null; // { type, id, imdb, title, year, rating, poster, backdrop }
       let chatDraftText = "";
@@ -9697,9 +9719,10 @@ ${SERVERS_CSS}
         pendingChatEmbed = null;
         chatDraftText = "";
         markChatRead(pub);
+        dismissChatPopup(pub, true);
+        if (!S.open) toggle();
         settings.tab = "chat";
         save();
-        if (!S.open) toggle();
         lastView = "";
         render();
       }
@@ -10687,8 +10710,17 @@ ${SERVERS_CSS}
               void hydrateMediaMeta(entry.media).then(() => { saveChatStore(); renderSoon(); });
             }
             if (!isStored && !(S.open && settings.tab === "chat" && activeChatPub === from)) {
-              const who = fromUser ? "@" + fromUser : fromName;
-              toast(safeMedia ? who + " sent " + (safeMedia.title || "a title") : who + ": " + safeText.slice(0, 50), true);
+              incomingChatPopups.set(from, {
+                pub: from,
+                msgId: entry.id,
+                name: fromName,
+                username: fromUser || existing.username || "",
+                avatar: fromAvatar !== null ? fromAvatar : (existing.avatar ?? null),
+                text: safeText,
+                media: safeMedia,
+                at: Date.now()
+              });
+              renderPopups();
             }
             renderSoon();
           }
@@ -11478,6 +11510,92 @@ ${SERVERS_CSS}
         return el;
       }
 
+      function dismissChatPopup(pub, immediate) {
+        const popKey = "dm:" + pub;
+        incomingChatPopups.delete(pub);
+        const ctrl = popupControllers.get(popKey);
+        if (!immediate && ctrl && ctrl.el && ctrl.el.isConnected && !ctrl.exiting) {
+          ctrl.exiting = true;
+          cancelAnimationFrame(ctrl.raf);
+          clearTimeout(ctrl.exitTimer);
+          ctrl.el.classList.add("is-exiting");
+          ctrl.exitTimer = setTimeout(() => {
+            popupControllers.delete(popKey);
+            if (ctrl.el && ctrl.el.parentNode) ctrl.el.remove();
+          }, 320);
+          return;
+        }
+        stopPopupTimer(popKey);
+        if (frPopups) {
+          const el = frPopups.querySelector('[data-pop-id="' + popKey + '"]');
+          if (el) el.remove();
+        }
+      }
+
+      function attachChatPopupTimer(cardEl, pub) {
+        const popKey = "dm:" + pub;
+        stopPopupTimer(popKey);
+        const bar = cardEl.querySelector(".fr-dm-bar i");
+        const ctrl = {
+          el: cardEl,
+          elapsed: 0,
+          paused: false,
+          exiting: false,
+          raf: 0,
+          exitTimer: 0,
+          lastTs: performance.now()
+        };
+        cardEl.addEventListener("mouseenter", () => { ctrl.paused = true; });
+        cardEl.addEventListener("mouseleave", () => { ctrl.paused = false; ctrl.lastTs = performance.now(); });
+        const tick = (now) => {
+          if (ctrl.exiting || !cardEl.isConnected) return;
+          const dt = Math.min(64, Math.max(0, now - ctrl.lastTs));
+          ctrl.lastTs = now;
+          if (!ctrl.paused) {
+            ctrl.elapsed += dt;
+            const rem = Math.max(0, 1 - ctrl.elapsed / CHAT_POPUP_TTL_MS);
+            if (bar) bar.style.transform = "scaleX(" + rem.toFixed(4) + ")";
+            if (ctrl.elapsed >= CHAT_POPUP_TTL_MS) {
+              dismissChatPopup(pub, false);
+              return;
+            }
+          }
+          ctrl.raf = requestAnimationFrame(tick);
+        };
+        popupControllers.set(popKey, ctrl);
+        ctrl.raf = requestAnimationFrame(tick);
+      }
+
+      function buildChatPopupEl(n) {
+        const who = senderShortName(n);
+        const el = document.createElement("div");
+        el.className = "fr-pop fr-dm-pop";
+        el.dataset.popId = "dm:" + n.pub;
+        el.dataset.msgId = n.msgId || "";
+        const tag = n.media ? (n.media.type === "series" ? "Shared a show" : "Shared a movie") : "New message";
+        const mediaHtml = n.media ? `<div class="fr-dm-media">
+            ${n.media.poster ? `<img class="fr-dm-poster" src="${esc(n.media.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
+            <div style="flex:1;min-width:0">
+              <div class="fr-dm-mtitle">${esc(n.media.title || n.media.imdb || "Open Title")}</div>
+              <div class="fr-dm-msub">${esc([n.media.type === "series" ? "Series" : "Movie", n.media.year, n.media.rating ? "★ " + n.media.rating : ""].filter(Boolean).join(" · "))}</div>
+            </div>
+          </div>` : "";
+        el.innerHTML = `<div class="fr-dm-hd">
+            <div class="fr-av" style="width:34px;height:34px;background:${colorFor(n.pub)}33;color:${colorFor(n.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(n.avatar))}" alt=""><span class="fr-st on"></span></div>
+            <div class="fr-dm-meta">
+              <div class="fr-dm-top"><span class="fr-dm-name">${esc(who)}</span><span class="fr-dm-tag">${esc(tag)}</span></div>
+              ${n.text ? `<div class="fr-dm-text">${esc(n.text)}</div>` : ""}
+            </div>
+          </div>
+          ${mediaHtml}
+          <div class="fr-dm-acts">
+            <button type="button" class="fr-dm-reply" data-a="openchatpop" data-pub="${esc(n.pub)}">Reply</button>
+            <button type="button" class="fr-dm-x" data-a="dismisschatpop" data-pub="${esc(n.pub)}" title="Dismiss" aria-label="Dismiss">✕</button>
+          </div>
+          <div class="fr-dm-bar"><i></i></div>`;
+        return el;
+      }
+
       function renderPopups() {
         if (!frPopups) return;
         const wanted = new Set();
@@ -11509,6 +11627,20 @@ ${SERVERS_CSS}
           wanted.add(pid);
           if (existingMap.has(pid)) continue;
           frPopups.appendChild(buildFriendReqCardEl(f));
+        }
+
+        for (const [pub, n] of incomingChatPopups) {
+          const popKey = "dm:" + pub;
+          wanted.add(popKey);
+          const cur = existingMap.get(popKey);
+          if (cur && cur.dataset.msgId === String(n.msgId || "")) continue;
+          if (cur) {
+            stopPopupTimer(popKey);
+            cur.remove();
+          }
+          const cardEl = buildChatPopupEl(n);
+          frPopups.appendChild(cardEl);
+          attachChatPopupTimer(cardEl, pub);
         }
 
         for (const [pid, el] of existingMap) {
@@ -11879,6 +12011,21 @@ ${SERVERS_CSS}
         chatPastePreviewHTML,
         acceptChatInvite,
         declineChatInvite,
+        dismissChatPopup,
+        previewChatNotification: (pub, text, media) => {
+          const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
+          incomingChatPopups.set(pub, {
+            pub,
+            msgId: "prev_" + Date.now(),
+            name: f ? f.name : "Friend",
+            username: f ? f.username : "",
+            avatar: f ? f.avatar : null,
+            text: text || "",
+            media: media || null,
+            at: Date.now()
+          });
+          renderPopups();
+        },
         expireOutgoingInvitesForRoom,
         listAcceptedFriendsForBridge,
         getFriendByPub: (pub) => settings.friends.find((f) => f.pub === pub && f.status === "friend") || null,
@@ -11897,7 +12044,8 @@ ${SERVERS_CSS}
     window.StremioSyncChatBridge = {
       getFriends: () => Friends.listAcceptedFriendsForBridge(),
       sendMediaCard: (pub, media) => Friends.sendChatMessage(pub, "", media),
-      openChat: (pub) => Friends.openChatWith(pub)
+      openChat: (pub) => Friends.openChatWith(pub),
+      previewNotification: (pub, text, media) => Friends.previewChatNotification(pub, text, media)
     };
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const COLORS = ["#7b5bf5", "#3ddc84", "#ff6b9a", "#4cc9f0", "#b388ff", "#2ec4b6", "#a3e635", "#f472b6"];
@@ -13707,6 +13855,14 @@ ${SERVERS_CSS}
           break;
         case "openchat":
           if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
+          break;
+        case "openchatpop":
+          e.stopPropagation();
+          if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
+          break;
+        case "dismisschatpop":
+          e.stopPropagation();
+          if (t.dataset.pub) Friends.dismissChatPopup(t.dataset.pub, false);
           break;
         case "chatback":
           Friends.closeChatThread();
