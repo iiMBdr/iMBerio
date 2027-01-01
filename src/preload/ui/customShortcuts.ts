@@ -253,11 +253,28 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
         return h.startsWith('#/player') || h.includes('/player/');
     }
 
-    function isTypingTarget(target) {
-        if (!(target instanceof HTMLElement)) return false;
-        const tag = target.tagName;
+    function isEditableElement(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = el.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-        if (target.isContentEditable) return true;
+        if (el.isContentEditable) return true;
+        return false;
+    }
+
+    function isTypingTarget(event) {
+        if (!event) return false;
+        if (typeof event.composedPath === 'function') {
+            const path = event.composedPath();
+            for (let i = 0; i < path.length; i++) {
+                if (isEditableElement(path[i])) return true;
+            }
+        }
+        if (isEditableElement(event.target)) return true;
+        let active = document.activeElement;
+        while (active) {
+            if (isEditableElement(active)) return true;
+            active = active.shadowRoot && active.shadowRoot.activeElement ? active.shadowRoot.activeElement : null;
+        }
         return false;
     }
 
@@ -350,7 +367,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
             }
 
             // 2. Normal playback / navigation key remapping
-            if (isTypingTarget(e.target)) return;
+            if (isTypingTarget(e)) return;
             if (MODIFIER_CODES.has(e.code)) return;
 
             // If key is already held in an active remap, continue forwarding repeats cleanly

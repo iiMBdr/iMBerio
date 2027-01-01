@@ -310,9 +310,18 @@ window.addEventListener("load", () => {
 
         window.addEventListener('keydown', (e: KeyboardEvent) => {
             if (!location.hash.startsWith('#/player')) return;
-            const target = e.target as HTMLElement | null;
-            if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+            const isEditable = (el: EventTarget | null): boolean => {
+                if (!(el instanceof HTMLElement)) return false;
+                return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
+            };
+            const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+            if (path.some(isEditable) || isEditable(e.target)) {
                 return;
+            }
+            let active: Element | null = document.activeElement;
+            while (active) {
+                if (isEditable(active)) return;
+                active = active.shadowRoot?.activeElement ?? null;
             }
             if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'a') {
                 e.preventDefault();
