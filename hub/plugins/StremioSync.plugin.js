@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.5
+ * @version 2.3.6
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Replaced the green quick-reply Sent pill with a sleek right-aligned Mini Sent Bubble matching iMBerio's violet chat theme.
+ * @changelog Automatically converts copied streaming/debrid URLs (Torrentio, RealDebrid, magnet, direct .mkv/.mp4 links) into clickable movie/show embeds in chat without leaking private debrid URLs.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9521,6 +9521,121 @@ ${SERVERS_CSS}
         return Math.floor(diff / 86400e3) + "d";
       }
 
+      function parseStreamUrlForChat(rawText) {
+        const s = String(rawText || "").trim();
+        if (!s) return null;
+        const urlMatch = s.match(/(?:https?:\/\/\S+|magnet:\?\S+)/i);
+        if (!urlMatch) return null;
+        const matchedUrl = urlMatch[0];
+        let rawName = "";
+        let isStreamLike = false;
+
+        if (/^magnet:\?/i.test(matchedUrl)) {
+          isStreamLike = true;
+          const dnMatch = matchedUrl.match(/[?&]dn=([^&]+)/i);
+          if (dnMatch) {
+            try { rawName = decodeURIComponent(dnMatch[1].replace(/\+/g, " ")); } catch { rawName = dnMatch[1]; }
+          }
+        } else {
+          let u;
+          try { u = new URL(matchedUrl); } catch { return null; }
+          const host = (u.hostname || "").toLowerCase();
+          const pathname = u.pathname || "";
+          const segments = pathname.split("/").filter(Boolean);
+          const lastSegRaw = segments.length ? segments[segments.length - 1] : "";
+          let lastSeg = lastSegRaw;
+          try { lastSeg = decodeURIComponent(lastSegRaw.replace(/\+/g, " ")); } catch {}
+          const hasVideoExt = /\.(mkv|mp4|avi|m4v|mov|webm|ts|m2ts)$/i.test(lastSeg);
+          const isAddonOrDebrid = /(?:torrentio|strem\.fun|mediafusion|comet|jackettio|debridio|stremthru|elfhosted|real-debrid|alldebrid|premiumize|torbox|rdeb\.io|debrid)/i.test(host) ||
+            /\/(?:resolve|playback|stream|download)\//i.test(pathname) ||
+            /^(?:127\.0\.0\.1|localhost)$/i.test(host);
+          if (!hasVideoExt && !isAddonOrDebrid) return null;
+          isStreamLike = true;
+          rawName = lastSeg.replace(/\.(mkv|mp4|avi|m4v|mov|webm|ts|m2ts)$/i, "");
+        }
+
+        if (!isStreamLike) return null;
+
+        let cleaned = String(rawName || "")
+          .replace(/^\[[^\]]+\]\s*/, "")
+          .replace(/^\([^)]+\)\s*/, "")
+          .trim();
+
+        let type = "movie";
+        let year = "";
+        let cutIdx = cleaned.length;
+
+        const epMatch = cleaned.match(/(?:^|[._\s-])(?:S\d{1,2}[._\s-]*E\d{1,3}|Season[._\s-]+\d{1,2}|\d{1,2}x\d{1,3}|(?:Episode|Ep)[._\s-]+\d{1,4}|S\d{1,2}(?=[._\s-]+(?:Complete|Pack|2160p|1080p|720p|480p|WEB|BluRay|HDTV)))/i);
+        if (epMatch && typeof epMatch.index === "number" && epMatch.index > 0) {
+          type = "series";
+          cutIdx = Math.min(cutIdx, epMatch.index);
+        }
+
+        const techRe = /(?:^|[._\s-(\[])(2160p|1080p|720p|480p|4K|UHD|HDR\d*|SDR|DV|DoVi|WEB[._-]?DL|WEBRip|Blu[._-]?Ray|BDRip|BRRip|REMUX|HDTV|DVDRip|HDCAM|CAM|TS|TELESYNC|DCP|x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|AAC|AC3|EAC3|DDP|DTS|TrueHD|Atmos|FLAC|10bit|NF|AMZN|ATVP|DSNP|HMAX|PROPER|REPACK|EXTENDED|UNRATED|IMAX|MULTI|DUAL)(?:[._\s-)\]]|$)/i;
+        const techMatch = cleaned.slice(0, cutIdx).match(techRe);
+        if (techMatch && typeof techMatch.index === "number" && techMatch.index > 0) {
+          cutIdx = Math.min(cutIdx, techMatch.index);
+        }
+
+        let head = cleaned.slice(0, cutIdx);
+        const yearMatches = Array.from(head.matchAll(/(?:^|[._\s(\[-])(19\d{2}|20[0-3]\d)(?:[._\s)\]-]|$)/g));
+        if (yearMatches.length) {
+          const picked = yearMatches[yearMatches.length - 1];
+          const yIdx = typeof picked.index === "number" ? picked.index : -1;
+          if (yIdx > 0) {
+            year = picked[1];
+            head = head.slice(0, yIdx);
+          }
+        }
+
+        const query = head
+          .replace(/\[[^\]]*\]/g, " ")
+          .replace(/[._]+/g, " ")
+          .replace(/[\s-]+$/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        const isGeneric = !query || query.length < 2 || /^(?:video|stream|file|movie|episode|index|playlist|master|null|\d+)$/i.test(query);
+        if (isGeneric) {
+          const curHash = String(window.location && window.location.hash || "");
+          const curDetail = curHash.match(/^#\/detail\/(movie|series)\/([^/?#]+)/i);
+          if (curDetail) {
+            const dtype = curDetail[1].toLowerCase();
+            const did = decodeURIComponent(curDetail[2]);
+            const dimdbMatch = did.match(/(tt\d{6,10})/i);
+            const dimdb = dimdbMatch ? dimdbMatch[1].toLowerCase() : "";
+            return {
+              type: dtype,
+              id: did,
+              imdb: dimdb,
+              title: dimdb || did,
+              year: "",
+              rating: "",
+              poster: dimdb ? "https://images.metahub.space/poster/small/" + dimdb + "/img" : "",
+              backdrop: dimdb ? "https://images.metahub.space/background/large/" + dimdb + "/img" : "",
+              _matchedUrl: matchedUrl,
+              _isStreamUrl: true
+            };
+          }
+          return null;
+        }
+
+        return {
+          type,
+          id: "",
+          imdb: "",
+          title: query,
+          year,
+          rating: "",
+          poster: "",
+          backdrop: "",
+          searchQuery: query,
+          searchYear: year,
+          _matchedUrl: matchedUrl,
+          _isStreamUrl: true
+        };
+      }
+
       function parseMediaUrlForChat(rawText) {
         const s = String(rawText || "").trim();
         if (!s) return null;
@@ -9576,12 +9691,42 @@ ${SERVERS_CSS}
           const slug = mLb[1].replace(/-/g, " ").trim();
           return { type: "movie", id: "", imdb: "", title: slug || "Movie", year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
         }
+        // Copied streaming / debrid / addon resolve / magnet URLs
+        const mStream = parseStreamUrlForChat(s);
+        if (mStream) return mStream;
         return null;
+      }
+
+      function pickBestCinemetaMatch(metas, query, targetYear) {
+        if (!Array.isArray(metas) || !metas.length) return null;
+        const norm = (str) => String(str || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const qNorm = norm(query);
+        let best = null;
+        let bestScore = -1;
+        for (let i = 0; i < Math.min(metas.length, 12); i++) {
+          const item = metas[i];
+          if (!item || !item.id || !item.name) continue;
+          let score = Math.max(0, 12 - i);
+          const nNorm = norm(item.name);
+          if (nNorm === qNorm) score += 120;
+          else if (nNorm.startsWith(qNorm) || qNorm.startsWith(nNorm)) score += 65;
+          else if (nNorm.includes(qNorm)) score += 35;
+          if (targetYear) {
+            const rel = String(item.releaseInfo || item.year || "");
+            if (rel.includes(String(targetYear))) score += 55;
+          }
+          if (/^tt\d+$/i.test(item.id)) score += 15;
+          if (score > bestScore) {
+            bestScore = score;
+            best = { item, score };
+          }
+        }
+        return best;
       }
 
       async function hydrateMediaMeta(media) {
         if (!media || typeof media !== "object") return media;
-        const key = (media.type || "movie") + ":" + (media.imdb || media.id || media.searchQuery || media.title || "");
+        const key = (media.type || "movie") + ":" + (media.imdb || media.id || media.searchQuery || media.title || "") + ":" + (media.searchYear || "");
         const cached = mediaMetaCache.get(key);
         if (cached) {
           Object.assign(media, cached);
@@ -9612,27 +9757,35 @@ ${SERVERS_CSS}
               }
             }
           } else if (media.searchQuery) {
-            const kind = media.type === "series" ? "series" : "movie";
-            const r = await fetch("https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + encodeURIComponent(media.searchQuery) + ".json");
-            if (r.ok) {
+            const order = media.type === "series" ? ["series", "movie"] : ["movie", "series"];
+            let winning = null;
+            for (const kind of order) {
+              const r = await fetch("https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + encodeURIComponent(media.searchQuery) + ".json");
+              if (!r.ok) continue;
               const j = await r.json();
-              const first = j && Array.isArray(j.metas) ? j.metas[0] : null;
-              if (first && first.id) {
-                const imdb = /^tt\d+$/i.test(first.id) ? first.id : "";
-                const resolved = {
-                  type: kind,
-                  id: first.id,
-                  imdb,
-                  title: String(first.name || media.title || first.id).slice(0, 100),
-                  year: String(first.releaseInfo || first.year || "").slice(0, 16),
-                  rating: first.imdbRating ? String(first.imdbRating).slice(0, 6) : "",
-                  poster: (typeof first.poster === "string" && /^https:\/\//i.test(first.poster)) ? first.poster : (imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : ""),
-                  backdrop: (typeof first.background === "string" && /^https:\/\//i.test(first.background)) ? first.background : (imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : "")
-                };
-                mediaMetaCache.set(key, resolved);
-                Object.assign(media, resolved);
-                return media;
+              const cand = pickBestCinemetaMatch(j && j.metas, media.searchQuery, media.searchYear || media.year);
+              if (cand && (!winning || cand.score > winning.score)) {
+                winning = { kind, item: cand.item, score: cand.score };
               }
+              if (winning && winning.score >= 130) break;
+            }
+            if (winning && winning.item && winning.item.id) {
+              const first = winning.item;
+              const kind = winning.kind;
+              const imdb = /^tt\d+$/i.test(first.id) ? first.id : "";
+              const resolved = {
+                type: kind,
+                id: first.id,
+                imdb,
+                title: String(first.name || media.title || first.id).slice(0, 100),
+                year: String(first.releaseInfo || first.year || media.searchYear || "").slice(0, 16),
+                rating: first.imdbRating ? String(first.imdbRating).slice(0, 6) : "",
+                poster: (typeof first.poster === "string" && /^https:\/\//i.test(first.poster)) ? first.poster : (imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : ""),
+                backdrop: (typeof first.background === "string" && /^https:\/\//i.test(first.background)) ? first.background : (imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : "")
+              };
+              mediaMetaCache.set(key, resolved);
+              Object.assign(media, resolved);
+              return media;
             }
           }
         } catch {}
@@ -9683,10 +9836,16 @@ ${SERVERS_CSS}
           const parsed = parseMediaUrlForChat(text);
           if (parsed) {
             media = parsed;
-            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^tt\d{6,10}$/i.test(text)) {
+            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^magnet:\?\S+$|^tt\d{6,10}$/i.test(text)) {
               text = "";
+            } else if (parsed._isStreamUrl && parsed._matchedUrl) {
+              text = text.split(parsed._matchedUrl).join("").replace(/\s+/g, " ").trim();
             }
           }
+        }
+        if (media) {
+          delete media._matchedUrl;
+          delete media._isStreamUrl;
         }
         if (!text && !media) return { ok: false, error: "Empty message" };
         const msgId = "dm_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
@@ -9705,7 +9864,7 @@ ${SERVERS_CSS}
         renderSoon();
 
         const finalizeAndSend = async () => {
-          if (entry.media && (!entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
+          if (entry.media && (!entry.media.imdb || !entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
             await hydrateMediaMeta(entry.media);
             saveChatStore();
             renderSoon();
@@ -9732,7 +9891,7 @@ ${SERVERS_CSS}
           }, "ss-dm-" + entry.id);
         };
         void finalizeAndSend();
-        return { ok: true, id: msgId, friendName: displayLabel(f) };
+        return { ok: true, id: msgId, friendName: displayLabel(f), displayText: entry.text || (entry.media ? entry.media.title : "") };
       }
 
       function openChatWith(pub) {
@@ -11640,8 +11799,9 @@ ${SERVERS_CSS}
         markChatRead(pub);
         const acts = cardEl.querySelector(".fr-dm-acts");
         if (acts) {
+          const shown = res.displayText || txt;
           acts.classList.add("is-sent");
-          acts.innerHTML = `<div class="fr-dm-sent-bub"><span>${esc(txt)}</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>`;
+          acts.innerHTML = `<div class="fr-dm-sent-bub"><span>${esc(shown)}</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>`;
         }
         const popKey = "dm:" + pub;
         const ctrl = popupControllers.get(popKey);
@@ -13466,7 +13626,7 @@ ${SERVERS_CSS}
           chatIn.addEventListener("paste", (e) => {
             const pasted = e.clipboardData && e.clipboardData.getData("text/plain");
             if (pasted && Friends.setPendingChatEmbedFromText(pasted)) {
-              if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^tt\d{6,10}$/i.test(pasted.trim())) {
+              if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^magnet:\?\S+$|^tt\d{6,10}$/i.test(pasted.trim())) {
                 e.preventDefault();
                 chatIn.value = "";
               }
@@ -13474,7 +13634,7 @@ ${SERVERS_CSS}
           });
           chatIn.addEventListener("input", () => {
             const v = chatIn.value.trim();
-            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^tt\d{6,10}$/i.test(v)) {
+            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^magnet:\?\S+$|^tt\d{6,10}$/i.test(v)) {
               Friends.setPendingChatEmbedFromText(v);
             }
           });
