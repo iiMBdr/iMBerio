@@ -46,6 +46,56 @@ const INSTALL_BRIDGE_SCRIPT = `
     let cachedToast = null;
     let cachedContainer = null;
 
+    const isPlayerRoute = () => {
+        const h = window.location.hash || '';
+        return h.startsWith('#/player') || h.includes('/player/');
+    };
+
+    const shouldSuppressPlayerToast = (item) => {
+        if (!item || typeof item !== 'object') return false;
+        if (!isPlayerRoute()) return false;
+        if (item.dataset && item.dataset.enhancedToastId) return false;
+        if (item.type !== 'success') return false;
+        if (item.action) return false;
+
+        const title = typeof item.title === 'string' ? item.title.trim() : '';
+        const message = typeof item.message === 'string' ? item.message.trim() : '';
+        const combined = (title + ' ' + message).trim();
+
+        // Explicit text match for subtitle / addon loaded notifications (EN, AR, etc.)
+        if (
+            /(?:subtitl|ترجمة|الترجمة|субтитр|字幕|subtítul|untertitel|sous-?titre|sottotitol|legenda|altyazı)/i.test(combined) &&
+            /(?:load|تفعيل|مفعلة|загруж|加载|加載|載入|cargad|geladen|chargé|caricat|carregad|yüklendi)/i.test(combined)
+        ) {
+            return true;
+        }
+
+        // Exact structural match for Stremio's native PLAYER_SUBTITLES_LOADED toast across all locales
+        if (
+            item.timeout === 3000 &&
+            title.length > 0 &&
+            message.length > 0 &&
+            title !== 'Copied' &&
+            !/^copi/i.test(title)
+        ) {
+            return true;
+        }
+
+        return false;
+    };
+
+    const attachPlayerToastFilter = (toast) => {
+        if (!toast || typeof toast.addFilter !== 'function') return false;
+        if (toast.__imberioPlayerToastFilterAttached) return true;
+        try {
+            toast.addFilter(shouldSuppressPlayerToast);
+            toast.__imberioPlayerToastFilterAttached = true;
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
     const findToastContext = () => {
         const liveContainer = document.querySelector('[class*="toasts-container-"]');
         if (
@@ -84,6 +134,7 @@ const INSTALL_BRIDGE_SCRIPT = `
                     if (found) {
                         cachedToast = found;
                         cachedContainer = liveContainer || rootEl;
+                        attachPlayerToastFilter(found);
                         return found;
                     }
                 }
@@ -102,6 +153,7 @@ const INSTALL_BRIDGE_SCRIPT = `
                 if (found) {
                     cachedToast = found;
                     cachedContainer = liveContainer || rootEl;
+                    attachPlayerToastFilter(found);
                     return found;
                 }
                 if (node.child) queue.push(node.child);
@@ -190,7 +242,28 @@ const INSTALL_BRIDGE_SCRIPT = `
                 return false;
             }
         },
+        ensureFilter: () => {
+            const toast = findToastContext();
+            return Boolean(toast && attachPlayerToastFilter(toast));
+        },
     };
+
+    // Proactively attach the native ToastProvider filter before the user opens any video.
+    let filterAttempts = 0;
+    const ensureFilterBoot = () => {
+        const toast = findToastContext();
+        if (toast && attachPlayerToastFilter(toast)) return;
+        if (++filterAttempts < 40) {
+            setTimeout(ensureFilterBoot, 250);
+        }
+    };
+    ensureFilterBoot();
+    window.addEventListener('hashchange', () => {
+        if (isPlayerRoute()) {
+            const toast = findToastContext();
+            if (toast) attachPlayerToastFilter(toast);
+        }
+    });
     return true;
 })();
 `;
