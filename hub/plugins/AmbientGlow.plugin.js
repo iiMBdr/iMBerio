@@ -1,10 +1,10 @@
 /**
  * @name Ambient Glow
- * @description Replaces cinema black bars on top, bottom, and sides with a real-time immersive ambient glow extending smoothly from the active video frame.
- * @version 1.0.0
+ * @description Replaces cinema black bars on top, bottom, and sides with a clear, real-time immersive ambient extension flowing seamlessly from the active video frame.
+ * @version 1.1.0
  * @author iiMBdr
  * @default false
- * @changelog Initial release: real-time GPU-accelerated mirrored ambient glow for MPV & HTML5 video, dual mathematical + baked-in cinema bar detection, temporal smoothing, subtitle-safe blending, and sleek in-player acrylic controls.
+ * @changelog Upgraded to clear 1:1 progressive-blur cinema extension (crisp near video edge, soft ambient glow outward), eliminated edge drop-shadow crease via native-resolution clip-path & fine bar scanning, added Clear preset, and faster motion tracking.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js
  */
 
@@ -16,43 +16,44 @@
     }
 
     const PLUGIN_FILENAME = "AmbientGlow.plugin.js";
-    const STORAGE_KEY = "imberio_ambient_glow_prefs_v1";
+    const PLUGIN_BASE = "AmbientGlow";
+    const STORAGE_KEY = "imberio_ambient_glow_prefs_v2";
     const STYLE_ID = "imberio-ambient-glow-style";
     const CANVAS_ID = "imberio-ambient-glow-canvas";
     const BTN_ID = "imberio-ambient-glow-btn";
     const POPOVER_ID = "imberio-ambient-glow-popover";
     const OSD_ID = "imberio-ambient-glow-osd";
 
-    // Tiny GPU buffer dimensions — upscaled with bilinear GPU filtering for ultra-creamy 0.3% CPU glow
-    const SW = 96;
-    const SH = 54;
-    const GW = 192;
-    const GH = 108;
-    const PAD = 24;
+    // Fine-resolution bar scan (162px vertical -> ~6px accuracy at 1080p!) + crisp GPU extension buffers (384x216)
+    const SW = 288;
+    const SH = 162;
+    const GW = 384;
+    const GH = 216;
+    const PAD = 28;
     const BW = GW + PAD * 2;
     const BH = GH + PAD * 2;
-    const FRAME_INTERVAL_MS = 33; // ~30fps smooth ambient update
+    const FRAME_INTERVAL_MS = 24; // ~42fps captures every 24/30fps film frame smoothly
     const BAR_SCAN_INTERVAL_MS = 180;
 
     const PRESETS = {
-        subtle: { intensity: 0.48, blur: 0.78, vibrance: 1.25, smoothness: 0.72, falloff: 0.58 },
-        cinema: { intensity: 0.68, blur: 0.70, vibrance: 1.45, smoothness: 0.65, falloff: 0.48 },
-        vivid: { intensity: 0.88, blur: 0.58, vibrance: 1.75, smoothness: 0.52, falloff: 0.34 },
-        dreamy: { intensity: 0.74, blur: 0.94, vibrance: 1.55, smoothness: 0.84, falloff: 0.42 },
+        clear: { intensity: 0.92, blur: 0.14, vibrance: 1.15, smoothness: 0.20, falloff: 0.24 },
+        cinema: { intensity: 0.86, blur: 0.26, vibrance: 1.24, smoothness: 0.30, falloff: 0.38 },
+        vivid: { intensity: 0.95, blur: 0.24, vibrance: 1.50, smoothness: 0.26, falloff: 0.28 },
+        dreamy: { intensity: 0.78, blur: 0.74, vibrance: 1.42, smoothness: 0.66, falloff: 0.48 },
     };
 
     const DEFAULT_PREFS = {
         enabled: true,
         preset: "cinema",
-        intensity: 0.68,
-        blur: 0.70,
-        vibrance: 1.45,
-        smoothness: 0.65,
-        falloff: 0.48,
+        intensity: 0.86,
+        blur: 0.26,
+        vibrance: 1.24,
+        smoothness: 0.30,
+        falloff: 0.38,
         detectBakedBars: true,
         subtitleSafe: true,
         edgeAuraOnFullFrame: false,
-        blendMode: "screen", // "screen" | "lighten" | "normal"
+        blendMode: "lighten", // "lighten" (zero-seam + subtitle-safe) | "screen" | "normal"
         showPlayerButton: true,
         shortcutEnabled: true,
     };
@@ -87,7 +88,7 @@
     const mpvUnsubs = [];
     const playerUnsubs = [];
 
-    // Bar detection state (normalized [0..0.32] fractions of frame W/H)
+    // Bar detection state (normalized [0..0.34] fractions of frame W/H)
     const curBars = { top: 0, bottom: 0, left: 0, right: 0 };
     const lockedBaked = { top: 0, bottom: 0, left: 0, right: 0 };
     const growStreak = { tb: 0, lr: 0, tbCand: 0, lrCand: 0 };
@@ -95,8 +96,9 @@
     let visibilityAlpha = 0;
     let activeMountMode = ""; // "mpv" | "html5" | ""
     let activeSourceKind = "";
+    let lastClipPath = "";
 
-    // Offscreen GPU buffers
+    // Sample buffer (288x162): fine bar-edge detection + crisp GPU extension source
     const sampleCanvas = document.createElement("canvas");
     sampleCanvas.width = SW;
     sampleCanvas.height = SH;
@@ -117,10 +119,21 @@
     padCanvas.height = BH;
     const padCtx = padCanvas.getContext("2d", { alpha: false });
 
-    const blurCanvas = document.createElement("canvas");
-    blurCanvas.width = BW;
-    blurCanvas.height = BH;
-    const blurCtx = blurCanvas.getContext("2d", { alpha: false });
+    // Dual-depth progressive blur buffers: crisp near video edge -> soft ambient toward bezel
+    const nearBlurCanvas = document.createElement("canvas");
+    nearBlurCanvas.width = BW;
+    nearBlurCanvas.height = BH;
+    const nearBlurCtx = nearBlurCanvas.getContext("2d", { alpha: false });
+
+    const farBlurCanvas = document.createElement("canvas");
+    farBlurCanvas.width = BW;
+    farBlurCanvas.height = BH;
+    const farBlurCtx = farBlurCanvas.getContext("2d", { alpha: false });
+
+    const farMaskCanvas = document.createElement("canvas");
+    farMaskCanvas.width = GW;
+    farMaskCanvas.height = GH;
+    const farMaskCtx = farMaskCanvas.getContext("2d", { alpha: true });
 
     let displayCanvas = null;
     let displayCtx = null;
@@ -129,20 +142,6 @@
         return Math.max(lo, Math.min(hi, v));
     }
 
-    function loadPrefs() {
-        try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed === "object") {
-                    return { ...DEFAULT_PREFS, ...parsed };
-                }
-            }
-        } catch {}
-        return { ...DEFAULT_PREFS };
-    }
-
-    const PLUGIN_BASE = "AmbientGlow";
     function getScopedSettingsBridge() {
         try {
             if (typeof StremioEnhancedAPI !== "undefined" && StremioEnhancedAPI && StremioEnhancedAPI !== window.StremioEnhancedAPI) {
@@ -164,6 +163,19 @@
             }
         } catch {}
         return null;
+    }
+
+    function loadPrefs() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === "object") {
+                    return { ...DEFAULT_PREFS, ...parsed };
+                }
+            }
+        } catch {}
+        return { ...DEFAULT_PREFS };
     }
 
     function savePrefs() {
@@ -417,6 +429,7 @@
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
+                gap: 8px;
                 font-size: 0.7rem;
                 color: rgba(255, 255, 255, 0.45);
             }
@@ -492,7 +505,7 @@
 
     function applyBlendStyle(canvas) {
         const mode = prefs.subtitleSafe
-            ? prefs.blendMode === "lighten" ? "lighten" : "screen"
+            ? prefs.blendMode === "screen" ? "screen" : "lighten"
             : prefs.blendMode || "normal";
         if (canvas.style.mixBlendMode !== mode) {
             canvas.style.mixBlendMode = mode;
@@ -504,6 +517,7 @@
         ensureStyles();
 
         if (!displayCanvas || !displayCanvas.isConnected) {
+            lastClipPath = "";
             displayCanvas = document.getElementById(CANVAS_ID);
             if (!displayCanvas) {
                 displayCanvas = document.createElement("canvas");
@@ -591,7 +605,6 @@
             return out;
         }
 
-        // MPV mode: use exact video-params aspect ratio when not zoomed/panscanned
         if (!mpvKeepAspect || Math.abs(mpvPanscan) > 0.005 || Math.abs(mpvVideoZoom) > 0.005) {
             return out;
         }
@@ -635,62 +648,64 @@
             return;
         }
 
-        // Guard against fade-to-black / pitch-black scenes: inspect central 50% luminance
+        // Guard against fade-to-black / pitch-black scenes (strided center check)
         let brightCenterPx = 0;
         let maxLuma = 0;
         const cx0 = Math.floor(SW * 0.25);
         const cx1 = Math.ceil(SW * 0.75);
         const cy0 = Math.floor(SH * 0.28);
         const cy1 = Math.ceil(SH * 0.72);
-        for (let y = cy0; y < cy1; y += 2) {
-            for (let x = cx0; x < cx1; x += 2) {
+        for (let y = cy0; y < cy1; y += 6) {
+            for (let x = cx0; x < cx1; x += 6) {
                 const idx = (y * SW + x) * 4;
                 const peak = Math.max(data[idx], data[idx + 1], data[idx + 2]);
                 if (peak > maxLuma) maxLuma = peak;
                 if (peak > 24) brightCenterPx++;
             }
         }
-        // Hold locked bar geometry during dark transitions / fades
-        if (maxLuma < 28 || brightCenterPx < 8) return;
+        if (maxLuma < 28 || brightCenterPx < 6) return;
 
         const DARK_THRESH = 20;
         const maxScanY = Math.floor(SH * 0.31);
         const maxScanX = Math.floor(SW * 0.31);
 
         const isRowActiveVideo = (y) => {
+            let totalSamples = 0;
             let totalNonBlack = 0;
-            let outerNonBlack = 0;
-            const xStart = 3;
-            const xEnd = SW - 3;
-            const span = xEnd - xStart;
-            const outerLeftEnd = Math.floor(SW * 0.28);
-            const outerRightStart = Math.ceil(SW * 0.72);
-            const outerSpan = (outerLeftEnd - xStart) + (xEnd - outerRightStart);
+            let farEdgeSamples = 0;
+            let farEdgeNonBlack = 0;
+            const xStart = Math.max(2, Math.floor(SW * 0.02));
+            const xEnd = Math.min(SW - 2, Math.ceil(SW * 0.98));
+            const farLeftEnd = Math.floor(SW * 0.13);
+            const farRightStart = Math.ceil(SW * 0.87);
 
-            for (let x = xStart; x < xEnd; x++) {
+            for (let x = xStart; x < xEnd; x += 2) {
+                totalSamples++;
+                const isFarEdge = x < farLeftEnd || x >= farRightStart;
+                if (isFarEdge) farEdgeSamples++;
                 const idx = (y * SW + x) * 4;
-                const peak = Math.max(data[idx], data[idx + 1], data[idx + 2]);
-                if (peak > DARK_THRESH) {
+                if (Math.max(data[idx], data[idx + 1], data[idx + 2]) > DARK_THRESH) {
                     totalNonBlack++;
-                    if (x < outerLeftEnd || x >= outerRightStart) outerNonBlack++;
+                    if (isFarEdge) farEdgeNonBlack++;
                 }
             }
-            // Immune to centered subtitles in bottom black bar (subtitles never light up outer corners)
-            return outerNonBlack >= outerSpan * 0.14 || totalNonBlack >= span * 0.42;
+            // Immune even to wide multi-line subtitles in the bottom black bar (subtitles sit inside 13%..87% and never fill 65% solid width!)
+            return farEdgeNonBlack >= farEdgeSamples * 0.12 || totalNonBlack >= totalSamples * 0.65;
         };
 
         const isColActiveVideo = (x) => {
+            let samples = 0;
             let nonBlack = 0;
-            const yStart = Math.max(2, Math.floor(mathBars.top * SH) + 2);
-            const yEnd = Math.min(SH - 2, Math.ceil((1 - mathBars.bottom) * SH) - 2);
-            const span = Math.max(1, yEnd - yStart);
-            for (let y = yStart; y < yEnd; y++) {
+            const yStart = Math.max(4, Math.floor(mathBars.top * SH) + 4);
+            const yEnd = Math.min(SH - 4, Math.ceil((1 - mathBars.bottom) * SH) - 4);
+            for (let y = yStart; y < yEnd; y += 3) {
+                samples++;
                 const idx = (y * SW + x) * 4;
                 if (Math.max(data[idx], data[idx + 1], data[idx + 2]) > DARK_THRESH) {
                     nonBlack++;
                 }
             }
-            return nonBlack >= span * 0.14;
+            return samples > 0 && nonBlack >= samples * 0.14;
         };
 
         let rawTop = 0;
@@ -704,13 +719,13 @@
             rawBottom = SH - y;
         }
 
-        // Cinema letterbox bars are symmetric; rejects dark night skies above bright ground!
+        // Exact 1/162 precision symmetry check (with lighten blend, +0..1px safety coverage eliminates BOTH black gap AND bright hairline!)
         let symTB = 0;
-        if (rawTop >= 2 && rawBottom >= 2 && Math.abs(rawTop - rawBottom) <= 4) {
+        if (rawTop >= 5 && rawBottom >= 5 && Math.abs(rawTop - rawBottom) <= 10) {
             symTB = Math.min(rawTop, rawBottom) / SH;
         }
 
-        if (symTB < lockedBaked.top - 0.025) {
+        if (symTB < lockedBaked.top - 0.02) {
             shrinkStreak.tb++;
             growStreak.tb = 0;
             if (shrinkStreak.tb >= 2) {
@@ -718,9 +733,9 @@
                 lockedBaked.bottom = symTB;
                 shrinkStreak.tb = 0;
             }
-        } else if (symTB > Math.max(lockedBaked.top, mathBars.top) + 0.02) {
+        } else if (symTB > Math.max(lockedBaked.top, mathBars.top) + 0.012) {
             shrinkStreak.tb = 0;
-            if (Math.abs(symTB - growStreak.tbCand) <= 0.03) {
+            if (Math.abs(symTB - growStreak.tbCand) <= 0.025) {
                 growStreak.tb++;
             } else {
                 growStreak.tbCand = symTB;
@@ -736,7 +751,6 @@
             growStreak.tb = 0;
         }
 
-        // Pillarbox check (4:3 anime/classic TV or 16:9 on ultrawide monitor)
         let rawLeft = 0;
         for (let x = 0; x < maxScanX; x++) {
             if (isColActiveVideo(x)) break;
@@ -748,11 +762,11 @@
             rawRight = SW - x;
         }
         let symLR = 0;
-        if (rawLeft >= 3 && rawRight >= 3 && Math.abs(rawLeft - rawRight) <= 4) {
+        if (rawLeft >= 8 && rawRight >= 8 && Math.abs(rawLeft - rawRight) <= 12) {
             symLR = Math.min(rawLeft, rawRight) / SW;
         }
 
-        if (symLR < lockedBaked.left - 0.025) {
+        if (symLR < lockedBaked.left - 0.02) {
             shrinkStreak.lr++;
             growStreak.lr = 0;
             if (shrinkStreak.lr >= 2) {
@@ -760,9 +774,9 @@
                 lockedBaked.right = symLR;
                 shrinkStreak.lr = 0;
             }
-        } else if (symLR > Math.max(lockedBaked.left, mathBars.left) + 0.02) {
+        } else if (symLR > Math.max(lockedBaked.left, mathBars.left) + 0.012) {
             shrinkStreak.lr = 0;
-            if (Math.abs(symLR - growStreak.lrCand) <= 0.03) {
+            if (Math.abs(symLR - growStreak.lrCand) <= 0.025) {
                 growStreak.lr++;
             } else {
                 growStreak.lrCand = symLR;
@@ -779,7 +793,7 @@
         }
     }
 
-    // -------------------- Cinema Ambient Glow Renderer --------------------
+    // -------------------- Clear Progressive Cinema Extension Renderer --------------------
     function sampleSourceIntoBuffer(source) {
         if (!sampleCtx) return false;
         try {
@@ -787,7 +801,6 @@
                 sampleCtx.drawImage(source.el, 0, 0, source.w, source.h, 0, 0, SW, SH);
                 return true;
             }
-            // HTML5 <video>: place video inside 16:9 sample canvas using exact object-fit: contain geometry
             sampleCtx.fillStyle = "#000";
             sampleCtx.fillRect(0, 0, SW, SH);
             const mb = computeMathBars(source);
@@ -833,7 +846,7 @@
         const targetLeft = clamp(Math.max(mathBars.left, lockedBaked.left), 0, 0.34);
         const targetRight = clamp(Math.max(mathBars.right, lockedBaked.right), 0, 0.34);
 
-        const barLerp = forceSnap || snapNextFrame ? 1 : 0.16;
+        const barLerp = forceSnap || snapNextFrame ? 1 : 0.18;
         curBars.top += (targetTop - curBars.top) * barLerp;
         curBars.bottom += (targetBottom - curBars.bottom) * barLerp;
         curBars.left += (targetLeft - curBars.left) * barLerp;
@@ -844,7 +857,7 @@
         const shouldShow = hasLetterbox || hasPillarbox || prefs.edgeAuraOnFullFrame;
 
         const targetVis = shouldShow ? 1 : 0;
-        visibilityAlpha += (targetVis - visibilityAlpha) * (forceSnap ? 1 : 0.14);
+        visibilityAlpha += (targetVis - visibilityAlpha) * (forceSnap ? 1 : 0.16);
 
         if (visibilityAlpha < 0.008) {
             hideDisplayCanvas();
@@ -852,89 +865,101 @@
         }
 
         const canvas = ensureDisplayCanvas(source);
-        if (!canvas || !displayCtx || !rawGlowCtx || !smoothCtx || !padCtx || !blurCtx) return;
+        if (!canvas || !displayCtx || !rawGlowCtx || !smoothCtx || !padCtx || !nearBlurCtx || !farBlurCtx || !farMaskCtx) {
+            return;
+        }
         if (canvas.style.display !== "block") {
             canvas.style.display = "block";
         }
 
-        // Effective visual bar depth (falls back to subtle 5.5% border aura ONLY if edgeAuraOnFullFrame is enabled)
         const effTop = hasLetterbox ? curBars.top : prefs.edgeAuraOnFullFrame && !hasPillarbox ? 0.055 : 0;
         const effBottom = hasLetterbox ? curBars.bottom : prefs.edgeAuraOnFullFrame && !hasPillarbox ? 0.055 : 0;
         const effLeft = hasPillarbox ? curBars.left : 0;
         const effRight = hasPillarbox ? curBars.right : 0;
 
-        const actLeftS = curBars.left * SW;
-        const actTopS = curBars.top * SH;
-        const actWS = Math.max(4, (1 - curBars.left - curBars.right) * SW);
-        const actHS = Math.max(4, (1 - curBars.top - curBars.bottom) * SH);
+        // Trim 1.5px inward past any dark H.264/HEVC edge anti-aliasing so ZERO black bar pixels ever enter the mirror fold!
+        const trimY = hasLetterbox ? 1.5 : 0;
+        const trimX = hasPillarbox ? 1.5 : 0;
+        const actLeftS = curBars.left * SW + trimX;
+        const actTopS = curBars.top * SH + trimY;
+        const actWS = Math.max(8, (1 - curBars.left - curBars.right) * SW - trimX * 2);
+        const actHS = Math.max(8, (1 - curBars.top - curBars.bottom) * SH - trimY * 2);
 
-        // 1. Build edge-anchored mirrored extension into rawGlowCanvas
-        rawGlowCtx.globalCompositeOperation = "source-over";
-        rawGlowCtx.globalAlpha = 1;
-        rawGlowCtx.drawImage(sampleCanvas, actLeftS, actTopS, actWS, actHS, 0, 0, GW, GH);
-
-        const stripHS = Math.max(3, actHS * 0.20);
-        const stripWS = Math.max(4, actWS * 0.20);
         const topPx = effTop * GH;
         const botPx = effBottom * GH;
         const leftPx = effLeft * GW;
         const rightPx = effRight * GW;
-        const overlap = 5;
+
+        // 1:1 natural spatial scale mirror strips — preserves real proportions of skies, horizons, silhouettes & lights!
+        const topStripS = clamp(effTop * SH * 1.05, 6, actHS * 0.44);
+        const botStripS = clamp(effBottom * SH * 1.05, 6, actHS * 0.44);
+        const leftStripS = clamp(effLeft * SW * 1.05, 8, actWS * 0.44);
+        const rightStripS = clamp(effRight * SW * 1.05, 8, actWS * 0.44);
+
+        // 1. Build 1:1 edge-anchored mirrored extension into rawGlowCanvas
+        rawGlowCtx.globalCompositeOperation = "source-over";
+        rawGlowCtx.globalAlpha = 1;
+        // Draw clean trimmed active video right in its exact position so near-edge blur pulls ONLY pure movie colors (zero dark seam!)
+        rawGlowCtx.drawImage(
+            sampleCanvas,
+            actLeftS, actTopS, actWS, actHS,
+            effLeft * GW, effTop * GH,
+            Math.max(4, (1 - effLeft - effRight) * GW),
+            Math.max(4, (1 - effTop - effBottom) * GH)
+        );
 
         if (topPx > 0.5) {
-            // Mirror top edge strip seamlessly upward from active frame border
             rawGlowCtx.save();
-            rawGlowCtx.translate(0, topPx + overlap);
+            rawGlowCtx.translate(0, topPx);
             rawGlowCtx.scale(1, -1);
             rawGlowCtx.drawImage(
                 sampleCanvas,
-                actLeftS, actTopS, actWS, stripHS,
-                0, 0, GW, topPx + overlap
+                actLeftS, actTopS, actWS, topStripS,
+                effLeft * GW, 0, Math.max(4, (1 - effLeft - effRight) * GW), topPx
             );
             rawGlowCtx.restore();
         }
 
         if (botPx > 0.5) {
-            // Mirror bottom edge strip seamlessly downward from active frame border
             rawGlowCtx.save();
-            rawGlowCtx.translate(0, GH - botPx - overlap);
+            rawGlowCtx.translate(0, GH - botPx);
             rawGlowCtx.scale(1, -1);
             rawGlowCtx.drawImage(
                 sampleCanvas,
-                actLeftS, actTopS + actHS - stripHS, actWS, stripHS,
-                0, -(botPx + overlap), GW, botPx + overlap
+                actLeftS, actTopS + actHS - botStripS, actWS, botStripS,
+                effLeft * GW, -botPx, Math.max(4, (1 - effLeft - effRight) * GW), botPx
             );
             rawGlowCtx.restore();
         }
 
         if (leftPx > 0.5) {
             rawGlowCtx.save();
-            rawGlowCtx.translate(leftPx + overlap, 0);
+            rawGlowCtx.translate(leftPx, 0);
             rawGlowCtx.scale(-1, 1);
             rawGlowCtx.drawImage(
                 sampleCanvas,
-                actLeftS, actTopS, stripWS, actHS,
-                0, 0, leftPx + overlap, GH
+                actLeftS, actTopS, leftStripS, actHS,
+                0, effTop * GH, leftPx, Math.max(4, (1 - effTop - effBottom) * GH)
             );
             rawGlowCtx.restore();
         }
 
         if (rightPx > 0.5) {
             rawGlowCtx.save();
-            rawGlowCtx.translate(GW - rightPx - overlap, 0);
+            rawGlowCtx.translate(GW - rightPx, 0);
             rawGlowCtx.scale(-1, 1);
             rawGlowCtx.drawImage(
                 sampleCanvas,
-                actLeftS + actWS - stripWS, actTopS, stripWS, actHS,
-                -(rightPx + overlap), 0, rightPx + overlap, GH
+                actLeftS + actWS - rightStripS, actTopS, rightStripS, actHS,
+                -rightPx, effTop * GH, rightPx, Math.max(4, (1 - effTop - effBottom) * GH)
             );
             rawGlowCtx.restore();
         }
 
-        // 2. Exponential temporal smoothing (silky cinematic glow, zero strobe flicker!)
+        // 2. Responsive temporal smoothing (tracks moving scenes cleanly without smearing!)
         const emaAlpha = forceSnap || snapNextFrame
             ? 1
-            : clamp(0.42 - prefs.smoothness * 0.34, 0.06, 0.45);
+            : clamp(0.76 - prefs.smoothness * 0.68, 0.08, 0.85);
         snapNextFrame = false;
 
         smoothCtx.globalCompositeOperation = "source-over";
@@ -942,9 +967,8 @@
         smoothCtx.drawImage(rawGlowCanvas, 0, 0);
         smoothCtx.globalAlpha = 1;
 
-        // 3. Edge-clamped padded GPU blur + vibrance boost (zero dark outer-edge vignette!)
+        // 3. Edge-clamped padded buffer so neither crisp nor soft blur ever darkens at screen edges
         padCtx.drawImage(smoothCanvas, 0, 0, GW, GH, PAD, PAD, GW, GH);
-        // Clamp edges outward into PAD border so Gaussian blur stays lush all the way to screen edge
         padCtx.drawImage(smoothCanvas, 0, 0, GW, 1, PAD, 0, GW, PAD);
         padCtx.drawImage(smoothCanvas, 0, GH - 1, GW, 1, PAD, PAD + GH, GW, PAD);
         padCtx.drawImage(smoothCanvas, 0, 0, 1, GH, 0, PAD, PAD, GH);
@@ -954,25 +978,60 @@
         padCtx.drawImage(smoothCanvas, 0, GH - 1, 1, 1, 0, PAD + GH, PAD, PAD);
         padCtx.drawImage(smoothCanvas, GW - 1, GH - 1, 1, 1, PAD + GW, PAD + GH, PAD, PAD);
 
-        const blurPx = (6 + prefs.blur * 14).toFixed(1);
+        // 4. Dual-Depth Progressive Blur:
+        //    - Near Layer: subtle optical softness preserving clear scene structure right off the video border!
+        //    - Far Layer: deeper ambient glow blending smoothly in toward the outer screen edges!
         const sat = prefs.vibrance.toFixed(2);
-        // Soft brightness ceiling prevents blinding snow scenes & preserves subtitle contrast
-        const bright = (0.78 + prefs.intensity * 0.24).toFixed(2);
+        const bright = (0.90 + prefs.intensity * 0.08).toFixed(2);
+        const nearPx = (1.0 + prefs.blur * 7.2).toFixed(1);
+        const farPx = (3.4 + prefs.blur * 18.0).toFixed(1);
 
-        blurCtx.save();
-        blurCtx.filter = `blur(${blurPx}px) saturate(${sat}) brightness(${bright})`;
-        blurCtx.drawImage(padCanvas, 0, 0);
-        blurCtx.restore();
+        nearBlurCtx.save();
+        nearBlurCtx.filter = `blur(${nearPx}px) saturate(${sat}) brightness(${bright})`;
+        nearBlurCtx.drawImage(padCanvas, 0, 0);
+        nearBlurCtx.restore();
 
-        // 4. Composite final clean glow onto displayCanvas with natural falloff + feathered cutout
+        farBlurCtx.save();
+        farBlurCtx.filter = `blur(${farPx}px) saturate(${(prefs.vibrance * 1.06).toFixed(2)}) brightness(${bright})`;
+        farBlurCtx.drawImage(padCanvas, 0, 0);
+        farBlurCtx.restore();
+
+        // Build progressive depth mask for Far Layer (0% at movie border -> smooth outer ambient bloom toward bezel)
+        farMaskCtx.globalCompositeOperation = "source-over";
+        farMaskCtx.clearRect(0, 0, GW, GH);
+        farMaskCtx.drawImage(farBlurCanvas, PAD, PAD, GW, GH, 0, 0, GW, GH);
+        farMaskCtx.globalCompositeOperation = "destination-in";
+        const farMaxAlpha = clamp(0.42 + prefs.blur * 0.48, 0.35, 0.90);
+        if (topPx > 1 || botPx > 1) {
+            const dGrad = farMaskCtx.createLinearGradient(0, 0, 0, GH);
+            dGrad.addColorStop(0, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
+            if (topPx > 1) dGrad.addColorStop(clamp(effTop, 0.01, 0.45), "rgba(255,255,255,0)");
+            if (botPx > 1) dGrad.addColorStop(clamp(1 - effBottom, 0.55, 0.99), "rgba(255,255,255,0)");
+            dGrad.addColorStop(1, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
+            farMaskCtx.fillStyle = dGrad;
+            farMaskCtx.fillRect(0, 0, GW, GH);
+        } else if (leftPx > 1 || rightPx > 1) {
+            const dGrad = farMaskCtx.createLinearGradient(0, 0, GW, 0);
+            dGrad.addColorStop(0, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
+            if (leftPx > 1) dGrad.addColorStop(clamp(effLeft, 0.01, 0.45), "rgba(255,255,255,0)");
+            if (rightPx > 1) dGrad.addColorStop(clamp(1 - effRight, 0.55, 0.99), "rgba(255,255,255,0)");
+            dGrad.addColorStop(1, `rgba(255,255,255,${farMaxAlpha.toFixed(3)})`);
+            farMaskCtx.fillStyle = dGrad;
+            farMaskCtx.fillRect(0, 0, GW, GH);
+        }
+        farMaskCtx.globalCompositeOperation = "source-over";
+
+        // 5. Final composite onto displayCanvas: Crisp Near Extension + Progressive Outer Glow
         displayCtx.globalCompositeOperation = "source-over";
         displayCtx.clearRect(0, 0, GW, GH);
-        displayCtx.globalAlpha = clamp(prefs.intensity * visibilityAlpha, 0, 1);
-        displayCtx.drawImage(blurCanvas, PAD, PAD, GW, GH, 0, 0, GW, GH);
+        const masterAlpha = clamp(prefs.intensity * visibilityAlpha, 0, 1);
+        displayCtx.globalAlpha = masterAlpha;
+        displayCtx.drawImage(nearBlurCanvas, PAD, PAD, GW, GH, 0, 0, GW, GH);
+        displayCtx.drawImage(farMaskCanvas, 0, 0);
         displayCtx.globalAlpha = 1;
 
-        // Subtle organic falloff radiating outward from video edge toward screen bezel
-        const outerMin = clamp(1 - prefs.falloff, 0.22, 0.95);
+        // Subtle organic cinema vignette falloff toward monitor bezel (full 100% brightness right at the video edge!)
+        const outerMin = clamp(1 - prefs.falloff, 0.30, 0.96);
         displayCtx.globalCompositeOperation = "destination-in";
         if (topPx > 1 || botPx > 1) {
             const vGrad = displayCtx.createLinearGradient(0, 0, 0, GH);
@@ -993,33 +1052,50 @@
             displayCtx.fillRect(0, 0, GW, GH);
         }
 
-        // Exact flush cutout at video boundary: 0 dark gap outside & 0 bright screen-blend halo inside video!
-        displayCtx.globalCompositeOperation = "destination-out";
-        const padOut = 12;
-        const cutLeft = effLeft > 0.002 ? effLeft * GW : -padOut;
-        const cutTop = effTop > 0.002 ? effTop * GH : -padOut;
-        const cutRight = effRight > 0.002 ? (1 - effRight) * GW : GW + padOut;
-        const cutBottom = effBottom > 0.002 ? (1 - effBottom) * GH : GH + padOut;
-        const cutW = Math.max(0, cutRight - cutLeft);
-        const cutH = Math.max(0, cutBottom - cutTop);
-
-        if (cutW > 2 && cutH > 2) {
-            displayCtx.save();
-            displayCtx.fillStyle = "#000";
-            if (!hasLetterbox && !hasPillarbox) {
-                displayCtx.shadowColor = "#000";
-                displayCtx.shadowBlur = 6.0;
+        // ZERO-SHADOW NATIVE-RESOLUTION CUTOUT:
+        // Use hardware CSS clip-path: polygon(evenodd, ...) instead of low-res canvas destination-out!
+        // Eliminates the 5-10px bilinear alpha dip that looks like a dark drop shadow separating video & glow!
+        if (hasLetterbox || hasPillarbox) {
+            const L = (effLeft * 100).toFixed(3);
+            const R = ((1 - effRight) * 100).toFixed(3);
+            const T = (effTop * 100).toFixed(3);
+            const B = ((1 - effBottom) * 100).toFixed(3);
+            const nextClip = `polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, ${L}% ${T}%, ${R}% ${T}%, ${R}% ${B}%, ${L}% ${B}%, ${L}% ${T}%)`;
+            if (lastClipPath !== nextClip) {
+                lastClipPath = nextClip;
+                canvas.style.clipPath = nextClip;
             }
-            displayCtx.fillRect(cutLeft, cutTop, cutW, cutH);
-            displayCtx.restore();
+        } else {
+            // Optional subtle outer aura on full-bleed 16:9 (no black bars)
+            if (lastClipPath !== "") {
+                lastClipPath = "";
+                canvas.style.clipPath = "";
+            }
+            displayCtx.globalCompositeOperation = "destination-out";
+            const padOut = 12;
+            const cutLeft = effLeft > 0.002 ? effLeft * GW : -padOut;
+            const cutTop = effTop > 0.002 ? effTop * GH : -padOut;
+            const cutRight = effRight > 0.002 ? (1 - effRight) * GW : GW + padOut;
+            const cutBottom = effBottom > 0.002 ? (1 - effBottom) * GH : GH + padOut;
+            const cutW = Math.max(0, cutRight - cutLeft);
+            const cutH = Math.max(0, cutBottom - cutTop);
+            if (cutW > 2 && cutH > 2) {
+                displayCtx.save();
+                displayCtx.fillStyle = "#000";
+                displayCtx.shadowColor = "#000";
+                displayCtx.shadowBlur = 10.0;
+                displayCtx.fillRect(cutLeft, cutTop, cutW, cutH);
+                displayCtx.restore();
+            }
         }
 
         // Subtle subtitle contrast cushion ONLY when a subtitle line is actively shown inside bottom bar
-        if (prefs.subtitleSafe && subActive && botPx > 3) {
+        if (prefs.subtitleSafe && subActive && botPx > 6) {
+            displayCtx.globalCompositeOperation = "destination-out";
             const cx = GW * 0.5;
             const cy = GH - botPx * 0.46;
             const rx = GW * 0.34;
-            const ry = Math.max(5, botPx * 0.52);
+            const ry = Math.max(8, botPx * 0.52);
             displayCtx.save();
             displayCtx.translate(cx, cy);
             displayCtx.scale(1, ry / rx);
@@ -1062,7 +1138,6 @@
             renderAmbientFrame(now, false);
         }
 
-        // Zero idle CPU while paused once transition finishes
         if (isPaused && Math.abs(visibilityAlpha - (visibilityAlpha > 0.5 ? 1 : 0)) < 0.02) {
             return;
         }
@@ -1139,7 +1214,7 @@
                 <button type="button" class="ag-switch${prefs.enabled ? " is-on" : ""}" data-ag-toggle="enabled" aria-label="Toggle Ambient Glow"></button>
             </div>
             <div class="ag-presets">
-                ${["subtle", "cinema", "vivid", "dreamy"]
+                ${["clear", "cinema", "vivid", "dreamy"]
                     .map(
                         (id) =>
                             `<button type="button" class="ag-preset-btn${prefs.preset === id ? " is-active" : ""}" data-ag-preset="${id}">${id[0].toUpperCase() + id.slice(1)}</button>`
@@ -1152,8 +1227,8 @@
                     <input type="range" min="20" max="100" step="1" value="${Math.round(prefs.intensity * 100)}" data-ag-slider="intensity" />
                 </div>
                 <div class="ag-slider-row">
-                    <div class="ag-slider-head"><span>Softness</span><span class="ag-slider-val" data-ag-val="blur">${pct(prefs.blur)}</span></div>
-                    <input type="range" min="15" max="100" step="1" value="${Math.round(prefs.blur * 100)}" data-ag-slider="blur" />
+                    <div class="ag-slider-head"><span>Blur</span><span class="ag-slider-val" data-ag-val="blur">${pct(prefs.blur)}</span></div>
+                    <input type="range" min="0" max="100" step="1" value="${Math.round(prefs.blur * 100)}" data-ag-slider="blur" />
                 </div>
                 <div class="ag-slider-row">
                     <div class="ag-slider-head"><span>Vibrance</span><span class="ag-slider-val" data-ag-val="vibrance">${pct(prefs.vibrance)}</span></div>
@@ -1161,7 +1236,7 @@
                 </div>
                 <div class="ag-slider-row">
                     <div class="ag-slider-head"><span>Smoothness</span><span class="ag-slider-val" data-ag-val="smoothness">${pct(prefs.smoothness)}</span></div>
-                    <input type="range" min="10" max="92" step="1" value="${Math.round(prefs.smoothness * 100)}" data-ag-slider="smoothness" />
+                    <input type="range" min="0" max="90" step="1" value="${Math.round(prefs.smoothness * 100)}" data-ag-slider="smoothness" />
                 </div>
             </div>
             <div class="ag-divider"></div>
@@ -1347,7 +1422,6 @@
 
     function scheduleButtonSync() {
         if (!alive || btnSyncRaf) return;
-        // O(1) fast-path: skip DOM queries while button is already mounted and loop state is settled
         const existingBtn = document.getElementById(BTN_ID);
         if (existingBtn && existingBtn.isConnected && (!prefs.enabled || rafId || isPaused)) {
             return;
@@ -1370,13 +1444,13 @@
                         key: "preset",
                         type: "select",
                         label: "Glow Style Preset",
-                        description: "Overall intensity, softness, vibrance, and motion smoothness of the cinema glow.",
+                        description: "Controls clarity vs softness of the ambient cinema bar extension.",
                         defaultValue: prefs.preset === "custom" ? "cinema" : prefs.preset,
                         options: [
-                            { label: "Cinema (Balanced)", value: "cinema" },
-                            { label: "Subtle (Minimal)", value: "subtle" },
-                            { label: "Vivid (Rich Ambilight)", value: "vivid" },
-                            { label: "Dreamy (Ultra-Soft)", value: "dreamy" },
+                            { label: "Clear (Crisp Extension)", value: "clear" },
+                            { label: "Cinema (Balanced Extension)", value: "cinema" },
+                            { label: "Vivid (Rich Extension)", value: "vivid" },
+                            { label: "Dreamy (Soft Diffused Glow)", value: "dreamy" },
                         ],
                     },
                     {
