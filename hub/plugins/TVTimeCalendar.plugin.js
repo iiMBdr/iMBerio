@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.3
+ * @version 3.4.4
  * @author iiMBdr
  * @default true
- * @changelog Fixed Stremio v5 localStorage library detection for Trakt sync/unwatch, fixed Detail Trakt Status popover anchoring, ensured popover host stays attached, and hardened watch-picker reliability.
+ * @changelog Fixed repeated "LibraryItemsPushedToAPI (HTTP 529)" error notifications by pacing Trakt-to-Stremio watched sync and preventing duplicate retries.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -3268,9 +3268,33 @@
     }
 
     let lastReconcileAt = 0;
+    const RECONCILE_CACHE_KEY = "tvtc_reconciled_ids_v1";
+    const RECONCILE_ID_TTL_MS = 24 * 60 * 60 * 1000;
+
+    function readReconcileCache() {
+        try {
+            const raw = localStorage.getItem(RECONCILE_CACHE_KEY);
+            const parsed = raw ? JSON.parse(raw) : {};
+            return parsed && typeof parsed === "object" ? parsed : {};
+        } catch {
+            return {};
+        }
+    }
+
+    function saveReconcileCache(map) {
+        try {
+            const now = Date.now();
+            const pruned = {};
+            for (const [k, ts] of Object.entries(map || {})) {
+                if (now - Number(ts || 0) < RECONCILE_ID_TTL_MS) pruned[k] = Number(ts);
+            }
+            localStorage.setItem(RECONCILE_CACHE_KEY, JSON.stringify(pruned));
+        } catch {}
+    }
+
     async function reconcileTraktToStremioLibrary() {
         if (!isTraktConnected()) return;
-        if (Date.now() - lastReconcileAt < 90 * 1000) return;
+        if (Date.now() - lastReconcileAt < 30 * 60 * 1000) return;
         const stremioCore = getStremioCoreTransport();
         if (!stremioCore || typeof stremioCore.getState !== "function" || typeof stremioCore.dispatch !== "function") return;
         lastReconcileAt = Date.now();
@@ -3287,27 +3311,38 @@
                 if (aired > 0 && watched >= aired) completedSeries.add(s.imdb);
             }
 
-            let synced = 0;
+            const now = Date.now();
+            const attempted = readReconcileCache();
+            const queue = [];
+
             for (const [id, item] of Object.entries(items)) {
-                if (synced >= 25) break;
+                if (queue.length >= 3) break;
                 if (!item || item.temp || item.removed || !/^tt\d+$/i.test(id)) continue;
+                if (attempted[id] && now - Number(attempted[id]) < RECONCILE_ID_TTL_MS) continue;
                 const st = item.state || {};
                 const stremioMarked =
                     item.type === "series"
                         ? Number(st.flaggedWatched || 0) >= 1
                         : Number(st.flaggedWatched || 0) >= 1 || Number(st.timesWatched || 0) >= 1;
                 if (item.type === "movie" && state.watchedMoviesSet.has(id) && !stremioMarked) {
-                    stremioCore.dispatch({
-                        action: "Ctx",
-                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
-                    });
-                    synced++;
+                    queue.push(id);
                 } else if (item.type === "series" && completedSeries.has(id) && !stremioMarked) {
-                    stremioCore.dispatch({
-                        action: "Ctx",
-                        args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
-                    });
-                    synced++;
+                    queue.push(id);
+                }
+            }
+
+            if (!queue.length) return;
+
+            for (let i = 0; i < queue.length; i++) {
+                const id = queue[i];
+                attempted[id] = Date.now();
+                saveReconcileCache(attempted);
+                stremioCore.dispatch({
+                    action: "Ctx",
+                    args: { action: "LibraryItemMarkAsWatched", args: { id, is_watched: true } },
+                });
+                if (i + 1 < queue.length) {
+                    await new Promise((r) => setTimeout(r, 1600));
                 }
             }
         } catch (err) {
