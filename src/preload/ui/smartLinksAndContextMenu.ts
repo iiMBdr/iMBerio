@@ -1325,7 +1325,7 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
     }
 
     if (card.inContinueWatching) {
-        rows.push(`<button type="button" class="imberio-ctx-item" data-ctx-act="dismiss-cw">${CTX_ICONS.hide}<span>Hide from Continue Watching</span></button>`);
+        rows.push(`<button type="button" class="imberio-ctx-item" data-ctx-act="dismiss-cw">${CTX_ICONS.hide}<span>Hide from Home</span></button>`);
     }
 
     if (hasWatchParty) {
