@@ -72,6 +72,14 @@ interface TierSummary {
     hasItem: boolean;
 }
 
+interface FriendSummary {
+    pub: string;
+    name: string;
+    username: string;
+    avatar: string;
+    online: boolean;
+}
+
 interface PosterContextCard {
     type: "movie" | "series";
     id: string;
@@ -324,6 +332,50 @@ function ensureContextMenuStyles(): void {
             background: rgba(244, 63, 94, 0.18);
             border-color: rgba(251, 113, 133, 0.35);
             color: #fecdd3;
+        }
+        #${SUBMENU_ID} .imberio-friend-av {
+            position: relative;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+            font-weight: 800;
+            color: #fff;
+            background: rgba(123, 91, 245, 0.36);
+            overflow: visible;
+        }
+        #${SUBMENU_ID} .imberio-friend-av img {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            object-fit: cover;
+        }
+        #${SUBMENU_ID} .imberio-friend-dot {
+            position: absolute;
+            right: -1px;
+            bottom: -1px;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #22c55e;
+            border: 1.5px solid #141226;
+        }
+        #${SUBMENU_ID} .imberio-tier-row.is-sent {
+            background: rgba(34, 197, 94, 0.16);
+            border-color: rgba(74, 222, 128, 0.35);
+            color: #dcfce7;
+        }
+        #${SUBMENU_ID} .imberio-friend-sent {
+            font-size: 11px;
+            font-weight: 700;
+            color: #86efac;
+            flex-shrink: 0;
         }
         #${SUBMENU_ID} .imberio-tier-badge {
             width: 22px;
@@ -719,7 +771,7 @@ async function queryLibraryStatus(
     id: string,
     imdbId: string | null,
     type: "movie" | "series"
-): Promise<CoreLibraryStatus & { traktConnected: boolean; hasTierBridge: boolean; tiers: TierSummary[] }> {
+): Promise<CoreLibraryStatus & { traktConnected: boolean; hasTierBridge: boolean; tiers: TierSummary[]; hasChatBridge: boolean; friends: FriendSummary[] }> {
     const localItem = readLocalStremioLibraryItem(id);
     const localExists = Boolean(localItem && !localItem.removed);
     const localInLib = Boolean(localItem && !localItem.temp && !localItem.removed);
@@ -758,7 +810,7 @@ async function queryLibraryStatus(
                   })()`,
                   2500
               ).catch(() => null) as Promise<Partial<CoreLibraryStatus> | null>),
-        evalMainWorld<{ traktConnected: boolean; traktWatched: boolean; hasTierBridge: boolean; tiers: TierSummary[] }>(
+        evalMainWorld<{ traktConnected: boolean; traktWatched: boolean; hasTierBridge: boolean; tiers: TierSummary[]; hasChatBridge: boolean; friends: FriendSummary[] }>(
             `(() => {
                 const tp = window.TVTimeCalendarTraktDatePicker;
                 const traktConnected = Boolean(tp && typeof tp.isConnected === 'function' && tp.isConnected());
@@ -766,7 +818,10 @@ async function queryLibraryStatus(
                 const tb = window.TVTimeCalendarTierBridge;
                 const hasTierBridge = Boolean(tb && typeof tb.getTiersForTitle === 'function');
                 const tiers = hasTierBridge ? tb.getTiersForTitle(${JSON.stringify(imdbId || "")}, ${JSON.stringify(type)}) : [];
-                return { traktConnected, traktWatched, hasTierBridge, tiers };
+                const cb = window.StremioSyncChatBridge;
+                const hasChatBridge = Boolean(cb && typeof cb.getFriends === 'function' && typeof cb.sendMediaCard === 'function');
+                const friends = hasChatBridge ? cb.getFriends() : [];
+                return { traktConnected, traktWatched, hasTierBridge, tiers, hasChatBridge, friends };
             })()`
         ),
     ]);
@@ -778,6 +833,8 @@ async function queryLibraryStatus(
         traktConnected: Boolean(pluginRes?.traktConnected),
         hasTierBridge: Boolean(pluginRes?.hasTierBridge),
         tiers: Array.isArray(pluginRes?.tiers) ? pluginRes.tiers : [],
+        hasChatBridge: Boolean(pluginRes?.hasChatBridge),
+        friends: Array.isArray(pluginRes?.friends) ? pluginRes.friends : [],
     };
 }
 
@@ -951,6 +1008,7 @@ const CTX_ICONS = {
     copy: `<svg class="imberio-ctx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     ext: `<svg class="imberio-ctx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
     party: `<svg class="imberio-ctx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+    send: `<svg class="imberio-ctx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
     tier: `<svg class="imberio-ctx-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
 };
 
@@ -1118,6 +1176,125 @@ function openTierSubmenu(
     positionSubmenu();
 }
 
+function openSendFriendSubmenu(
+    card: PosterContextCard,
+    friends: FriendSummary[],
+    mainMenu: HTMLElement,
+    triggerBtn: HTMLElement
+): void {
+    closeTierSubmenu();
+    triggerBtn.classList.add("is-sub-open");
+
+    const sub = document.createElement("div");
+    sub.id = SUBMENU_ID;
+    sub.setAttribute("data-sub-kind", "send");
+    sub.setAttribute("role", "menu");
+    const sentPubs = new Set<string>();
+
+    const renderBody = () => {
+        const prevScroll = sub.scrollTop;
+        if (!friends.length) {
+            sub.innerHTML = `
+                <div class="imberio-tier-hd">Send to Friend</div>
+                <div class="imberio-tier-empty">No added friends yet. Add friends in Watch Party.</div>
+            `;
+            return;
+        }
+        const itemsHtml = friends
+            .map((f) => {
+                const isSent = sentPubs.has(f.pub);
+                const init = (f.name || f.username || "?")[0].toUpperCase();
+                return `
+                    <button type="button" class="imberio-tier-row ${isSent ? "is-sent" : ""}" data-send-pub="${escapeHtml(f.pub)}">
+                        <span class="imberio-friend-av">${escapeHtml(init)}${f.avatar ? `<img src="${escapeHtml(f.avatar)}" alt="">` : ""}${f.online ? `<span class="imberio-friend-dot"></span>` : ""}</span>
+                        <span class="imberio-tier-meta">
+                            <span class="imberio-tier-name">${escapeHtml(f.name)}</span>
+                            <span class="imberio-tier-count">${f.online ? "Active now" : f.username ? `@${escapeHtml(f.username)}` : "Offline"}</span>
+                        </span>
+                        ${isSent ? `<span class="imberio-friend-sent">Sent ✓</span>` : ""}
+                    </button>
+                `;
+            })
+            .join("");
+        sub.innerHTML = `<div class="imberio-tier-hd">Send to Friend</div>${itemsHtml}`;
+        if (prevScroll > 0) sub.scrollTop = prevScroll;
+    };
+
+    const positionSubmenu = () => {
+        const mainRect = mainMenu.getBoundingClientRect();
+        const trigRect = triggerBtn.getBoundingClientRect();
+        const sw = sub.offsetWidth || sub.getBoundingClientRect().width || 240;
+        const sh = sub.offsetHeight || sub.getBoundingClientRect().height || 200;
+        const pad = 10;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let left = mainRect.right + 6;
+        if (left + sw + pad > vw) {
+            left = mainRect.left - sw - 6;
+        }
+        left = Math.max(pad, Math.min(vw - sw - pad, left));
+        let top = trigRect.top - 6;
+        top = Math.max(pad, Math.min(vh - sh - pad, top));
+        sub.style.left = `${Math.round(left)}px`;
+        sub.style.top = `${Math.round(top)}px`;
+    };
+
+    sub.addEventListener("mouseenter", () => {
+        if (submenuCloseTimer !== null) {
+            window.clearTimeout(submenuCloseTimer);
+            submenuCloseTimer = null;
+        }
+    });
+    sub.addEventListener("mouseleave", () => {
+        if (submenuCloseTimer !== null) window.clearTimeout(submenuCloseTimer);
+        submenuCloseTimer = window.setTimeout(() => closeTierSubmenu(), 160);
+    });
+
+    sub.addEventListener("click", (ev) => {
+        const el = toElement(ev.target);
+        if (!el) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+
+        const row = el.closest<HTMLButtonElement>("[data-send-pub]");
+        if (!row) return;
+        const pub = row.getAttribute("data-send-pub") || "";
+        const target = friends.find((f) => f.pub === pub);
+        if (!target || sentPubs.has(pub)) return;
+
+        const imdb = card.imdbId || "";
+        const mediaPayload = {
+            type: card.type,
+            id: card.id,
+            imdb,
+            title: card.title,
+            poster: card.poster || (imdb ? `https://images.metahub.space/poster/small/${imdb}/img` : ""),
+            backdrop: imdb ? `https://images.metahub.space/background/large/${imdb}/img` : "",
+        };
+
+        void evalMainWorld<{ ok: boolean; friendName?: string; error?: string }>(
+            `(() => {
+                const cb = window.StremioSyncChatBridge;
+                if (!cb || typeof cb.sendMediaCard !== 'function') return { ok: false, error: 'Watch Party chat unavailable' };
+                return cb.sendMediaCard(${JSON.stringify(pub)}, ${JSON.stringify(mediaPayload)});
+            })()`
+        ).then((res) => {
+            if (!res || !res.ok) {
+                void Helpers.createToast("imberioCtxToast", "Send Failed", res?.error || "Could not send to friend", "fail", 2200);
+                return;
+            }
+            sentPubs.add(pub);
+            renderBody();
+            void Helpers.createToast("imberioCtxToast", `Sent to ${res.friendName || target.name}`, card.title, "success", 2100);
+        });
+    });
+
+    renderBody();
+    document.body.appendChild(sub);
+    positionSubmenu();
+}
+
 async function openPosterContextMenu(card: PosterContextCard, clientX: number, clientY: number): Promise<void> {
     closePosterContextMenu();
     const seq = ++menuOpenSeq;
@@ -1146,6 +1323,12 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
         );
     }
 
+    if (status.hasChatBridge) {
+        rows.push(
+            `<button type="button" class="imberio-ctx-item" data-ctx-act="open-send">${CTX_ICONS.send}<span class="imberio-ctx-grow">Send</span><span class="imberio-ctx-chev">›</span></button>`
+        );
+    }
+
     if (card.inContinueWatching) {
         rows.push(`<button type="button" class="imberio-ctx-item is-danger" data-ctx-act="dismiss-cw">${CTX_ICONS.hide}<span>Hide from Continue Watching</span></button>`);
     }
@@ -1168,7 +1351,8 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
                 window.clearTimeout(submenuCloseTimer);
                 submenuCloseTimer = null;
             }
-            if (!document.getElementById(SUBMENU_ID)) {
+            const cur = document.getElementById(SUBMENU_ID);
+            if (!cur || cur.getAttribute("data-sub-kind") === "send") {
                 openTierSubmenu(card, status.tiers, menu, tierTrigger);
             }
         });
@@ -1177,9 +1361,26 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
             submenuCloseTimer = window.setTimeout(() => closeTierSubmenu(), 160);
         });
     }
+    const sendTrigger = menu.querySelector<HTMLButtonElement>('[data-ctx-act="open-send"]');
+    if (sendTrigger) {
+        sendTrigger.addEventListener("mouseenter", () => {
+            if (submenuCloseTimer !== null) {
+                window.clearTimeout(submenuCloseTimer);
+                submenuCloseTimer = null;
+            }
+            const cur = document.getElementById(SUBMENU_ID);
+            if (!cur || cur.getAttribute("data-sub-kind") !== "send") {
+                openSendFriendSubmenu(card, status.friends, menu, sendTrigger);
+            }
+        });
+        sendTrigger.addEventListener("mouseleave", () => {
+            if (submenuCloseTimer !== null) window.clearTimeout(submenuCloseTimer);
+            submenuCloseTimer = window.setTimeout(() => closeTierSubmenu(), 160);
+        });
+    }
     menu.addEventListener("mouseenter", (ev) => {
         const el = toElement(ev.target);
-        if (el?.closest('[data-ctx-act="open-tiers"]')) return;
+        if (el?.closest('[data-ctx-act="open-tiers"]') || el?.closest('[data-ctx-act="open-send"]')) return;
         if (el?.closest(".imberio-ctx-item") && document.getElementById(SUBMENU_ID)) {
             if (submenuCloseTimer === null) {
                 submenuCloseTimer = window.setTimeout(() => closeTierSubmenu(), 140);
@@ -1198,8 +1399,15 @@ async function openPosterContextMenu(card: PosterContextCard, clientX: number, c
         ev.stopImmediatePropagation();
         const act = btn.getAttribute("data-ctx-act");
         if (act === "open-tiers") {
-            if (document.getElementById(SUBMENU_ID)) closeTierSubmenu();
+            const cur = document.getElementById(SUBMENU_ID);
+            if (cur && cur.getAttribute("data-sub-kind") !== "send") closeTierSubmenu();
             else openTierSubmenu(card, status.tiers, menu, btn);
+            return;
+        }
+        if (act === "open-send") {
+            const cur = document.getElementById(SUBMENU_ID);
+            if (cur && cur.getAttribute("data-sub-kind") === "send") closeTierSubmenu();
+            else openSendFriendSubmenu(card, status.friends, menu, btn);
             return;
         }
         closePosterContextMenu();

@@ -1,11 +1,11 @@
 /**
  * @name StremioSync
- * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
+ * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.2.0
+ * @version 2.3.0
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Redesigned Watch Party invite notifications with full-bleed movie and series artwork, a smooth self-filling Join button timer, and clean slide-out transitions.
+ * @changelog Merged Create & Join into a unified Party tab, added E2E-encrypted Friend Chat with seamless inbox rows and friend-row chat icons, added clickable Cinematic Banner movie/show embeds (paste URL or right-click Send to Friend), and added auto-expiring v2.2.0 invite cards inside chat.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -5878,11 +5878,15 @@
       render();
     }
     function leave(silent) {
+      const leavingCode = roomCode();
       const snap = nl && S.session && S.session.code ? nl.snapshot() : null;
       if (snap && snap.rememberHost) {
         snap.savedAt = Date.now();
         keepHosted(S.session.code, snap);
         if (silent) save();
+      }
+      if (leavingCode && typeof Friends === "object" && Friends && typeof Friends.expireOutgoingInvitesForRoom === "function") {
+        Friends.expireOutgoingInvitesForRoom(leavingCode, silent ? "Host opened another lobby" : "Lobby closed");
       }
       if (!silent) {
         settings.active = null;
@@ -9277,6 +9281,77 @@ ${SERVERS_CSS}
 .ss-dd-opt{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.84);font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background-color .13s,color .13s;outline:none}
 .ss-dd-opt:hover{background:rgba(255,255,255,.08);color:#fff}
 .ss-dd-opt.on{background:rgba(123,91,245,.26);color:#ede9fe}
+.fr-row.fr-clean .fr-btn.chat-ic{position:relative;width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06);border:1px solid transparent;color:rgba(255,255,255,.72);transition:background-color .15s,color .15s,border-color .15s}
+.fr-row.fr-clean .fr-btn.chat-ic:hover{background:rgba(123,91,245,.24);border-color:rgba(167,139,250,.45);color:#fff;opacity:1}
+.fr-row.fr-clean .fr-btn.chat-ic svg{width:14px;height:14px;display:block;pointer-events:none}
+.fr-chat-dot{position:absolute;top:-1px;right:-1px;width:8px;height:8px;border-radius:50%;background:var(--ss-accent,#7b5bf5);box-shadow:0 0 0 2px var(--ss-modal,#141320)}
+/* 1B Stacked Dual Party Tab */
+.ss-party-card{padding:13px;border-radius:16px;background:linear-gradient(135deg,rgba(123,91,245,.16),rgba(123,91,245,.05));border:1px solid rgba(167,139,250,.28)}
+.ss-party-card-hd{font-size:13px;font-weight:800;color:#fff;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between}
+.ss-party-card .btn{margin-top:12px}
+.ss-party-or{display:flex;align-items:center;gap:10px;margin:14px 0 12px;font-size:10.5px;font-weight:800;letter-spacing:.08em;color:rgba(255,255,255,.36);text-transform:uppercase}
+.ss-party-or::before,.ss-party-or::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.09)}
+.ss-party-join-card{padding:13px;border-radius:16px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08)}
+.ss-party-join-card .btn{margin-top:10px}
+/* 2A Seamless Chat Inbox & Slide-In Thread */
+.ss-chat-empty{padding:24px 12px;text-align:center;color:var(--ss-dim);font-size:12.5px;line-height:1.5}
+.ss-chat-row-time{font-size:10.5px;color:rgba(255,255,255,.42);flex:none;font-variant-numeric:tabular-nums}
+.ss-chat-row-prev{font-size:11.5px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.ss-chat-row-prev.live{color:#86efac;font-weight:600}
+.ss-chat-row-prev.unread{color:#e9e4ff;font-weight:600}
+.ss-chat-unread-dot{width:8px;height:8px;border-radius:50%;background:var(--ss-accent,#7b5bf5);flex:none;box-shadow:0 0 8px rgba(123,91,245,.65)}
+.ss-chat-thread{display:flex;flex-direction:column;height:390px;margin:0 -6px}
+.ss-chat-hd{display:flex;align-items:center;gap:8px;padding:0 6px 10px;border-bottom:1px solid rgba(255,255,255,.08);flex:none}
+.ss-chat-back{width:28px;height:28px;border-radius:50%;border:0;background:rgba(255,255,255,.07);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s}
+.ss-chat-back:hover{background:rgba(255,255,255,.15)}
+.ss-chat-hd-info{flex:1;min-width:0}
+.ss-chat-hd-name{font-size:13.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-chat-hd-sub{font-size:11px;color:var(--ss-dim)}
+.ss-chat-msgs{flex:1;min-height:0;overflow-y:auto;padding:10px 6px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin}
+.ss-msg-wrap{display:flex;flex-direction:column;max-width:88%}
+.ss-msg-wrap.me{align-self:flex-end;align-items:flex-end}
+.ss-msg-wrap.them{align-self:flex-start;align-items:flex-start}
+.ss-msg-wrap.card-msg{width:100%;max-width:100%}
+.ss-msg-bub{padding:8px 12px;border-radius:16px;font-size:12.5px;line-height:1.4;word-break:break-word;white-space:pre-wrap}
+.ss-msg-wrap.me .ss-msg-bub{background:var(--ss-accent,#7b5bf5);color:#fff;border-bottom-right-radius:5px}
+.ss-msg-wrap.them .ss-msg-bub{background:rgba(255,255,255,.08);color:var(--ss-fg);border-bottom-left-radius:5px}
+.ss-msg-ts{font-size:10px;color:rgba(255,255,255,.38);margin-top:3px;padding:0 4px}
+/* 3B Cinematic Banner Movie/Show Embed Card */
+.ss-media-card{position:relative;width:100%;border-radius:16px;overflow:hidden;border:1px solid rgba(196,181,253,.28);background:#151226;cursor:pointer;text-align:left;padding:0;color:#fff;font-family:inherit;display:block;transition:transform .14s ease,border-color .16s ease,box-shadow .16s ease}
+.ss-media-card:hover{transform:translateY(-1px);border-color:rgba(196,181,253,.62);box-shadow:0 10px 26px rgba(0,0,0,.48)}
+.ss-media-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.42;filter:blur(1.5px) saturate(1.2);transform:scale(1.06);pointer-events:none}
+.ss-media-scrim{position:absolute;inset:0;background:linear-gradient(135deg,rgba(16,13,32,.92) 0%,rgba(28,20,58,.72) 55%,rgba(16,13,32,.88) 100%);pointer-events:none}
+.ss-media-body{position:relative;z-index:2;padding:11px;display:flex;flex-direction:column;gap:9px}
+.ss-media-top{display:flex;align-items:center;gap:10px;min-width:0}
+.ss-media-poster{width:40px;height:58px;border-radius:7px;object-fit:cover;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);flex:none}
+.ss-media-meta{flex:1;min-width:0}
+.ss-media-title{font-size:13.5px;font-weight:800;color:#fff;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-media-sub{font-size:11px;color:rgba(255,255,255,.76);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-media-open{width:100%;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,.15);backdrop-filter:blur(8px);text-align:center;font-size:11.5px;font-weight:700;color:#fff;transition:background .15s}
+.ss-media-card:hover .ss-media-open{background:var(--ss-accent,#7b5bf5)}
+/* 4A In-Chat Invite Card (reuses .fr-inv3a + dimmed expired state) */
+.ss-chat-inv{width:100%;border-radius:18px;overflow:hidden;background:#100d20;border:1px solid rgba(196,181,253,.26);box-shadow:0 10px 26px rgba(0,0,0,.48)}
+.ss-chat-inv .fr-inv3a-hero{height:126px}
+.ss-chat-inv .fr-inv3a-title{font-size:16.5px}
+.ss-chat-inv .fr-inv3a-acts{padding:8px 12px 12px}
+.ss-chat-inv .fr-inv3a-join{height:36px;font-size:12.5px}
+.ss-chat-inv .fr-inv3a-close{width:36px;height:36px}
+.ss-chat-inv .fr-inv3a-fill{transform:scaleX(1)}
+.ss-chat-inv.is-expired{opacity:.62;filter:grayscale(.85);border-color:rgba(255,255,255,.1);box-shadow:none}
+.ss-chat-inv.is-expired .fr-inv3a-hero{height:106px}
+.ss-chat-inv-expired-btn{width:100%;height:34px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.06);color:rgba(255,255,255,.48);font-size:11.5px;font-weight:700;display:grid;place-items:center}
+/* Chat Composer + Paste-to-Embed Bar */
+.ss-chat-paste-bar{margin:6px 6px 0;padding:7px 9px;border-radius:12px;background:rgba(123,91,245,.16);border:1px solid rgba(167,139,250,.38);display:flex;align-items:center;gap:8px;flex:none}
+.ss-chat-paste-thumb{width:28px;height:40px;border-radius:5px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
+.ss-chat-paste-info{flex:1;min-width:0}
+.ss-chat-paste-kicker{font-size:9.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#c4b5fd}
+.ss-chat-paste-title{font-size:12px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-chat-paste-x{width:22px;height:22px;border-radius:50%;border:0;background:rgba(255,255,255,.1);color:#fff;font-size:11px;cursor:pointer;flex:none;display:grid;place-items:center}
+.ss-chat-compose{display:flex;align-items:center;gap:6px;padding:8px 6px 2px;border-top:1px solid rgba(255,255,255,.08);flex:none}
+.ss-chat-compose input{flex:1;min-width:0;height:36px;padding:0 13px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);font-size:12.5px}
+.ss-chat-compose input:focus{border-color:var(--ss-accent)}
+.ss-chat-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--ss-accent,#7b5bf5);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:filter .14s}
+.ss-chat-send:hover{filter:brightness(1.14)}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
     const Friends = (function() {
@@ -9318,6 +9393,340 @@ ${SERVERS_CSS}
       const lastStoredCalPushAt = new Map(); // pub -> ms
       let storedCalPushTimer = null;
       let storedCalInFlight = false;
+
+      // ---- E2E Friend Chat, 3B Movie/Show Embeds & 4A Expiring Chat Invites ----
+      const CHAT_STORAGE_KEY = "stremiosync_chat_v1";
+      const MAX_CHAT_PER_FRIEND = 80;
+      let activeChatPub = "";
+      let pendingChatEmbed = null; // { type, id, imdb, title, year, rating, poster, backdrop }
+      let chatDraftText = "";
+      const sentRoomInvites = new Map(); // roomCode -> Set<pub>
+      const mediaMetaCache = new Map(); // "type:id" -> resolved meta
+      let chatStore = (() => {
+        try {
+          const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && typeof parsed === "object" && parsed.threads && typeof parsed.threads === "object") {
+            return {
+              threads: parsed.threads,
+              unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {}
+            };
+          }
+        } catch {}
+        return { threads: {}, unread: {} };
+      })();
+
+      function saveChatStore() {
+        try {
+          localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatStore));
+        } catch {}
+      }
+
+      function getThread(pub) {
+        if (!pub) return [];
+        if (!Array.isArray(chatStore.threads[pub])) chatStore.threads[pub] = [];
+        return chatStore.threads[pub];
+      }
+
+      function appendChatMsg(pub, msgObj, isIncoming) {
+        if (!pub || !msgObj || !msgObj.id) return false;
+        const list = getThread(pub);
+        if (list.some((m) => m && m.id === msgObj.id)) return false;
+        list.push(msgObj);
+        list.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        if (list.length > MAX_CHAT_PER_FRIEND) {
+          list.splice(0, list.length - MAX_CHAT_PER_FRIEND);
+        }
+        if (isIncoming) {
+          const viewingThisThread = S.open && settings.tab === "chat" && activeChatPub === pub;
+          if (!viewingThisThread) {
+            chatStore.unread[pub] = (Number(chatStore.unread[pub]) || 0) + 1;
+          }
+        }
+        saveChatStore();
+        return true;
+      }
+
+      function markChatRead(pub) {
+        if (!pub) return;
+        if (chatStore.unread[pub]) {
+          delete chatStore.unread[pub];
+          saveChatStore();
+        }
+      }
+
+      function unreadChatFor(pub) {
+        return Number(chatStore.unread[pub]) || 0;
+      }
+
+      function unreadChatCount() {
+        let sum = 0;
+        for (const pub of Object.keys(chatStore.unread)) {
+          if (settings.friends.some((f) => f.pub === pub && f.status === "friend")) {
+            sum += Number(chatStore.unread[pub]) || 0;
+          }
+        }
+        return sum;
+      }
+
+      function formatRelTime(ts) {
+        const diff = Math.max(0, Date.now() - (Number(ts) || 0));
+        if (diff < 60e3) return "now";
+        if (diff < 3600e3) return Math.floor(diff / 60e3) + "m";
+        if (diff < 86400e3) return Math.floor(diff / 3600e3) + "h";
+        return Math.floor(diff / 86400e3) + "d";
+      }
+
+      function parseMediaUrlForChat(rawText) {
+        const s = String(rawText || "").trim();
+        if (!s) return null;
+        // Stremio detail URL or deep link: web.stremio.com/#/detail/movie/tt1234567 or stremio:///detail/series/tt1234567
+        const mStremio = s.match(/(?:stremio:\/\/\/|#\/)detail\/(movie|series)\/([^/?#\s]+)/i);
+        if (mStremio) {
+          const type = mStremio[1].toLowerCase();
+          const id = decodeURIComponent(mStremio[2]);
+          const imdbMatch = id.match(/(tt\d{6,10})/i);
+          const imdb = imdbMatch ? imdbMatch[1].toLowerCase() : "";
+          return {
+            type,
+            id,
+            imdb,
+            title: imdb || id,
+            year: "",
+            rating: "",
+            poster: imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : "",
+            backdrop: imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : ""
+          };
+        }
+        // IMDb URL or bare tt1234567
+        const mImdb = s.match(/(?:imdb\.com\/title\/|\b)(tt\d{6,10})\b/i);
+        if (mImdb) {
+          const imdb = mImdb[1].toLowerCase();
+          return {
+            type: "movie",
+            id: imdb,
+            imdb,
+            title: imdb,
+            year: "",
+            rating: "",
+            poster: "https://images.metahub.space/poster/small/" + imdb + "/img",
+            backdrop: "https://images.metahub.space/background/large/" + imdb + "/img"
+          };
+        }
+        // TMDb URL: themoviedb.org/(movie|tv)/12345-slug
+        const mTmdb = s.match(/themoviedb\.org\/(movie|tv)\/(\d+)(?:-([a-z0-9-]+))?/i);
+        if (mTmdb) {
+          const type = mTmdb[1].toLowerCase() === "tv" ? "series" : "movie";
+          const slug = (mTmdb[3] || "").replace(/-/g, " ").trim();
+          return { type, id: "tmdb:" + mTmdb[2], imdb: "", title: slug || (type === "series" ? "TV Series" : "Movie"), year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
+        }
+        // Trakt or Letterboxd URL
+        const mTrakt = s.match(/trakt\.tv\/(movies|shows)\/([a-z0-9-]+)/i);
+        if (mTrakt) {
+          const type = mTrakt[1].toLowerCase() === "shows" ? "series" : "movie";
+          const slug = mTrakt[2].replace(/-\d{4}$/, "").replace(/-/g, " ").trim();
+          return { type, id: "", imdb: "", title: slug || "Title", year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
+        }
+        const mLb = s.match(/letterboxd\.com\/film\/([a-z0-9-]+)/i);
+        if (mLb) {
+          const slug = mLb[1].replace(/-/g, " ").trim();
+          return { type: "movie", id: "", imdb: "", title: slug || "Movie", year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
+        }
+        return null;
+      }
+
+      async function hydrateMediaMeta(media) {
+        if (!media || typeof media !== "object") return media;
+        const key = (media.type || "movie") + ":" + (media.imdb || media.id || media.searchQuery || media.title || "");
+        const cached = mediaMetaCache.get(key);
+        if (cached) {
+          Object.assign(media, cached);
+          return media;
+        }
+        try {
+          if (media.imdb && /^tt\d{6,10}$/i.test(media.imdb)) {
+            const order = media.type === "series" ? ["series", "movie"] : ["movie", "series"];
+            for (const kind of order) {
+              const r = await fetch("https://v3-cinemeta.strem.io/meta/" + kind + "/" + encodeURIComponent(media.imdb) + ".json");
+              if (!r.ok) continue;
+              const j = await r.json();
+              const m = j && j.meta;
+              if (m && m.name) {
+                const resolved = {
+                  type: kind,
+                  id: media.imdb,
+                  imdb: media.imdb,
+                  title: String(m.name).slice(0, 100),
+                  year: String(m.releaseInfo || m.year || "").slice(0, 16),
+                  rating: m.imdbRating ? String(m.imdbRating).slice(0, 6) : "",
+                  poster: (typeof m.poster === "string" && /^https:\/\//i.test(m.poster)) ? m.poster : "https://images.metahub.space/poster/small/" + media.imdb + "/img",
+                  backdrop: (typeof m.background === "string" && /^https:\/\//i.test(m.background)) ? m.background : "https://images.metahub.space/background/large/" + media.imdb + "/img"
+                };
+                mediaMetaCache.set(key, resolved);
+                Object.assign(media, resolved);
+                return media;
+              }
+            }
+          } else if (media.searchQuery) {
+            const kind = media.type === "series" ? "series" : "movie";
+            const r = await fetch("https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + encodeURIComponent(media.searchQuery) + ".json");
+            if (r.ok) {
+              const j = await r.json();
+              const first = j && Array.isArray(j.metas) ? j.metas[0] : null;
+              if (first && first.id) {
+                const imdb = /^tt\d+$/i.test(first.id) ? first.id : "";
+                const resolved = {
+                  type: kind,
+                  id: first.id,
+                  imdb,
+                  title: String(first.name || media.title || first.id).slice(0, 100),
+                  year: String(first.releaseInfo || first.year || "").slice(0, 16),
+                  rating: first.imdbRating ? String(first.imdbRating).slice(0, 6) : "",
+                  poster: (typeof first.poster === "string" && /^https:\/\//i.test(first.poster)) ? first.poster : (imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : ""),
+                  backdrop: (typeof first.background === "string" && /^https:\/\//i.test(first.background)) ? first.background : (imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : "")
+                };
+                mediaMetaCache.set(key, resolved);
+                Object.assign(media, resolved);
+                return media;
+              }
+            }
+          }
+        } catch {}
+        return media;
+      }
+
+      function expireInvitesInChat(pub, matchFn, reason) {
+        const list = getThread(pub);
+        let changed = false;
+        for (const m of list) {
+          if (m && m.kind === "invite" && !m.expired && matchFn(m)) {
+            m.expired = true;
+            m.expiredReason = reason || "Lobby ended";
+            changed = true;
+          }
+        }
+        if (changed) {
+          saveChatStore();
+          renderSoon();
+        }
+        return changed;
+      }
+
+      function expireOutgoingInvitesForRoom(code, reason) {
+        if (!code) return;
+        const cleanCode = String(code).trim();
+        const invitedPubs = sentRoomInvites.get(cleanCode);
+        if (invitedPubs) {
+          for (const pub of invitedPubs) {
+            sendDirect(pub, { t: "room_invite_expire", roomCode: cleanCode, reason: reason || "Lobby ended" }, "ss-invexp-" + cleanCode.slice(0, 8));
+            expireInvitesInChat(pub, (m) => m.fromMe && (!m.roomCode || m.roomCode === cleanCode), reason || "Lobby ended");
+          }
+          sentRoomInvites.delete(cleanCode);
+        } else {
+          // Also expire any local outgoing live invite matching this roomCode
+          for (const pub of Object.keys(chatStore.threads)) {
+            expireInvitesInChat(pub, (m) => m.fromMe && m.roomCode === cleanCode, reason || "Lobby ended");
+          }
+        }
+      }
+
+      function sendChatMessage(pub, rawText, explicitMedia) {
+        const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
+        if (!f) return { ok: false, error: "Friend not found" };
+        let text = String(rawText || "").trim();
+        let media = explicitMedia ? Object.assign({}, explicitMedia) : (pendingChatEmbed ? Object.assign({}, pendingChatEmbed) : null);
+        if (!media && text) {
+          const parsed = parseMediaUrlForChat(text);
+          if (parsed) {
+            media = parsed;
+            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^tt\d{6,10}$/i.test(text)) {
+              text = "";
+            }
+          }
+        }
+        if (!text && !media) return { ok: false, error: "Empty message" };
+        const msgId = "dm_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+        const now = Date.now();
+        const entry = {
+          id: msgId,
+          kind: media ? "media" : "text",
+          fromMe: true,
+          text: text.slice(0, 1000),
+          media: media || null,
+          ts: now
+        };
+        appendChatMsg(pub, entry, false);
+        pendingChatEmbed = null;
+        chatDraftText = "";
+        renderSoon();
+
+        const finalizeAndSend = async () => {
+          if (entry.media && (!entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
+            await hydrateMediaMeta(entry.media);
+            saveChatStore();
+            renderSoon();
+          }
+          const prof = myProfilePayload();
+          sendDirect(pub, {
+            t: "chat_msg",
+            id: entry.id,
+            text: entry.text,
+            media: entry.media ? {
+              type: entry.media.type || "movie",
+              id: entry.media.id || entry.media.imdb || "",
+              imdb: entry.media.imdb || "",
+              title: String(entry.media.title || "").slice(0, 100),
+              year: String(entry.media.year || "").slice(0, 16),
+              rating: String(entry.media.rating || "").slice(0, 6),
+              poster: entry.media.poster || "",
+              backdrop: entry.media.backdrop || ""
+            } : null,
+            ts: entry.ts,
+            username: prof.username,
+            name: prof.name,
+            avatar: prof.avatar
+          }, "ss-dm-" + entry.id);
+        };
+        void finalizeAndSend();
+        return { ok: true, id: msgId, friendName: displayLabel(f) };
+      }
+
+      function openChatWith(pub) {
+        if (!pub) return;
+        activeChatPub = pub;
+        pendingChatEmbed = null;
+        chatDraftText = "";
+        markChatRead(pub);
+        settings.tab = "chat";
+        save();
+        if (!S.open) toggle();
+        lastView = "";
+        render();
+      }
+
+      function closeChatThread() {
+        activeChatPub = "";
+        pendingChatEmbed = null;
+        chatDraftText = "";
+        lastView = "";
+        render();
+      }
+
+      function setPendingChatEmbedFromText(raw) {
+        const parsed = parseMediaUrlForChat(raw);
+        if (!parsed) return false;
+        pendingChatEmbed = parsed;
+        renderSoon();
+        void hydrateMediaMeta(parsed).then(() => {
+          if (pendingChatEmbed === parsed) renderSoon();
+        });
+        return true;
+      }
+
+      function clearPendingChatEmbed() {
+        pendingChatEmbed = null;
+        renderSoon();
+      }
       const searchSubs = new Map(); // subId -> { query, results: Map<pub, entry>, doneCount, total }
       let searchState = { query: "", loading: false, results: [], error: "" };
       let editingUsername = false;
@@ -10229,7 +10638,75 @@ ${SERVERS_CSS}
 
         if (msg.t === "offline") {
           if (isStored || !existing || existing.status !== "friend") return;
-          if (online.delete(from)) renderSoon();
+          for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
+          expireInvitesInChat(from, (m) => !m.fromMe, "Host went offline");
+          if (online.delete(from)) {
+            renderPopups();
+            renderSoon();
+          }
+          return;
+        }
+
+        if (msg.t === "chat_msg") {
+          if (!existing || existing.status !== "friend") return;
+          const msgId = String(msg.id || ev.id.slice(0, 16));
+          const safeText = typeof msg.text === "string" ? msg.text.slice(0, 1000) : "";
+          let safeMedia = null;
+          if (msg.media && typeof msg.media === "object") {
+            const mt = msg.media.type === "series" ? "series" : "movie";
+            const mid = String(msg.media.id || msg.media.imdb || "").slice(0, 80);
+            const mimdb = typeof msg.media.imdb === "string" && /^tt\d{6,10}$/i.test(msg.media.imdb) ? msg.media.imdb.toLowerCase() : "";
+            const mp = typeof msg.media.poster === "string" && /^https:\/\//i.test(msg.media.poster) ? msg.media.poster.slice(0, 300) : (mimdb ? "https://images.metahub.space/poster/small/" + mimdb + "/img" : "");
+            const mb = typeof msg.media.backdrop === "string" && /^https:\/\//i.test(msg.media.backdrop) ? msg.media.backdrop.slice(0, 300) : (mimdb ? "https://images.metahub.space/background/large/" + mimdb + "/img" : "");
+            if (mid || mimdb || msg.media.title) {
+              safeMedia = {
+                type: mt,
+                id: mid || mimdb,
+                imdb: mimdb,
+                title: String(msg.media.title || mimdb || mid).slice(0, 100),
+                year: String(msg.media.year || "").slice(0, 16),
+                rating: String(msg.media.rating || "").slice(0, 6),
+                poster: mp,
+                backdrop: mb
+              };
+            }
+          }
+          if (!safeText && !safeMedia) return;
+          const tsVal = typeof msg.ts === "number" && Number.isFinite(msg.ts) ? msg.ts : evSec * 1e3;
+          const entry = {
+            id: msgId,
+            kind: safeMedia ? "media" : "text",
+            fromMe: false,
+            text: safeText,
+            media: safeMedia,
+            ts: tsVal
+          };
+          const added = appendChatMsg(from, entry, true);
+          if (added) {
+            if (entry.media && (!entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
+              void hydrateMediaMeta(entry.media).then(() => { saveChatStore(); renderSoon(); });
+            }
+            if (!isStored && !(S.open && settings.tab === "chat" && activeChatPub === from)) {
+              const who = fromUser ? "@" + fromUser : fromName;
+              toast(safeMedia ? who + " sent " + (safeMedia.title || "a title") : who + ": " + safeText.slice(0, 50), true);
+            }
+            renderSoon();
+          }
+          return;
+        }
+
+        if (msg.t === "room_invite_expire") {
+          if (!existing || existing.status !== "friend") return;
+          const rc = String(msg.roomCode || "").trim();
+          const reason = String(msg.reason || "Lobby ended").slice(0, 60);
+          for (const [k, v2inv] of incomingInvites) {
+            if (v2inv.pub === from && (!rc || !v2inv.roomCode || v2inv.roomCode === rc)) {
+              incomingInvites.delete(k);
+            }
+          }
+          expireInvitesInChat(from, (m) => !m.fromMe && (!rc || !m.roomCode || m.roomCode === rc), reason);
+          renderPopups();
+          renderSoon();
           return;
         }
 
@@ -10261,6 +10738,15 @@ ${SERVERS_CSS}
           if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
           if (fromName && existing.name !== fromName) { existing.name = fromName; save(); }
           if (fromAvatar !== null && existing.avatar !== fromAvatar) { existing.avatar = fromAvatar; save(); }
+          if (!isStored && !msg.inRoom) {
+            // Host is no longer in a room — expire any older live invites from this friend
+            const nowMs = Date.now();
+            for (const [k, v2inv] of incomingInvites) {
+              if (v2inv.pub === from && nowMs - (v2inv.at || 0) > 6e3) incomingInvites.delete(k);
+            }
+            expireInvitesInChat(from, (m) => !m.fromMe && nowMs - (m.ts || 0) > 6e3, "Host left lobby");
+            renderPopups();
+          }
           renderSoon();
           return;
         }
@@ -10297,9 +10783,11 @@ ${SERVERS_CSS}
             inRoom: true
           });
           for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
+          expireInvitesInChat(from, (m) => !m.fromMe, "Host opened another lobby");
           const invObj = {
             id: invId,
             pub: from,
+            roomCode: String(msg.roomCode || "").trim(),
             username: fromUser || existing.username || "",
             name: fromName,
             avatar: safeAvatar,
@@ -10314,6 +10802,27 @@ ${SERVERS_CSS}
           };
           incomingInvites.set(invId, invObj);
           dismissedPopups.delete(invId);
+          appendChatMsg(from, {
+            id: "inv_" + invId,
+            kind: "invite",
+            invId,
+            roomCode: invObj.roomCode,
+            fromMe: false,
+            pub: from,
+            username: invObj.username,
+            name: invObj.name,
+            avatar: invObj.avatar,
+            invite: invObj.invite,
+            title: invObj.title,
+            mediaKey: invObj.mediaKey,
+            mediaType: invObj.mediaType,
+            ep: invObj.ep,
+            backdrop: invObj.backdrop,
+            poster: invObj.poster,
+            expired: false,
+            expiredReason: "",
+            ts: invObj.at
+          }, true);
           renderPopups();
           resolveInviteArtwork(invObj);
           renderSoon();
@@ -10534,9 +11043,12 @@ ${SERVERS_CSS}
         const backdropUrl = (meta && meta.backdrop) || wk.backdrop || "";
         const posterUrl = (meta && meta.poster) || w.watchingPoster || wk.poster || "";
         const prof = myProfilePayload();
+        const curCode = roomCode();
+        const invNonce = Math.random().toString(36).slice(2, 10);
         const ok = sendDirect(pub, {
           t: "room_invite",
           invite: INVITE_PAGE + inv,
+          roomCode: curCode,
           title: rawTitle.slice(0, 120),
           mediaKey: mKey,
           mediaType: wk.type || w.watchingType || "",
@@ -10546,8 +11058,35 @@ ${SERVERS_CSS}
           username: prof.username,
           name: prof.name,
           avatar: prof.avatar,
-          nonce: Math.random().toString(36).slice(2, 10)
+          nonce: invNonce
         });
+        if (curCode) {
+          let set = sentRoomInvites.get(curCode);
+          if (!set) { set = new Set(); sentRoomInvites.set(curCode, set); }
+          set.add(pub);
+        }
+        expireInvitesInChat(pub, (m) => m.fromMe && (!curCode || m.roomCode !== curCode), "Host opened another lobby");
+        appendChatMsg(pub, {
+          id: "inv_out_" + invNonce,
+          kind: "invite",
+          invId: "out:" + invNonce,
+          roomCode: curCode,
+          fromMe: true,
+          pub: myPub,
+          username: prof.username,
+          name: prof.name,
+          avatar: prof.avatar,
+          invite: INVITE_PAGE + inv,
+          title: rawTitle.slice(0, 120),
+          mediaKey: mKey,
+          mediaType: wk.type || w.watchingType || "",
+          ep: wk.ep || w.watchingEp || "",
+          backdrop: backdropUrl && /^https:\/\//i.test(backdropUrl) ? backdropUrl.slice(0, 300) : "",
+          poster: posterUrl && /^https:\/\//i.test(posterUrl) ? posterUrl.slice(0, 300) : "",
+          expired: false,
+          expiredReason: "",
+          ts: Date.now()
+        }, false);
         invitedAt.set(pub, Date.now());
         toast(ok ? "Invited " + label + " to your room!" : "Reconnecting to relays — try again in a moment", true);
         renderSoon();
@@ -11044,6 +11583,7 @@ ${SERVERS_CSS}
 
         if (accepted.length) {
           const DOTS_V = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+          const CHAT_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
           const CAL_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`;
           const TRASH_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
           const renderRow = (f, openUp) => {
@@ -11052,13 +11592,14 @@ ${SERVERS_CSS}
             const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Active now") : "Offline";
             const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
+            const unreadDm = unreadChatFor(f.pub);
             return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}">
               <div class="fr-row-top">
                 <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="View ${esc(displayLabel(f))} profile">
                   <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
                   <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
                 </button>
-                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
+                <div class="fr-acts">${compactForRoom ? "" : `<button type="button" class="fr-btn chat-ic" data-a="openchat" data-pub="${esc(f.pub)}" title="Chat with ${esc(displayLabel(f))}" aria-label="Chat with ${esc(displayLabel(f))}">${CHAT_IC}${unreadDm > 0 ? `<span class="fr-chat-dot"></span>` : ""}</button>`}<button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
               </div>
               ${menuOpen ? `<div class="fr-dd-pill${openUp ? " up" : ""}" role="menu"><button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button><button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button></div>` : ""}
             </div>`;
@@ -11093,6 +11634,213 @@ ${SERVERS_CSS}
         return out;
       }
 
+      function renderMediaEmbedCardHTML(m) {
+        if (!m) return "";
+        const type = m.type === "series" ? "series" : "movie";
+        const id = m.id || m.imdb || "";
+        const href = id ? "#/detail/" + type + "/" + encodeURIComponent(id) : "";
+        const title = m.title || m.imdb || id || "Open Title";
+        const subBits = [type === "series" ? "Series" : "Movie"];
+        if (m.year) subBits.push(m.year);
+        if (m.rating) subBits.push("★ " + m.rating);
+        const bgUrl = m.backdrop || m.poster || "";
+        const posterUrl = m.poster || "";
+        return `<button type="button" class="ss-media-card" data-a="openchatmedia" data-href="${esc(href)}" title="Open ${esc(title)} in iMBerio">
+          ${bgUrl ? `<img class="ss-media-bg" src="${esc(bgUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+          <div class="ss-media-scrim"></div>
+          <div class="ss-media-body">
+            <div class="ss-media-top">
+              ${posterUrl ? `<img class="ss-media-poster" src="${esc(posterUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+              <div class="ss-media-meta">
+                <div class="ss-media-title">${esc(title)}</div>
+                <div class="ss-media-sub">${esc(subBits.join(" · "))}</div>
+              </div>
+            </div>
+            <div class="ss-media-open">▶ Open in iMBerio</div>
+          </div>
+        </button>`;
+      }
+
+      function renderChatInviteCardHTML(msg, friendObj) {
+        const parsed = parseInviteDisplay(msg);
+        const expired = !!msg.expired || (Date.now() - (msg.ts || 0) > INVITE_TTL * 6);
+        const who = msg.fromMe ? "You" : senderShortName(msg);
+        const invTxt = msg.fromMe ? ("invited " + (friendObj ? displayLabel(friendObj) : "friend")) : "invited you";
+        const subBits = [];
+        if (parsed.epBadge) subBits.push(`<span class="fr-inv3a-ep">${esc(parsed.epBadge)}</span>`);
+        if (parsed.epBadge && parsed.epName) subBits.push(`<span class="fr-inv3a-dot">·</span>`);
+        if (parsed.epName) subBits.push(`<span class="fr-inv3a-epname">${esc(parsed.epName)}</span>`);
+        if (expired) {
+          subBits.push(`<span class="fr-inv3a-dot">·</span><span class="fr-inv3a-epname">${esc(msg.expiredReason || "Lobby ended")}</span>`);
+        }
+        const bgUrl = msg.backdrop || msg.poster || "";
+        const avPub = msg.fromMe ? myPub : msg.pub;
+        const avPic = msg.fromMe ? pictureFor(myAvatar()) : pictureFor(msg.avatar);
+        const actsHtml = expired
+          ? `<div class="ss-chat-inv-expired-btn">Expired</div>`
+          : msg.fromMe
+            ? `<div class="ss-chat-inv-expired-btn" style="color:#86efac;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.1)">● Live Lobby Invite</div>`
+            : `<button type="button" class="fr-inv3a-join" data-a="acceptchatinvite" data-msgid="${esc(msg.id)}" data-pub="${esc(msg.pub)}" data-invite="${esc(msg.invite || "")}">
+                <span class="fr-inv3a-fill"></span>
+                <span class="fr-inv3a-label"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg> Join</span>
+              </button>
+              <button type="button" class="fr-inv3a-close" data-a="declinechatinvite" data-msgid="${esc(msg.id)}" data-pub="${esc(msg.pub)}" title="Decline" aria-label="Decline">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>`;
+        return `<div class="ss-chat-inv${expired ? " is-expired" : ""}">
+          <div class="fr-inv3a-hero">
+            ${bgUrl ? `<img class="fr-inv3a-bg is-loaded" src="${esc(bgUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+            <div class="fr-inv3a-scrim"></div>
+            <div class="fr-inv3a-meta">
+              <div class="fr-inv3a-sender">
+                <span class="fr-inv3a-av" style="background:${colorFor(avPub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(avPic)}" alt=""></span>
+                <span class="fr-inv3a-who">${esc(who)}</span>
+                <span class="fr-inv3a-invtxt">${esc(invTxt)}</span>
+              </div>
+              <div class="fr-inv3a-title" title="${esc(parsed.show)}">${esc(parsed.show)}</div>
+              ${subBits.length ? `<div class="fr-inv3a-sub">${subBits.join("")}</div>` : ""}
+            </div>
+          </div>
+          <div class="fr-inv3a-acts">${actsHtml}</div>
+        </div>`;
+      }
+
+      function chatMessagesHTML(pub) {
+        const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
+        const list = getThread(pub);
+        if (!list.length) {
+          return `<div class="ss-chat-empty">No messages yet.<br>Say hi, paste a movie URL, or right-click any poster → <b>Send to Friend</b>.</div>`;
+        }
+        return list.map((m) => {
+          const side = m.fromMe ? "me" : "them";
+          const ts = `<div class="ss-msg-ts">${esc(formatRelTime(m.ts))}</div>`;
+          if (m.kind === "invite") {
+            return `<div class="ss-msg-wrap ${side} card-msg">${renderChatInviteCardHTML(m, f)}${ts}</div>`;
+          }
+          if (m.kind === "media" && m.media) {
+            return `<div class="ss-msg-wrap ${side} card-msg">${m.text ? `<div class="ss-msg-bub" style="margin-bottom:5px">${esc(m.text)}</div>` : ""}${renderMediaEmbedCardHTML(m.media)}${ts}</div>`;
+          }
+          return `<div class="ss-msg-wrap ${side}"><div class="ss-msg-bub">${esc(m.text || "")}</div>${ts}</div>`;
+        }).join("");
+      }
+
+      function chatPastePreviewHTML() {
+        if (!pendingChatEmbed) return "";
+        const m = pendingChatEmbed;
+        return `<div class="ss-chat-paste-bar">
+          ${m.poster ? `<img class="ss-chat-paste-thumb" src="${esc(m.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
+          <div class="ss-chat-paste-info">
+            <div class="ss-chat-paste-kicker">${m.type === "series" ? "Series" : "Movie"} Embed Ready</div>
+            <div class="ss-chat-paste-title">${esc(m.title || m.imdb || m.id || "Title")}</div>
+          </div>
+          <button type="button" class="ss-chat-paste-x" data-a="clearembed" title="Remove embed">✕</button>
+        </div>`;
+      }
+
+      function chatInboxHTML() {
+        const accepted = settings.friends.filter((f) => f.status === "friend");
+        if (!accepted.length) {
+          return `<div class="ss-chat-empty">Add friends in the <b>Friends</b> tab to start chatting and sharing movies.</div>`;
+        }
+        const withMsgs = [];
+        const withoutMsgs = [];
+        for (const f of accepted) {
+          const list = getThread(f.pub);
+          if (list.length) withMsgs.push({ f, last: list[list.length - 1], unread: unreadChatFor(f.pub) });
+          else withoutMsgs.push(f);
+        }
+        withMsgs.sort((a, b) => (b.last.ts || 0) - (a.last.ts || 0));
+        let out = "";
+        if (withMsgs.length) {
+          out += `<div class="fr-grp-hd" style="margin-top:4px">Recent Conversations</div><div class="fr-list" style="gap:3px">` +
+            withMsgs.map(({ f, last, unread }) => {
+              const st = statusOf(f.pub);
+              let prev = "";
+              let prevCls = unread > 0 ? " unread" : "";
+              if (last.kind === "invite") {
+                const live = !last.expired && (Date.now() - (last.ts || 0) <= INVITE_TTL * 6);
+                prev = live ? ("● Live Party Invite · " + (last.title || "Watch Room")) : ("Invite ended · " + (last.title || "Watch Room"));
+                if (live) prevCls = " live";
+              } else if (last.kind === "media" && last.media) {
+                prev = (last.fromMe ? "You sent " : "Sent ") + (last.media.title || "a title");
+              } else {
+                prev = (last.fromMe ? "You: " : "") + (last.text || "");
+              }
+              return `<div class="fr-row fr-clean">
+                <div class="fr-row-top">
+                  <button type="button" class="fr-prof-hit" data-a="openchat" data-pub="${esc(f.pub)}">
+                    <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                    <span class="fr-info">
+                      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px"><span class="fr-nick">${esc(displayLabel(f))}</span><span class="ss-chat-row-time">${esc(formatRelTime(last.ts))}</span></div>
+                      <div class="ss-chat-row-prev${prevCls}">${esc(prev)}</div>
+                    </span>
+                  </button>
+                  ${unread > 0 ? `<span class="ss-chat-unread-dot"></span>` : ""}
+                </div>
+              </div>`;
+            }).join("") + `</div>`;
+        }
+        if (withoutMsgs.length) {
+          out += `<div class="fr-grp-hd" style="margin-top:${withMsgs.length ? "14px" : "4px"}">Start a Chat</div><div class="fr-list" style="gap:3px">` +
+            withoutMsgs.map((f) => {
+              const st = statusOf(f.pub);
+              return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}">
+                <div class="fr-row-top">
+                  <button type="button" class="fr-prof-hit" data-a="openchat" data-pub="${esc(f.pub)}">
+                    <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                    <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${st.online ? "Active now · Tap to message" : "Offline · Tap to message"}</div></span>
+                  </button>
+                </div>
+              </div>`;
+            }).join("") + `</div>`;
+        }
+        return out;
+      }
+
+      function acceptChatInvite(pub, msgId, invStr) {
+        const list = getThread(pub);
+        const entry = list.find((m) => m && m.id === msgId);
+        if (entry && entry.expired) return;
+        const targetInvite = (entry && entry.invite) || invStr;
+        if (!targetInvite) return;
+        if (entry && entry.invId && incomingInvites.has(entry.invId)) {
+          acceptInvite(entry.invId);
+          return;
+        }
+        toast("Joining room…", true);
+        useInvite(targetInvite);
+      }
+
+      function declineChatInvite(pub, msgId) {
+        const list = getThread(pub);
+        const entry = list.find((m) => m && m.id === msgId);
+        if (entry) {
+          entry.expired = true;
+          entry.expiredReason = "Declined";
+          saveChatStore();
+          if (entry.invId && incomingInvites.has(entry.invId)) {
+            declineInvite(entry.invId);
+          }
+          renderSoon();
+        }
+      }
+
+      function listAcceptedFriendsForBridge() {
+        return settings.friends
+          .filter((f) => f.status === "friend")
+          .map((f) => {
+            const st = statusOf(f.pub);
+            return {
+              pub: f.pub,
+              name: displayLabel(f),
+              username: f.username || "",
+              avatar: pictureFor(f.avatar),
+              online: !!st.online
+            };
+          })
+          .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+      }
+
       return {
         start,
         myId: () => formatFriendId(myPub),
@@ -11118,6 +11866,25 @@ ${SERVERS_CSS}
         acceptInvite,
         declineInvite,
         unreadCount,
+        unreadChatCount,
+        unreadChatFor,
+        getActiveChatPub: () => activeChatPub,
+        openChatWith,
+        closeChatThread,
+        sendChatMessage,
+        setPendingChatEmbedFromText,
+        clearPendingChatEmbed,
+        chatInboxHTML,
+        chatMessagesHTML,
+        chatPastePreviewHTML,
+        acceptChatInvite,
+        declineChatInvite,
+        expireOutgoingInvitesForRoom,
+        listAcceptedFriendsForBridge,
+        getFriendByPub: (pub) => settings.friends.find((f) => f.pub === pub && f.status === "friend") || null,
+        statusOf,
+        displayLabel,
+        pictureFor,
         notifyWatchingChanged,
         broadcastPresence,
         renderPopups,
@@ -11127,6 +11894,11 @@ ${SERVERS_CSS}
     })();
     window.StremioSyncCalendarBridge = { request: (pub) => Friends.requestCalendar(pub) };
     window.StremioSyncInviteBridge = { open: () => { if (!S.open) toggle(); } };
+    window.StremioSyncChatBridge = {
+      getFriends: () => Friends.listAcceptedFriendsForBridge(),
+      sendMediaCard: (pub, media) => Friends.sendChatMessage(pub, "", media),
+      openChat: (pub) => Friends.openChatWith(pub)
+    };
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const COLORS = ["#7b5bf5", "#3ddc84", "#ff6b9a", "#4cc9f0", "#b388ff", "#2ec4b6", "#a3e635", "#f472b6"];
     const colorFor = (id) => {
@@ -11590,7 +12362,7 @@ ${SERVERS_CSS}
       if (S.session && Date.now() - (S.sessionAt || 0) < BUSY_AFTER && lastView.startsWith("idle")) return lastView;
       if (S.session) return "busy";
       if (!isNameConfirmed()) return "welcome";
-      return "idle:" + settings.tab;
+      return "idle:" + settings.tab + (settings.tab === "chat" ? ":" + Friends.getActiveChatPub() : "");
     }
     let swapT = 0;
     function swapIn(from) {
@@ -12274,14 +13046,19 @@ ${SERVERS_CSS}
           });
         }
       } else if (v.startsWith("idle")) {
-        const tab = settings.tab === "create" || settings.tab === "join" ? settings.tab : "friends";
+        const tab = settings.tab === "chat" ? "chat" : (settings.tab === "party" || settings.tab === "create" || settings.tab === "join") ? "party" : "friends";
         const unread = Friends.unreadCount();
+        const chatUnread = Friends.unreadChatCount();
         const acceptedCount = settings.friends.filter((f) => f.status === "friend").length;
         const tabCountBadge = unread > 0
           ? `<span class="badge-cnt">${unread}</span>`
           : acceptedCount > 0
           ? `<span class="ss-tab-cnt">${acceptedCount}</span>`
           : "";
+        const chatCountBadge = chatUnread > 0 ? `<span class="badge-cnt">${chatUnread}</span>` : "";
+        const activePub = Friends.getActiveChatPub();
+        const activeFriend = activePub ? Friends.getFriendByPub(activePub) : null;
+        const activeFriendSt = activeFriend ? Friends.statusOf(activeFriend.pub) : null;
         const editingProfile = Friends.isEditingUsername();
         const myName = settings.name || Friends.myUsername() || "Viewer";
         const myUser = Friends.myUsername();
@@ -12323,33 +13100,57 @@ ${SERVERS_CSS}
               </div>` : ""}
               <div class="ss-utabs">
                 <button type="button" data-tab="friends" class="${tab === "friends" ? "on" : ""}">Friends${tabCountBadge}</button>
-                <button type="button" data-tab="create" class="${tab === "create" ? "on" : ""}">Create</button>
-                <button type="button" data-tab="join" class="${tab === "join" ? "on" : ""}">Join</button>
+                <button type="button" data-tab="chat" class="${tab === "chat" ? "on" : ""}">Chat${chatCountBadge}</button>
+                <button type="button" data-tab="party" class="${tab === "party" ? "on" : ""}">Party</button>
               </div>
-              ${tab === "join" ? `
-                <label style="margin-top:4px">Invite</label>
-                <div class="addr"><input id="invite" placeholder="Paste the invite a friend sent you" value="${settings.hideCode ? "" : esc(S.lastInvite || "")}" spellcheck="false"${settings.hideCode ? ' class="masked"' : ""}><button class="copy" data-a="pasteinvite">Paste</button></div>
-                <button class="btn" data-a="joininvite">Join room</button>
-                <button class="linkbtn" data-a="showcode">Have a room code instead?</button>
-                <div id="codeRow"${S.codeOpen ? "" : " hidden"}>
-                  <input id="code" maxlength="24" value="${settings.hideCode ? "" : esc(S.lastCode)}"${settings.hideCode ? ' class="masked"' : ""} placeholder="e.g. ABCD-EFGH-JKMN-PQRS" spellcheck="false" style="margin-top:8px;text-transform:uppercase;letter-spacing:2px;font-weight:700">
-                  ${whereNote()}
-                  <button class="btn ghost" data-a="join">Join with code</button>
-                </div>` : tab === "create" ? `
-                <label style="margin-top:4px">Who controls playback</label>
-                <div class="ss-dd-wrap">
-                  <input type="hidden" id="mode" value="${esc(settings.createMode || "shared")}">
-                  <button type="button" class="ss-dd-trigger${createModeMenuOpen ? " open" : ""}" data-a="togglecreatemode">
-                    <span>${settings.createMode === "host" ? "Only me (host)" : "Everyone"}</span>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                  </button>
-                  ${createModeMenuOpen ? `<div class="ss-dd-menu" role="listbox">
-                    <button type="button" class="ss-dd-opt${settings.createMode !== "host" ? " on" : ""}" data-a="setcreatemode" data-val="shared"><span>Everyone</span>${settings.createMode !== "host" ? "<span>✓</span>" : ""}</button>
-                    <button type="button" class="ss-dd-opt${settings.createMode === "host" ? " on" : ""}" data-a="setcreatemode" data-val="host"><span>Only me (host)</span>${settings.createMode === "host" ? "<span>✓</span>" : ""}</button>
-                  </div>` : ""}
+              ${tab === "party" ? `
+                <div class="ss-party-card">
+                  <div class="ss-party-card-hd"><span>Start a Watch Party</span></div>
+                  <label style="margin-top:2px">Who controls playback</label>
+                  <div class="ss-dd-wrap">
+                    <input type="hidden" id="mode" value="${esc(settings.createMode || "shared")}">
+                    <button type="button" class="ss-dd-trigger${createModeMenuOpen ? " open" : ""}" data-a="togglecreatemode">
+                      <span>${settings.createMode === "host" ? "Only me (host)" : "Everyone"}</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    ${createModeMenuOpen ? `<div class="ss-dd-menu" role="listbox">
+                      <button type="button" class="ss-dd-opt${settings.createMode !== "host" ? " on" : ""}" data-a="setcreatemode" data-val="shared"><span>Everyone</span>${settings.createMode !== "host" ? "<span>✓</span>" : ""}</button>
+                      <button type="button" class="ss-dd-opt${settings.createMode === "host" ? " on" : ""}" data-a="setcreatemode" data-val="host"><span>Only me (host)</span>${settings.createMode === "host" ? "<span>✓</span>" : ""}</button>
+                    </div>` : ""}
+                  </div>
+                  <button class="btn" data-a="create">+ Create Room</button>
                 </div>
-                ${whereNote()}
-                <button class="btn" data-a="create">Create room</button>` : `
+                <div class="ss-party-or"><span>OR JOIN</span></div>
+                <div class="ss-party-join-card">
+                  <div class="addr"><input id="invite" placeholder="Paste room link or invite…" value="${settings.hideCode ? "" : esc(S.lastInvite || "")}" spellcheck="false"${settings.hideCode ? ' class="masked"' : ""}><button class="copy" data-a="pasteinvite">Paste</button></div>
+                  <button class="btn ghost" data-a="joininvite">Join Room</button>
+                  <button class="linkbtn" style="margin-top:10px" data-a="showcode">Have a room code instead?</button>
+                  <div id="codeRow"${S.codeOpen ? "" : " hidden"}>
+                    <input id="code" maxlength="24" value="${settings.hideCode ? "" : esc(S.lastCode)}"${settings.hideCode ? ' class="masked"' : ""} placeholder="e.g. ABCD-EFGH-JKMN-PQRS" spellcheck="false" style="margin-top:8px;text-transform:uppercase;letter-spacing:2px;font-weight:700">
+                    ${whereNote()}
+                    <button class="btn ghost" data-a="join">Join with code</button>
+                  </div>
+                </div>` : tab === "chat" ? (activeFriend ? `
+                <div class="ss-chat-thread">
+                  <div class="ss-chat-hd">
+                    <button type="button" class="ss-chat-back" data-a="chatback" title="Back to conversations" aria-label="Back">←</button>
+                    <span class="fr-av" style="width:30px;height:30px;font-size:12px;background:${colorFor(activeFriend.pub)}33;color:${colorFor(activeFriend.pub)}">${esc((activeFriend.name || activeFriend.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(activeFriend.avatar))}" alt="">${activeFriendSt && activeFriendSt.online ? `<span class="fr-st on"></span>` : ""}</span>
+                    <div class="ss-chat-hd-info">
+                      <div class="ss-chat-hd-name">${esc(Friends.displayLabel(activeFriend))}</div>
+                      <div class="ss-chat-hd-sub">${activeFriendSt && activeFriendSt.online ? "Active now" : "Offline"}</div>
+                    </div>
+                    <button type="button" class="fr-btn" style="padding:5px 11px;font-size:11px" data-a="invitefriend" data-pub="${esc(activeFriend.pub)}">Invite</button>
+                  </div>
+                  <div class="ss-chat-msgs" id="chatMsgsBox"></div>
+                  <div id="chatPasteBox"></div>
+                  <div class="ss-chat-compose">
+                    <input id="chatInput" placeholder="Message ${esc(Friends.displayLabel(activeFriend))} or paste movie URL…" spellcheck="true" autocomplete="off">
+                    <button type="button" class="ss-chat-send" data-a="sendchat" title="Send" aria-label="Send">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>` : `
+                <div id="chatInboxBody"></div>`) : `
                 <div class="ss-search-wrap">
                   <svg class="ss-search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
                   <input id="friendSearchInput" placeholder="Find or add @username…" spellcheck="false">
@@ -12357,6 +13158,24 @@ ${SERVERS_CSS}
                 </div>
                 <div id="friendsBody"></div>`}
               <div id="err"></div>`;
+        const chatIn = root.getElementById("chatInput");
+        if (chatIn) {
+          chatIn.addEventListener("paste", (e) => {
+            const pasted = e.clipboardData && e.clipboardData.getData("text/plain");
+            if (pasted && Friends.setPendingChatEmbedFromText(pasted)) {
+              if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^tt\d{6,10}$/i.test(pasted.trim())) {
+                e.preventDefault();
+                chatIn.value = "";
+              }
+            }
+          });
+          chatIn.addEventListener("input", () => {
+            const v = chatIn.value.trim();
+            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^tt\d{6,10}$/i.test(v)) {
+              Friends.setPendingChatEmbedFromText(v);
+            }
+          });
+        }
         const sel = root.getElementById("mode");
         if (sel) {
           sel.value = settings.createMode;
@@ -12407,6 +13226,11 @@ ${SERVERS_CSS}
           }
           if (id === "friendSearchInput") {
             const b = panel.querySelector("[data-a=searchfriend]");
+            if (b) b.click();
+            return;
+          }
+          if (id === "chatInput") {
+            const b = panel.querySelector("[data-a=sendchat]");
             if (b) b.click();
             return;
           }
@@ -12474,12 +13298,35 @@ ${SERVERS_CSS}
         if (fb) {
           setHTML(fb, Friends.friendsSectionHTML(false));
         }
+        const cib = root.getElementById("chatInboxBody");
+        if (cib) {
+          setHTML(cib, Friends.chatInboxHTML());
+        }
+        const cmb = root.getElementById("chatMsgsBox");
+        if (cmb && Friends.getActiveChatPub()) {
+          const prevHtml = cmb.__html;
+          const nextHtml = Friends.chatMessagesHTML(Friends.getActiveChatPub());
+          if (prevHtml !== nextHtml) {
+            setHTML(cmb, nextHtml);
+            cmb.scrollTop = cmb.scrollHeight;
+          }
+        }
+        const cpb = root.getElementById("chatPasteBox");
+        if (cpb) {
+          setHTML(cpb, Friends.chatPastePreviewHTML());
+        }
         const fTab = panel.querySelector('button[data-tab="friends"]');
         if (fTab) {
           const unread = Friends.unreadCount();
           const acceptedCount = settings.friends.filter((f) => f.status === "friend").length;
           const want = "Friends" + (unread > 0 ? `<span class="badge-cnt">${unread}</span>` : acceptedCount > 0 ? `<span class="ss-tab-cnt">${acceptedCount}</span>` : "");
           if (fTab.innerHTML !== want) fTab.innerHTML = want;
+        }
+        const cTab = panel.querySelector('button[data-tab="chat"]');
+        if (cTab) {
+          const chatUnread = Friends.unreadChatCount();
+          const want = "Chat" + (chatUnread > 0 ? `<span class="badge-cnt">${chatUnread}</span>` : "");
+          if (cTab.innerHTML !== want) cTab.innerHTML = want;
         }
         const w = whereText();
         panel.querySelectorAll(".where").forEach((el) => {
@@ -12857,6 +13704,45 @@ ${SERVERS_CSS}
           break;
         case "invitefriend":
           if (t.dataset.pub) Friends.inviteFriend(t.dataset.pub);
+          break;
+        case "openchat":
+          if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
+          break;
+        case "chatback":
+          Friends.closeChatThread();
+          break;
+        case "sendchat": {
+          const activePub = Friends.getActiveChatPub();
+          if (!activePub) break;
+          const inp = root.getElementById("chatInput");
+          const txt = inp ? inp.value : "";
+          const res = Friends.sendChatMessage(activePub, txt, null);
+          if (res && res.ok && inp) {
+            inp.value = "";
+            inp.focus();
+          }
+          break;
+        }
+        case "clearembed":
+          Friends.clearPendingChatEmbed();
+          break;
+        case "openchatmedia": {
+          const href = t.dataset.href || "";
+          if (href && /^#\/detail\//.test(href)) {
+            if (S.open) toggle();
+            location.hash = href;
+          }
+          break;
+        }
+        case "acceptchatinvite":
+          if (t.dataset.pub && t.dataset.msgid) {
+            Friends.acceptChatInvite(t.dataset.pub, t.dataset.msgid, t.dataset.invite || "");
+          }
+          break;
+        case "declinechatinvite":
+          if (t.dataset.pub && t.dataset.msgid) {
+            Friends.declineChatInvite(t.dataset.pub, t.dataset.msgid);
+          }
           break;
         case "friendmenu":
           if (t.dataset.pub) Friends.toggleFriendMenu(t.dataset.pub);

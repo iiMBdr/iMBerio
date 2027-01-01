@@ -1,2 +1,2 @@
-- [improved] Added **Show UI on Pause** directly inside the native **Preferences → Player** tab (Controls section), synced with **iMBerio → Player** and Settings Search.
-- [new] Added one-time default preferences for new or unconfigured profiles: **Default Subtitles Language** set to **العربية** (`ara`), **Show only preferred languages for subtitles** enabled, and **Blur unwatched episodes image** enabled. Existing custom subtitle choices and any subsequent user changes are strictly preserved.
+- [new] Added **Send ›** hover flyout to the right-click poster menu to share any movie or show directly to added Watch Party friends as a clickable **Cinematic Banner** card.
+- [new] **StremioSync v2.3.0**: Merged Create & Join into a unified **Party** tab, added **E2E-encrypted Chat** tab with seamless inbox rows and friend-row chat icons, live **URL paste-to-embed**, and auto-expiring **v2.2.0** Watch Party invite cards inside chat.
