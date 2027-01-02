@@ -1,10 +1,11 @@
 /**
  * @name Smart Stream Cleaner
- * @description Ranks Best Quality + Original Audio streams first, auto-locks Original Audio & Arabic subtitles, cleans messy stream lists with 7 modern presets, and includes an interactive 1:1 stage in Settings → UI.
- * @version 1.2.0
+ * @description Ranks Best Quality + Original Audio streams first, auto-locks Original Audio & Arabic subtitles, cleans messy stream lists with 8 modern presets (including Cinema Episode Art with live episode thumbnails), and includes an interactive 1:1 stage in Settings → UI.
+ * @version 1.3.0
  * @author iiMBdr
+ * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/smart-stream-cleaner.png
  * @default false
- * @changelog Initial Hub release with 7 modern stream presets, Best Quality + Original Audio ranking, live Arabic subtitle addon check, seamless Auto-Play Best with ESC cancel, React DOM reuse protection, and Settings → UI interactive stage.
+ * @changelog Added new Cinema Episode Art preset displaying live 16:9 episode thumbnails inside stream cards + official iMBerio Hub icon.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/SmartStreamCleaner.plugin.js
  */
 
@@ -30,6 +31,7 @@
 
   const PRESET_OPTIONS = [
     { id: "1", label: "Cinema Minimal" },
+    { id: "8", label: "Cinema Episode Art" },
     { id: "5", label: "Liquid Glass Bento" },
     { id: "6", label: "Neon Edge Pro" },
     { id: "7", label: "Apple TV+ Pill" },
@@ -107,6 +109,68 @@
   let prefs = loadPrefs();
   let openMenu = null; // "preset" | "sort" | null
   let currentOrigLang = { code: "EN", iso1: "en", iso3: "eng", iso3Alt: [], cc: "us", label: "English", key: "", verified: false };
+  let currentEpisodeThumb = { videoKey: "", url: "" };
+  const episodeThumbCache = new Map();
+
+  async function resolveEpisodeThumbnail(route) {
+    if (destroyed || !route || !route.key) return;
+    const vk = route.videoKey || route.key;
+    if (currentEpisodeThumb.videoKey === vk && currentEpisodeThumb.url) return;
+
+    if (episodeThumbCache.has(vk)) {
+      currentEpisodeThumb = { videoKey: vk, url: episodeThumbCache.get(vk) };
+      processAllStreamLists(true);
+      return;
+    }
+
+    const fallbackUrl = route.imdb
+      ? `https://images.metahub.space/background/medium/${encodeURIComponent(route.imdb)}/img`
+      : "";
+    currentEpisodeThumb = { videoKey: vk, url: fallbackUrl };
+
+    try {
+      const core = getCore();
+      let meta = null;
+      if (core) {
+        const md = await core.getState("meta_details").catch(() => null);
+        const candidate = md?.metaItem?.content?.type === "Ready" ? md.metaItem.content.content : null;
+        if (metaMatchesRoute(candidate, route)) meta = candidate;
+      }
+      if (!meta && route.imdb) {
+        const metaType = route.type === "anime" ? "series" : route.type;
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 4500);
+        try {
+          const r = await fetch(`https://v3-cinemeta.strem.io/meta/${encodeURIComponent(metaType)}/${encodeURIComponent(route.imdb)}.json`, { signal: ctrl.signal });
+          if (r.ok) {
+            const d = await r.json();
+            if (d?.meta) meta = d.meta;
+          }
+        } finally {
+          clearTimeout(tid);
+        }
+      }
+      if (destroyed) return;
+      let resolved = "";
+      if (meta && route.videoId && Array.isArray(meta.videos)) {
+        const vid = meta.videos.find((v) => v && String(v.id || "") === String(route.videoId));
+        if (vid && vid.thumbnail) resolved = String(vid.thumbnail);
+      }
+      if (!resolved && meta) {
+        resolved = String(meta.background || meta.poster || "");
+      }
+      if (!resolved) resolved = fallbackUrl;
+      if (resolved) {
+        episodeThumbCache.set(vk, resolved);
+        const liveRoute = parseDetailRoute();
+        const liveVk = liveRoute ? (liveRoute.videoKey || liveRoute.key) : "";
+        if (liveVk === vk) {
+          currentEpisodeThumb = { videoKey: vk, url: resolved };
+          processAllStreamLists(true);
+        }
+      }
+    } catch {}
+  }
   let currentAddonArSub = { videoKey: "", status: "unknown" }; // "unknown" | "yes" | "no"
   const addonSubCache = new Map(); // videoKey -> { hasAr: boolean, ts: number }
   const inFlightSubChecks = new Set(); // videoKey currently fetching
@@ -722,6 +786,7 @@
     if (route.videoId && route.videoKey) {
       void checkArabicSubtitlesFromAddons(route);
     }
+    void resolveEpisodeThumbnail(route);
 
     // If navigating to a different title, immediately clear old show's language so stale flags never leak
     if (currentOrigLang.key !== route.key) {
@@ -1294,6 +1359,32 @@
     const dubBadge = info.isDubOnly ? `<span class="ssc-dub-badge">Dub</span>` : "";
     const lastBadge = info.isLastUsed ? `<span class="ssc-last-badge">Last Used</span>` : "";
 
+    // Preset 8: Cinema Episode Art (16:9 Live Episode Thumbnail + Frosted Corner Quality Pill)
+    if (cfg.preset === "8") {
+      const route = !interactive ? parseDetailRoute() : null;
+      const vk = route ? (route.videoKey || route.key) : "";
+      const liveThumb = !interactive && currentEpisodeThumb.videoKey === vk ? currentEpisodeThumb.url : "";
+      const thumbBg = liveThumb
+        ? `<img class="ssc-p8-img" src="${esc(liveThumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+        : `<div class="ssc-p8-mock-art" aria-hidden="true"></div>`;
+      return `<div class="ssc-inner ssc-p8${info.isLastUsed ? " ssc-last" : ""}${isTopPick && !info.isDubOnly ? " ssc-top-pick" : ""}">
+        <div class="ssc-p8-thumb">
+          ${thumbBg}
+          <div class="ssc-p8-scrim"></div>
+          ${part("res", `<span class="ssc-p8-res ${info.resCls}">${esc(info.res)}</span>`)}
+          <span class="ssc-p8-play${info.isLastUsed ? " ssc-p8-play-last" : ""}">${PLAY_SVG}</span>
+        </div>
+        <div class="ssc-body">
+          <div class="ssc-top-row">
+            ${part("size", `<span class="ssc-size">${esc(sizeDisplay)}</span>`)}
+            ${info.rdTag ? part("rd", `<span class="ssc-rd"><span class="ssc-rd-dot"></span>${esc(info.rdTag)}</span>`) : ""}
+            ${bestBadge}${lastBadge}${dubBadge}
+          </div>
+          ${metaHTML ? `<div class="ssc-meta">${metaHTML}</div>` : ""}
+        </div>
+      </div>`;
+    }
+
     // Preset 5: Liquid Glass Bento
     if (cfg.preset === "5") {
       return `<div class="ssc-inner ssc-p5${info.isLastUsed ? " ssc-last" : ""}${isTopPick && !info.isDubOnly ? " ssc-top-pick" : ""}">
@@ -1717,6 +1808,107 @@
       font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 5px;
       background: rgba(255, 255, 255, 0.12); color: #fff; letter-spacing: 0.02em;
     }
+
+    /* Preset 8: Cinema Episode Art (16:9 Live Episode Thumbnail + Frosted Corner Pill) */
+    .ssc-p8 {
+      padding: 7px 12px 7px 7px;
+      border-radius: 15px;
+      gap: 12px;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.065) 0%, rgba(18, 16, 34, 0.72) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.085);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+    .ssc-p8.ssc-top-pick {
+      border-color: rgba(167, 139, 250, 0.42);
+      background: linear-gradient(135deg, rgba(123, 91, 245, 0.16) 0%, rgba(18, 16, 34, 0.78) 100%);
+    }
+    .ssc-p8.ssc-last {
+      border-color: rgba(52, 211, 153, 0.42);
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.12) 0%, rgba(18, 16, 34, 0.78) 100%);
+    }
+    a[data-ssc-cleaned="1"]:hover .ssc-p8 {
+      border-color: rgba(196, 181, 253, 0.56);
+      background: linear-gradient(135deg, rgba(123, 91, 245, 0.22) 0%, rgba(24, 21, 46, 0.88) 100%);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    .ssc-p8-thumb {
+      position: relative;
+      width: 102px;
+      height: 58px;
+      border-radius: 10px;
+      overflow: hidden;
+      flex: none;
+      background: linear-gradient(135deg, #271f4a 0%, #141226 100%);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    }
+    .ssc-p8-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms ease;
+    }
+    .ssc-p8-mock-art {
+      width: 100%;
+      height: 100%;
+      background:
+        radial-gradient(circle at 28% 35%, rgba(245, 158, 11, 0.48), transparent 55%),
+        radial-gradient(circle at 78% 68%, rgba(123, 91, 245, 0.58), transparent 60%),
+        linear-gradient(135deg, #1b1736 0%, #0e0c1e 100%);
+    }
+    a[data-ssc-cleaned="1"]:hover .ssc-p8-img {
+      transform: scale(1.07);
+      filter: brightness(0.76);
+    }
+    .ssc-p8-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(8, 7, 18, 0.14) 0%, rgba(8, 7, 18, 0.58) 100%);
+      pointer-events: none;
+    }
+    .ssc-p8-res {
+      position: absolute;
+      top: 5px;
+      left: 5px;
+      z-index: 2;
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      padding: 1.5px 5.5px;
+      border-radius: 5px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+    }
+    .ssc-p8-play {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(123, 91, 245, 0.88);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 2;
+      opacity: 0;
+      transform: scale(0.84);
+      box-shadow: 0 4px 14px rgba(123, 91, 245, 0.55);
+      transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .ssc-p8-play-last {
+      background: #22c55e;
+      box-shadow: 0 4px 14px rgba(34, 197, 94, 0.55);
+      opacity: 0.92;
+      transform: scale(1);
+    }
+    a[data-ssc-cleaned="1"]:hover .ssc-p8-play {
+      opacity: 1;
+      transform: scale(1);
+    }
   `;
 
   function ensureStreamStyle() {
@@ -1950,7 +2142,8 @@
       : (route && route.videoKey ? "unknown" : "no");
 
     const panels = getActiveDetailPanels();
-    const sig = JSON.stringify(prefs) + "|" + currentOrigLang.code + "|" + currentOrigLang.cc + "|" + (route?.videoKey || "") + "|" + addonStatus;
+    const thumbUrl = (route && currentEpisodeThumb.videoKey === (route.videoKey || route.key)) ? currentEpisodeThumb.url : "";
+    const sig = JSON.stringify(prefs) + "|" + currentOrigLang.code + "|" + currentOrigLang.cc + "|" + (route?.videoKey || "") + "|" + addonStatus + "|" + thumbUrl;
 
     panels.forEach((panel) => {
       const { groups, allItems } = collectPanelGroups(panel, addonStatus);
