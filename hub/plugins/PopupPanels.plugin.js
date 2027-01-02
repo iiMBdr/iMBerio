@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.6.1
+ * @version 2.5.4
  * @author iiMBdr
  * @default false
- * @changelog Added Cinema Iris Reveal clip-path animation, static 1:1 live backdrop on all routes (Discover, Calendar, Detail, Home) with zero zoom-out, neutralized seasonal decorations in modal, responsive split-screen height, stack-safe Back/replaceState history, deep Shadow DOM Escape handling, safe #enhanced deduplication, and single-write CSS.
+ * @changelog Instant clean unload when disabled in Plugins, coalesced route observer updates, and faster background scroll snapshotting.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -17,10 +17,8 @@
     }
 
     const STYLE_ID = "imberio-route-modal-css";
-    const SYNC_SHADOW_STYLE_ID = "imberio-rm-sync-hide-css";
     const SHELL_HOST_ID = "imberio-rm-shell-host";
     const HEADER_HOST_ID = "imberio-rm-header-host";
-    const FROZEN_BG_ID = "imberio-rm-frozen-bg";
     const BG_ATTR = "data-imberio-rm-bg";
     const MODAL_ATTR = "data-imberio-rm-modal";
 
@@ -28,14 +26,8 @@
     let lastNonModalHash = "#/";
     let lastNonModalHistoryIdx = null;
     let lastSettingsSubHash = "#/settings";
-    let modalHashStack = [];
-    let lastModalHistoryLen = window.history.length;
-    let lastModalHistoryIdx = null;
-    let sawPopInSession = false;
-    let lastForwardIntentAt = 0;
-    let lastProcessedHash = null;
-    let lastProcessedAt = 0;
-    let dispatchingNudge = false;
+    let modalHistoryDepth = 0;
+    let lastModalHash = "";
     let currentRouteType = null; // "settings" | "addons" | "plugins" | null
     let wasModalOpen = false;
     let downOnBackdrop = false;
@@ -47,13 +39,8 @@
     let enterTimer = null;
     let pendingOpenCleanupTimer = null;
     let pluginsRetryTimer = null;
-    let scrollRestoreTimer = null;
-    let scrollRestoreGen = 0;
     let routesObserver = null;
     let savedScrollPositions = [];
-    let frozenBgActive = false;
-    let frozenBgFadeTimer = null;
-    let frozenBgScrolls = [];
 
     // Persisted across tab switches & reopen so Plugins/iMBerio never re-fetches or hits 3s build cooldown
     let stashedEnhanced = null; // { pageContainer, navGroup, navFooter }
@@ -69,27 +56,6 @@
         }
     }
 
-    function getDeepActiveElement(root = document) {
-        let el = root && root.activeElement ? root.activeElement : null;
-        while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-            el = el.shadowRoot.activeElement;
-        }
-        return el;
-    }
-
-    function isVisibleElement(el) {
-        if (!el || !el.isConnected) return false;
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return false;
-        let cur = el;
-        while (cur && cur !== document.documentElement) {
-            const cs = window.getComputedStyle(cur);
-            if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
-            cur = cur.parentElement;
-        }
-        return true;
-    }
-
     function getModalRouteType(hash) {
         const clean = (hash || "").split("?")[0].toLowerCase();
         if (clean === "#/settings/enhanced/plugins" || clean.startsWith("#/settings/enhanced/plugins/")) return "plugins";
@@ -98,57 +64,16 @@
         return null;
     }
 
-    function isInsideInactiveRoute(el) {
-        const route = el && typeof el.closest === "function" ? el.closest(".route-container") : null;
-        if (!route) return false;
-        if (route.getAttribute(BG_ATTR) === "1") return true;
-        const activeModal = findActiveModalRoot();
-        return Boolean(activeModal && route !== activeModal);
-    }
-
     function hasOpenStremioInnerModal() {
         const modalContainers = document.querySelectorAll('.modals-container, [class*="modals-container"]');
         for (let i = 0; i < modalContainers.length; i++) {
-            const mc = modalContainers[i];
-            if (isInsideInactiveRoute(mc)) continue;
-            const children = mc.children;
-            for (let j = 0; j < children.length; j++) {
-                const ch = children[j];
-                if (ch.hasAttribute("data-focus-guard")) continue;
-                if (isVisibleElement(ch)) return true;
-            }
+            if (modalContainers[i].children.length > 0) return true;
         }
-        const dialogs = document.querySelectorAll(
-            '[class*="modal-dialog-container"], [class*="modal-dialog-content"], [class*="bottom-sheet-"][class*="open-"], [class*="shortcuts-modal-"], [class*="gamepad-modal-"], [class*="welcome-modal-"], [role="dialog"][aria-modal="true"], .enhanced-modal-dialog'
+        return Boolean(
+            document.querySelector(
+                '[class*="modal-dialog-container"], [class*="modal-dialog-content"], [class*="bottom-sheet-"][class*="open-"], [class*="shortcuts-modal-"], [class*="gamepad-modal-"], [class*="welcome-modal-"], [role="dialog"][aria-modal="true"], .enhanced-modal-dialog'
+            )
         );
-        for (let i = 0; i < dialogs.length; i++) {
-            const el = dialogs[i];
-            if (el.hasAttribute("data-focus-guard") || isInsideInactiveRoute(el)) continue;
-            if (isVisibleElement(el)) return true;
-        }
-        return false;
-    }
-
-    function syncStremioSyncVisibility(hidePanels) {
-        const host = document.getElementById("stremiosync-root");
-        if (!host) return;
-        const sr = host.shadowRoot;
-        if (sr && !sr.getElementById(SYNC_SHADOW_STYLE_ID)) {
-            const st = document.createElement("style");
-            st.id = SYNC_SHADOW_STYLE_ID;
-            st.textContent = `
-                :host([data-imberio-rm-modal="1"]) #panel:not(.inplayer),
-                :host([data-imberio-rm-modal="1"]) #pill {
-                    display: none !important;
-                }
-            `;
-            sr.appendChild(st);
-        }
-        if (hidePanels) {
-            host.setAttribute(MODAL_ATTR, "1");
-        } else {
-            host.removeAttribute(MODAL_ATTR);
-        }
     }
 
     function clearPluginsRetry() {
@@ -164,7 +89,6 @@
         if (popFallbackTimer) { clearTimeout(popFallbackTimer); popFallbackTimer = null; }
         if (enterTimer) { clearTimeout(enterTimer); enterTimer = null; }
         if (pendingOpenCleanupTimer) { clearTimeout(pendingOpenCleanupTimer); pendingOpenCleanupTimer = null; }
-        if (scrollRestoreTimer) { clearTimeout(scrollRestoreTimer); scrollRestoreTimer = null; }
         clearPluginsRetry();
     }
 
@@ -247,40 +171,6 @@
         }
     }
 
-    function dedupeEnhancedCategories(enhancedEl) {
-        if (!enhancedEl) return;
-        const byCat = new Map();
-        const cats = Array.from(enhancedEl.querySelectorAll(":scope > .enhanced-category[data-category]"));
-        for (const catEl of cats) {
-            const key = (catEl.getAttribute("data-category") || "").toLowerCase();
-            if (!key) continue;
-            if (!byCat.has(key)) {
-                byCat.set(key, catEl);
-                continue;
-            }
-            const keeper = byCat.get(key);
-            const hasLiveHost = (el) =>
-                Boolean(
-                    el.querySelector(
-                        "#imberio-plugins-embedded-host, #imberio-uic-host, #imberio-ui-customizer-host, #imberio-ssc-settings-host"
-                    )
-                );
-            if (!hasLiveHost(keeper) && hasLiveHost(catEl)) {
-                // Swap so we keep the hydrated category with live hosts
-                keeper.replaceWith(catEl);
-                byCat.set(key, catEl);
-            } else {
-                // Preserve any unique live plugin host before removing duplicate category
-                catEl.querySelectorAll('[id^="imberio-"]').forEach((hostNode) => {
-                    if (hostNode.id && !keeper.querySelector(`#${CSS.escape(hostNode.id)}`)) {
-                        keeper.appendChild(hostNode);
-                    }
-                });
-                catEl.remove();
-            }
-        }
-    }
-
     function restoreEnhancedDom() {
         const root = findActiveModalRoot();
         if (!root) return false;
@@ -290,39 +180,11 @@
         const pane = content.querySelector('[class*="pane-"]');
         const nav = content.querySelector(":scope > nav");
 
-        if (pane) {
-            // Remove any duplicate .enhanced-page-container nodes if preload raced
-            const pageContainers = Array.from(pane.querySelectorAll(":scope > .enhanced-page-container"));
-            if (pageContainers.length > 1) {
-                const keeper =
-                    pageContainers.find((pc) => pc.querySelector("#imberio-plugins-embedded-host")) ||
-                    pageContainers[0];
-                for (const pc of pageContainers) {
-                    if (pc !== keeper) pc.remove();
-                }
-            }
-        }
-
-        const existingEnhanced = pane?.querySelector("#enhanced") || null;
-
         if (stashedEnhanced) {
-            if (pane && stashedEnhanced.pageContainer) {
-                if (existingEnhanced) {
-                    // Preload already started inserting a live #enhanced — reuse it cleanly instead of colliding!
-                    if (stashedEnhanced.pageContainer !== existingEnhanced.closest(".enhanced-page-container")) {
-                        const stashedPluginsHost = stashedEnhanced.pageContainer.querySelector("#imberio-plugins-embedded-host");
-                        const livePluginsCat = existingEnhanced.querySelector('.enhanced-category[data-category="plugins"]');
-                        if (stashedPluginsHost && livePluginsCat && !livePluginsCat.querySelector("#imberio-plugins-embedded-host")) {
-                            livePluginsCat.innerHTML = "";
-                            livePluginsCat.appendChild(stashedPluginsHost);
-                        }
-                    }
-                    stashedEnhanced = null;
-                } else {
-                    pane.appendChild(stashedEnhanced.pageContainer);
-                }
+            if (pane && !pane.querySelector("#enhanced") && stashedEnhanced.pageContainer) {
+                pane.appendChild(stashedEnhanced.pageContainer);
             }
-            if (nav && !nav.querySelector("[data-enhanced-nav]") && stashedEnhanced?.navGroup) {
+            if (nav && !nav.querySelector("[data-enhanced-nav]") && stashedEnhanced.navGroup) {
                 const groups = Array.from(nav.querySelectorAll(':scope > div[class*="group-"]'));
                 const insertBefore = groups.length ? groups[groups.length - 1] : null;
                 if (insertBefore && insertBefore.parentElement === nav) {
@@ -336,19 +198,8 @@
             }
         }
 
-        if (nav) {
-            const navGroups = Array.from(nav.querySelectorAll(':scope > [data-enhanced-nav=""]'));
-            for (let i = 1; i < navGroups.length; i++) navGroups[i].remove();
-            const navFooters = Array.from(nav.querySelectorAll(':scope > [data-enhanced-nav="footer"]'));
-            for (let i = 1; i < navFooters.length; i++) navFooters[i].remove();
-        }
-
-        const enhancedPage = root.querySelector("#enhanced") || document.getElementById("enhanced");
-        if (enhancedPage) {
-            dedupeEnhancedCategories(enhancedPage);
-        }
-
         const match = (location.hash || "").match(/^#\/settings\/enhanced(?:\/([a-z]+))?/i);
+        const enhancedPage = root.querySelector("#enhanced") || document.getElementById("enhanced");
         const hasPluginsHost = Boolean(enhancedPage?.querySelector("#imberio-plugins-embedded-host"));
 
         if (match) {
@@ -380,7 +231,7 @@
             return;
         }
         // Cold-start guard: while checkSettings() is building (or waiting on its 3s cooldown),
-        // hide the wrong Interface pane so it never flashes under the Plugins tab, and auto-retry gently!
+        // hide the wrong Interface pane so it never flashes under the Plugins tab, and auto-retry!
         document.documentElement.classList.add("imberio-rm-plugins-pending");
         if (pluginsRetryTimer) return;
         let attempts = 0;
@@ -394,76 +245,18 @@
             if (restoreEnhancedDom()) {
                 return;
             }
-            // Only gently nudge preload checkSettings() when #enhanced is genuinely absent
-            const root = findActiveModalRoot();
-            const hasEnhanced = Boolean((root && root.querySelector("#enhanced")) || document.getElementById("enhanced"));
-            if (!hasEnhanced && attempts <= 5) {
-                dispatchingNudge = true;
-                try { window.dispatchEvent(new Event("hashchange")); } catch {}
-                finally { dispatchingNudge = false; }
-            }
-            if (attempts >= 6) {
+            // Gently nudge preload checkSettings() once its cooldown elapses
+            try { window.dispatchEvent(new Event("hashchange")); } catch {}
+            if (attempts >= 18) {
                 document.documentElement.classList.remove("imberio-rm-plugins-pending");
                 clearPluginsRetry();
             }
-        }, 480);
+        }, 220);
     }
 
     // ========================================================================
-    // UNDERLYING LIVE BACKGROUND SNAPSHOT, FROZEN EPHEMERAL CLONE & SCROLL LOCK
+    // UNDERLYING LIVE BACKGROUND SNAPSHOT & SCROLL LOCK
     // ========================================================================
-    function clearFrozenBg() {
-        if (frozenBgFadeTimer) { clearTimeout(frozenBgFadeTimer); frozenBgFadeTimer = null; }
-        frozenBgActive = false;
-        frozenBgScrolls = [];
-        document.documentElement.classList.remove("imberio-rm-frozen-bg", "imberio-rm-frozen-fading");
-        document.getElementById(FROZEN_BG_ID)?.remove();
-    }
-
-    function restoreFrozenBgScroll() {
-        if (!frozenBgScrolls.length) return;
-        const wrap = document.getElementById(FROZEN_BG_ID);
-        const clone = wrap?.firstElementChild;
-        if (!clone) return;
-        const cloneNodes = [clone, ...clone.querySelectorAll("div, main, section, ul")];
-        for (let i = 0; i < frozenBgScrolls.length; i++) {
-            const [idx, top] = frozenBgScrolls[i];
-            if (cloneNodes[idx] && cloneNodes[idx].scrollTop !== top) {
-                cloneNodes[idx].scrollTop = top;
-            }
-        }
-    }
-
-    function captureFrozenRouteClone(target) {
-        clearFrozenBg();
-        if (!target || !target.isConnected) return;
-        try {
-            const origScrolls = [];
-            const origNodes = [target, ...target.querySelectorAll("div, main, section, ul")];
-            for (let i = 0; i < origNodes.length; i++) {
-                if (origNodes[i].scrollTop > 0) origScrolls.push([i, origNodes[i].scrollTop]);
-            }
-
-            const clone = target.cloneNode(true);
-            // CRITICAL: Strip .route-container so this inert clone NEVER hijacks
-            // document.querySelectorAll('.route-container') in PopupPanels, AddonToggle, or other plugins!
-            clone.classList.remove("route-container");
-            clone.classList.add("imberio-rm-frozen-route");
-            clone.removeAttribute(BG_ATTR);
-            clone.removeAttribute(MODAL_ATTR);
-            clone.querySelectorAll("video, audio, iframe, script").forEach((n) => n.remove());
-            // Strip IDs on cloned subtree to avoid duplicate DOM IDs conflicting with live app/plugins
-            clone.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
-
-            const wrap = document.createElement("div");
-            wrap.id = FROZEN_BG_ID;
-            wrap.setAttribute("aria-hidden", "true");
-            wrap.appendChild(clone);
-            document.body.appendChild(wrap);
-            frozenBgScrolls = origScrolls;
-        } catch {}
-    }
-
     function snapshotUnderlyingRoute() {
         const routes = Array.from(document.querySelectorAll(".route-container"));
         const target = routes.length ? routes[routes.length - 1] : null;
@@ -481,8 +274,6 @@
                 savedScrollPositions.push({ el, top: el.scrollTop });
             }
         }
-        // Capture inert visual freeze-frame in case React unmounts an ephemeral route (e.g. Detail Page / Search)
-        captureFrozenRouteClone(target);
         return true;
     }
 
@@ -511,45 +302,20 @@
     function ensureUnderlyingBgMarked() {
         const routes = Array.from(document.querySelectorAll(".route-container"));
         const activeRoute = routes.length ? routes[routes.length - 1] : null;
-        const frozenEl = document.getElementById(FROZEN_BG_ID);
         let bg = document.querySelector(`.route-container[${BG_ATTR}="1"]`);
-
-        // 1. If the original snapshotted route stayed mounted in DOM (e.g. Home / Discover / Calendar / Detail),
-        //    keep it live as long as React hasn't reused that exact node for Settings/Addons!
         if (bg && bg.isConnected) {
-            const bgBecameModal = Boolean(
-                bg === activeRoute &&
-                bg.querySelector('[class*="settings-content-"], [class*="addons-content-"]')
-            );
-            if (!bgBecameModal) {
-                frozenBgActive = false;
-                document.documentElement.classList.remove("imberio-rm-frozen-bg");
+            if (routes.length <= 1 || bg !== activeRoute) {
                 return true;
             }
             bg.removeAttribute(BG_ATTR);
         }
-
-        // 2. If React UNMOUNTED the original ephemeral route (e.g. Detail Page / Search), show its frozen visual clone instead of falling back to Home!
-        if (frozenEl && frozenEl.isConnected) {
-            frozenBgActive = true;
-            document.documentElement.classList.add("imberio-rm-frozen-bg");
-            restoreFrozenBgScroll();
-            requestAnimationFrame(restoreFrozenBgScroll);
-            return true;
-        }
-
-        // 3. Fallback when opened via direct URL hash without a prior snapshot
         if (routes.length >= 2) {
             const prev = routes[routes.length - 2];
             if (prev && prev !== activeRoute) {
                 prev.setAttribute(BG_ATTR, "1");
-                frozenBgActive = false;
-                document.documentElement.classList.remove("imberio-rm-frozen-bg");
                 return true;
             }
         }
-        frozenBgActive = false;
-        document.documentElement.classList.remove("imberio-rm-frozen-bg");
         return false;
     }
 
@@ -624,27 +390,15 @@
         } else if (targetType === "plugins") {
             targetHash = "#/settings/enhanced/plugins";
         } else {
-            let sub = lastSettingsSubHash && getModalRouteType(lastSettingsSubHash) === "settings"
+            const sub = lastSettingsSubHash && getModalRouteType(lastSettingsSubHash) === "settings"
                 ? lastSettingsSubHash
                 : "#/settings";
-            if (/^#\/settings\/enhanced\/ui(?:[/?]|$)/i.test(sub)) {
-                const uiSelector = "#imberio-uic-host, #imberio-ui-customizer-host, #imberio-ssc-settings-host, .enhanced-category[data-category=\"ui\"]";
-                const uiAvailable = Boolean(
-                    document.querySelector(uiSelector) ||
-                    stashedEnhanced?.pageContainer?.querySelector(uiSelector)
-                );
-                if (!uiAvailable) {
-                    sub = "#/settings";
-                    lastSettingsSubHash = "#/settings";
-                }
-            }
             targetHash = sub;
         }
 
         // Optimistically glide the switcher pill on frame 0 for instantaneous visual response
         ensureModalHeader(targetType);
         if (location.hash !== targetHash) {
-            lastForwardIntentAt = performance.now();
             location.hash = targetHash;
         }
     }
@@ -762,16 +516,13 @@
     // STYLES
     // ========================================================================
     function injectStyles() {
-        if (document.getElementById(STYLE_ID)) return;
-        const style = document.createElement("style");
-        style.id = STYLE_ID;
+        let style = document.getElementById(STYLE_ID);
+        if (!style) {
+            style = document.createElement("style");
+            style.id = STYLE_ID;
+            document.head.appendChild(style);
+        }
         style.textContent = `
-            /* Responsive sheet dimensions shared across shell, route-content & floating switcher pill */
-            html.imberio-route-modal-active {
-                --imberio-rm-sheet-w: min(1480px, 88vw, calc(84vh * 16 / 9));
-                --imberio-rm-sheet-h: min(84vh, max(560px, calc(min(1480px, 88vw) * 9 / 16)));
-            }
-
             /* Hide Addons & Settings from left vertical sidebar */
             [class*="vertical-nav-bar"] a[href="#/addons"],
             [class*="vertical-nav-bar"] a[href^="#/addons/"],
@@ -814,77 +565,16 @@
                 to { opacity: 1; }
             }
             @keyframes imberioRmSheetIn {
-                from { opacity: 0.25; clip-path: inset(11% 8% 11% 8% round 32px); }
-                to { opacity: 1; clip-path: inset(0% 0% 0% 0% round 24px); }
-            }
-            @keyframes imberioRmSheetOut {
-                from { opacity: 1; clip-path: inset(0% 0% 0% 0% round 24px); }
-                to { opacity: 0; clip-path: inset(9% 7% 9% 7% round 30px); }
+                from { opacity: 0; transform: translateY(22px) scale(0.968); }
+                to { opacity: 1; transform: translateY(0) scale(1); }
             }
 
-            /* Keep Stremio's update/status toast stack neatly tucked in the bottom-right corner without blocking actions */
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) [class*="toasts-container-"] {
-                top: auto !important;
-                bottom: 18px !important;
-                right: 18px !important;
-                left: auto !important;
-                max-width: min(360px, 86vw) !important;
-                z-index: 46 !important;
-            }
-
-            /* ================================================================
-               FROZEN EPHEMERAL ROUTE BACKDROP (Discover / Calendar / Detail / Search — ZERO Home Flip, ZERO Zoom-Out!)
-               ================================================================ */
-            #${FROZEN_BG_ID} {
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) #stremiosync-root {
                 display: none !important;
-                position: fixed !important;
-                inset: 0 !important;
-                z-index: 35 !important;
-                pointer-events: none !important;
-                overflow: hidden !important;
-                background: var(--background-color-primary, #0c0b16) !important;
-            }
-            #${FROZEN_BG_ID} > .imberio-rm-frozen-route {
-                position: absolute !important;
-                inset: 0 !important;
-                width: 100% !important;
-                height: 100% !important;
-                display: block !important;
-                visibility: visible !important;
-                opacity: 1 !important;
-                pointer-events: none !important;
-            }
-            #${FROZEN_BG_ID} > .imberio-rm-frozen-route > .route-content {
-                position: absolute !important;
-                inset: 0 !important;
-                width: 100% !important;
-                height: 100% !important;
-                overflow: hidden !important;
-                pointer-events: none !important;
-            }
-            html.imberio-route-modal-active.imberio-rm-frozen-bg #${FROZEN_BG_ID} {
-                display: block !important;
-                opacity: 1 !important;
-                transform: none !important;
-                filter: none !important;
-            }
-            html.imberio-route-modal-active.imberio-rm-frozen-bg.imberio-route-modal-closing #${FROZEN_BG_ID} {
-                transform: none !important;
-                filter: none !important;
-            }
-            html.imberio-rm-finishing.imberio-rm-frozen-bg #${FROZEN_BG_ID},
-            html.imberio-rm-frozen-fading #${FROZEN_BG_ID} {
-                display: block !important;
-                transform: none !important;
-                filter: none !important;
-                transition: opacity 110ms ease !important;
-            }
-            html.imberio-rm-frozen-fading #${FROZEN_BG_ID} {
-                opacity: 0 !important;
             }
 
             /* ================================================================
-               LIVE REAL-TIME UNDERLYING BACKGROUND (Static 1:1 Scale — Blur Handled by Backdrop Shell!)
+               LIVE REAL-TIME UNDERLYING BACKGROUND (Depth Zoom + Blur)
                ================================================================ */
             html.imberio-route-modal-active.imberio-rm-live-bg .route-container[${BG_ATTR}="1"] {
                 display: block !important;
@@ -893,16 +583,20 @@
                 pointer-events: none !important;
                 z-index: 1 !important;
                 overflow: hidden !important;
-                transform: none !important;
-                filter: none !important;
+                transform: scale(0.97) !important;
+                filter: blur(14px) brightness(0.52) saturate(1.12) !important;
+                transform-origin: center center !important;
+                will-change: transform, filter !important;
+                transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms cubic-bezier(0.22, 1, 0.36, 1) !important;
             }
 
             html.imberio-route-modal-active.imberio-rm-live-bg.imberio-route-modal-closing .route-container[${BG_ATTR}="1"] {
-                transform: none !important;
-                filter: none !important;
+                transform: scale(1) !important;
+                filter: blur(0px) brightness(1) saturate(1) !important;
+                transition: transform 195ms cubic-bezier(0.22, 1, 0.36, 1), filter 195ms cubic-bezier(0.22, 1, 0.36, 1) !important;
             }
 
-            /* Seamless zero-frame handoff while React unmounts/swaps the closing modal route */
+            /* Seamless zero-frame handoff while React unmounts the closing modal route */
             html.imberio-rm-finishing .route-container[${BG_ATTR}="1"] {
                 display: block !important;
                 visibility: visible !important;
@@ -915,8 +609,8 @@
                 will-change: auto !important;
                 transition: none !important;
             }
-            html.imberio-rm-finishing:not(.imberio-rm-frozen-bg) .route-container[${MODAL_ATTR}="1"],
-            html.imberio-rm-finishing:not(.imberio-rm-frozen-bg) .route-container:last-child:not([${BG_ATTR}="1"]),
+            html.imberio-rm-finishing .route-container[${MODAL_ATTR}="1"],
+            html.imberio-rm-finishing .route-container:last-child:not([${BG_ATTR}="1"]),
             html.imberio-rm-finishing #${SHELL_HOST_ID},
             html.imberio-rm-finishing #${HEADER_HOST_ID} {
                 display: none !important;
@@ -926,30 +620,21 @@
                 transition: none !important;
                 animation: none !important;
             }
-            /* When closing under frozen clone (Discover/Calendar/Library/Detail), keep the swapped route underneath z-index 35 so it mounts & paints silently! */
-            html.imberio-rm-finishing.imberio-rm-frozen-bg .route-container[${MODAL_ATTR}="1"],
-            html.imberio-rm-finishing.imberio-rm-frozen-bg .route-container:last-child:not([${BG_ATTR}="1"]) {
-                position: relative !important;
-                z-index: 1 !important;
-                pointer-events: none !important;
-            }
 
             /* ================================================================
-               PERSISTENT GLASS SHEET SHELL & HEADER (GPU Backdrop Blur — Zero Zoom-Out!)
+               PERSISTENT 16:9 GLASS SHEET SHELL & HEADER (NEVER UNMOUNTS ON TAB SWITCH!)
                ================================================================ */
             #${SHELL_HOST_ID} {
                 position: fixed !important;
                 inset: 0 !important;
                 z-index: 38 !important;
-                background: rgba(6, 5, 14, 0.52) !important;
-                backdrop-filter: blur(14px) saturate(1.12) !important;
-                -webkit-backdrop-filter: blur(14px) saturate(1.12) !important;
+                background: rgba(6, 5, 14, 0.46) !important;
                 display: flex !important;
                 align-items: center !important;
                 justify-content: center !important;
                 padding: 28px !important;
                 pointer-events: auto !important;
-                transition: opacity 185ms ease, background-color 185ms ease, backdrop-filter 185ms ease !important;
+                transition: opacity 185ms ease, background-color 185ms ease !important;
             }
             html.imberio-route-modal-active.imberio-rm-entering #${SHELL_HOST_ID} {
                 animation: imberioRmBackdropIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -957,16 +642,29 @@
             html.imberio-route-modal-active.imberio-route-modal-closing #${SHELL_HOST_ID} {
                 opacity: 0 !important;
                 background: rgba(6, 5, 14, 0) !important;
-                backdrop-filter: blur(0px) !important;
-                -webkit-backdrop-filter: blur(0px) !important;
+                pointer-events: none !important;
+            }
+
+            /* Fallback static blurred snapshot ONLY when no live underlying route exists */
+            html.imberio-route-modal-active:not(.imberio-rm-live-bg):not(.imberio-rm-finishing) #${SHELL_HOST_ID}::before {
+                content: "" !important;
+                position: fixed !important;
+                inset: -24px !important;
+                z-index: -1 !important;
+                background-image: var(--imberio-rm-backdrop-img, none) !important;
+                background-size: cover !important;
+                background-position: center !important;
+                filter: blur(16px) saturate(1.08) brightness(0.42) !important;
+                transform: scale(1.04) !important;
                 pointer-events: none !important;
             }
 
             #${SHELL_HOST_ID} .imberio-rm-shell-card {
-                width: var(--imberio-rm-sheet-w) !important;
-                height: var(--imberio-rm-sheet-h) !important;
+                width: min(1480px, 88vw, calc(84vh * 16 / 9)) !important;
+                height: auto !important;
+                aspect-ratio: 16 / 9 !important;
                 max-width: 90vw !important;
-                max-height: 86vh !important;
+                max-height: 84vh !important;
                 border-radius: 24px !important;
                 background:
                     radial-gradient(620px 210px at 50% 0%, rgba(123, 91, 245, 0.22), transparent 72%),
@@ -976,22 +674,23 @@
                     0 36px 96px rgba(0, 0, 0, 0.78),
                     0 0 0 1px rgba(255, 255, 255, 0.05) inset !important;
                 pointer-events: auto !important;
-                will-change: clip-path, opacity !important;
+                transition: transform 185ms cubic-bezier(0.4, 0, 1, 1), opacity 165ms ease !important;
             }
             html.imberio-route-modal-active.imberio-rm-entering #${SHELL_HOST_ID} .imberio-rm-shell-card {
-                animation: imberioRmSheetIn 310ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                animation: imberioRmSheetIn 280ms cubic-bezier(0.16, 1, 0.3, 1);
             }
             html.imberio-route-modal-active.imberio-route-modal-closing #${SHELL_HOST_ID} .imberio-rm-shell-card {
-                animation: imberioRmSheetOut 185ms cubic-bezier(0.4, 0, 1, 1) forwards;
+                opacity: 0 !important;
+                transform: translateY(18px) scale(0.968) !important;
             }
 
-            /* Persistent Top Switcher Pill anchored cleanly to the exact top edge of the sheet */
+            /* Persistent Top Switcher Pill anchored cleanly to the exact top edge of the 16:9 sheet */
             #${HEADER_HOST_ID} {
                 position: fixed !important;
                 left: 50% !important;
-                top: calc(50vh - var(--imberio-rm-sheet-h) / 2) !important;
+                top: calc(50vh - (min(1480px, 88vw, calc(84vh * 16 / 9)) * 9 / 16) / 2) !important;
                 transform: translateX(-50%) !important;
-                width: var(--imberio-rm-sheet-w) !important;
+                width: min(1480px, 88vw, calc(84vh * 16 / 9)) !important;
                 max-width: 90vw !important;
                 height: 56px !important;
                 z-index: 45 !important;
@@ -1008,7 +707,7 @@
             }
 
             /* ================================================================
-               ACTIVE ROUTE LAYER INSIDE THE PERSISTENT SHEET
+               ACTIVE ROUTE LAYER INSIDE THE PERSISTENT 16:9 SHEET
                ================================================================ */
             html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) {
                 position: fixed !important;
@@ -1026,8 +725,8 @@
 
             /* Automatically lift route stacking context above persistent header whenever ANY Stremio inner modal/overlay/dialog opens */
             html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]):has(
-                .modals-container:has(> :not([data-focus-guard])),
-                [class*="modals-container"]:has(> :not([data-focus-guard])),
+                .modals-container:not(:empty),
+                [class*="modals-container"]:not(:empty),
                 [class*="modal-dialog-container"],
                 [class*="bottom-sheet-"][class*="open-"],
                 [class*="shortcuts-modal-"],
@@ -1044,22 +743,20 @@
             html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="welcome-modal-"],
             html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="modal-container"],
             html.imberio-route-modal-active:not(.imberio-rm-finishing) body > [class*="bottom-sheet-"][class*="open-"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) #app > [class*="router-"] > .modals-container:has(> :not([data-focus-guard])) {
+            html.imberio-route-modal-active:not(.imberio-rm-finishing) #app > [class*="router-"] > .modals-container:not(:empty) {
                 z-index: 95 !important;
             }
 
             /* Tuck the Settings/Addons/Plugins switcher pill cleanly behind any open inner modal backdrop so it never floats on top */
             html.imberio-route-modal-active:not(.imberio-rm-finishing):has(
-                .route-container:last-child:not([${BG_ATTR}="1"]) .modals-container:has(> :not([data-focus-guard])),
-                .route-container:last-child:not([${BG_ATTR}="1"]) [class*="modals-container"]:has(> :not([data-focus-guard])),
-                #app > [class*="router-"] > .modals-container:has(> :not([data-focus-guard])),
-                .route-container:last-child:not([${BG_ATTR}="1"]) [class*="modal-dialog-container"],
-                body > [class*="modal-container"],
-                body > [class*="bottom-sheet-"][class*="open-"],
-                body > [class*="shortcuts-modal-"],
-                body > [class*="gamepad-modal-"],
-                body > [class*="welcome-modal-"],
-                .route-container:last-child:not([${BG_ATTR}="1"]) [role="dialog"][aria-modal="true"],
+                .modals-container:not(:empty),
+                [class*="modals-container"]:not(:empty),
+                [class*="modal-dialog-container"],
+                [class*="bottom-sheet-"][class*="open-"],
+                [class*="shortcuts-modal-"],
+                [class*="gamepad-modal-"],
+                [class*="welcome-modal-"],
+                [role="dialog"][aria-modal="true"],
                 .enhanced-modal-dialog
             ) #${HEADER_HOST_ID} {
                 z-index: 39 !important;
@@ -1074,82 +771,27 @@
             html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
                 position: relative !important;
                 flex: 0 0 auto !important;
-                width: var(--imberio-rm-sheet-w) !important;
-                height: var(--imberio-rm-sheet-h) !important;
+                width: min(1480px, 88vw, calc(84vh * 16 / 9)) !important;
+                height: auto !important;
+                aspect-ratio: 16 / 9 !important;
                 max-width: 90vw !important;
-                max-height: 86vh !important;
+                max-height: 84vh !important;
                 border-radius: 24px !important;
                 background: transparent !important;
                 border: 0 !important;
                 box-shadow: none !important;
                 overflow: hidden !important;
                 pointer-events: auto !important;
-                will-change: clip-path, opacity !important;
-            }
-
-            /* Neutralize Stremio seasonal decorations (New Year fireworks/cityscape/clock-tower) & container artwork inside the Popup Sheet */
-            html[class*="theme-"].imberio-route-modal-active:not(.imberio-rm-finishing)::before,
-            html[class*="theme-"].imberio-route-modal-active:not(.imberio-rm-finishing)::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) body[class*="theme-"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) body[class*="theme-"]::after {
-                content: none !important;
-                display: none !important;
-                background-image: none !important;
-            }
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-container"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-container"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-content-"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="nav-content-container"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="main-nav-bars-container"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="page-container-"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="pane-"],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"] {
-                background-image: none !important;
-            }
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-container"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-container"]::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"]::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-container"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-container"]::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="page-container-"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="page-container-"]::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="pane-"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="pane-"]::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"]::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"]::after,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="theme-"]:not(#enhanced *):not(.enhanced-page-container *)::before,
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="theme-"]:not(#enhanced *):not(.enhanced-page-container *)::after {
-                content: none !important;
-                display: none !important;
-                background-image: none !important;
-            }
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="new-year" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="firework" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="seasonal" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="holiday" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="christmas" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="cityscape" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="decoration" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="background-image" i]:not([class*="poster"]):not([class*="logo"]):not([class*="icon"]),
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content img[src*="new-year" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content img[src*="firework" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content img[src*="holiday" i],
-            html.imberio-route-modal-active:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content img[src*="seasonal" i] {
-                display: none !important;
-                background-image: none !important;
+                transition: transform 185ms cubic-bezier(0.4, 0, 1, 1), opacity 165ms ease !important;
             }
 
             html.imberio-route-modal-active.imberio-rm-entering:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
-                animation: imberioRmSheetIn 310ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                animation: imberioRmSheetIn 280ms cubic-bezier(0.16, 1, 0.3, 1);
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
-                animation: imberioRmSheetOut 185ms cubic-bezier(0.4, 0, 1, 1) forwards;
+                opacity: 0 !important;
+                transform: translateY(18px) scale(0.968) !important;
             }
 
             /* Eliminate Stremio's slow 350ms opacity-0 reload fade on cards INSIDE the popup sheet only */
@@ -1332,7 +974,6 @@
                 margin-right: auto !important;
             }
         `;
-        document.head.appendChild(style);
     }
 
     // ========================================================================
@@ -1343,16 +984,12 @@
         clearPluginsRetry();
         if (finishFallbackTimer) { clearTimeout(finishFallbackTimer); finishFallbackTimer = null; }
         if (popFallbackTimer) { clearTimeout(popFallbackTimer); popFallbackTimer = null; }
-        if (scrollRestoreTimer) { clearTimeout(scrollRestoreTimer); scrollRestoreTimer = null; }
-        scrollRestoreGen++;
         wasModalOpen = false;
         closingModal = false;
         finishingClose = false;
         currentRouteType = null;
-        modalHashStack = [];
-        sawPopInSession = false;
-        lastModalHistoryLen = window.history.length;
-        lastModalHistoryIdx = getCurrentHistoryIdx();
+        modalHistoryDepth = 0;
+        lastModalHash = "";
 
         if (!getModalRouteType(location.hash)) {
             if (location.hash) lastNonModalHash = location.hash;
@@ -1361,7 +998,6 @@
         }
 
         removePersistentShell();
-        syncStremioSyncVisibility(false);
         document.documentElement.classList.remove(
             "imberio-route-modal-active",
             "imberio-route-modal-closing",
@@ -1371,24 +1007,9 @@
             "imberio-rm-plugins-pending"
         );
         delete document.documentElement.dataset.imberioRouteModal;
+        document.documentElement.style.removeProperty("--imberio-rm-backdrop-img");
         document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
         document.querySelectorAll(`.route-container[${MODAL_ATTR}="1"]`).forEach((el) => el.removeAttribute(MODAL_ATTR));
-
-        // If an ephemeral route clone (e.g. Detail Page) covered the transition, cross-fade it out smoothly once live route paints!
-        const frozenEl = document.getElementById(FROZEN_BG_ID);
-        if (frozenEl && frozenBgActive) {
-            const isDetailReturn = /^#\/(detail|metadetails|search)\//i.test(location.hash || "");
-            const settleMs = isDetailReturn ? 150 : 20;
-            if (frozenBgFadeTimer) clearTimeout(frozenBgFadeTimer);
-            frozenBgFadeTimer = setTimeout(() => {
-                document.documentElement.classList.add("imberio-rm-frozen-fading");
-                frozenBgFadeTimer = setTimeout(() => {
-                    clearFrozenBg();
-                }, 130);
-            }, settleMs);
-        } else {
-            clearFrozenBg();
-        }
 
         restoreUnderlyingScroll();
         requestAnimationFrame(restoreUnderlyingScroll);
@@ -1399,29 +1020,8 @@
         if (finishFallbackTimer) { clearTimeout(finishFallbackTimer); finishFallbackTimer = null; }
 
         const isGone = () => {
-            const h = location.hash || "";
-            if (getModalRouteType(h)) return false;
-            // Stremio often REUSES the same .route-container DOM node when swapping Settings/Addons
-            // back to Discover/Calendar/Library/Detail! So check EITHER unmounted OR swapped away from modal content.
-            const stillHasModalContent = Boolean(
-                outgoingModalEl &&
-                outgoingModalEl.isConnected &&
-                outgoingModalEl.querySelector('[class*="settings-content-"], [class*="addons-content-"]')
-            );
-            if (stillHasModalContent) return false;
-
-            if (frozenBgActive) {
-                const routes = document.querySelectorAll(".route-container");
-                const last = routes.length ? routes[routes.length - 1] : null;
-                if (!last) return false;
-                if (/^#\/(detail|metadetails)\//i.test(h)) return Boolean(last.querySelector('[class*="details-"]'));
-                if (/^#\/discover/i.test(h)) return Boolean(last.querySelector('[class*="discover-"], [class*="meta-items-"]'));
-                if (/^#\/calendar/i.test(h)) return Boolean(last.querySelector('[class*="calendar-"]') || document.getElementById("tvtc-host"));
-                if (/^#\/library/i.test(h)) return Boolean(last.querySelector('[class*="library-"], [class*="meta-items-"]'));
-                if (/^#\/search/i.test(h)) return Boolean(last.querySelector('[class*="search-"]'));
-                return true;
-            }
-            if (outgoingModalEl && !outgoingModalEl.isConnected) return true;
+            if (getModalRouteType(location.hash)) return false;
+            if (outgoingModalEl) return !outgoingModalEl.isConnected;
             const bg = document.querySelector(`.route-container[${BG_ATTR}="1"]`);
             const routes = document.querySelectorAll(".route-container");
             const last = routes.length ? routes[routes.length - 1] : null;
@@ -1445,23 +1045,14 @@
                     finalizeModalClose();
                 }
             });
-            routesObserver.observe(routesRoot, { childList: true, subtree: frozenBgActive });
+            routesObserver.observe(routesRoot, { childList: true });
         }
 
         finishFallbackTimer = setTimeout(() => {
             finishFallbackTimer = null;
-            if (!active) return;
-            if (getModalRouteType(location.hash)) {
-                // Prevent permanent finishingClose deadlock if user reopened a modal or history landed on a modal route
-                disconnectRoutesObserver();
-                finishingClose = false;
-                closingModal = false;
-                document.documentElement.classList.remove("imberio-rm-finishing", "imberio-route-modal-closing");
-                syncState();
-                return;
-            }
+            if (!active || getModalRouteType(location.hash)) return;
             finalizeModalClose();
-        }, frozenBgActive ? 650 : 220);
+        }, 220);
     }
 
     function closeRouteModal() {
@@ -1493,8 +1084,8 @@
             let stepsBack = 0;
             if (lastNonModalHistoryIdx !== null && curIdx !== null && curIdx > lastNonModalHistoryIdx) {
                 stepsBack = curIdx - lastNonModalHistoryIdx;
-            } else if (modalHashStack.length > 0) {
-                stepsBack = modalHashStack.length;
+            } else if (modalHistoryDepth > 0) {
+                stepsBack = modalHistoryDepth;
             }
 
             waitForModalUnmountThenFinalize(outgoingModalEl);
@@ -1524,11 +1115,10 @@
         if (live) restoreUnderlyingScroll();
     }
 
-    function syncState(fromPopstate = false) {
+    function syncState() {
         if (!active) return;
         injectStyles();
-        const currentHash = location.hash || "";
-        const routeType = getModalRouteType(currentHash);
+        const routeType = getModalRouteType(location.hash);
         if (routeType) {
             if (finishingClose) {
                 return;
@@ -1539,61 +1129,21 @@
             }
 
             if (routeType === "settings") {
-                lastSettingsSubHash = currentHash || "#/settings";
+                lastSettingsSubHash = location.hash || "#/settings";
             }
 
-            const prevRouteType = currentRouteType;
             const isFreshOpen = !wasModalOpen;
-            const curHistLen = window.history.length;
-            const curHistIdx = getCurrentHistoryIdx();
-
             if (isFreshOpen) {
-                modalHashStack = [currentHash];
-                sawPopInSession = false;
+                modalHistoryDepth = 1;
+                lastModalHash = location.hash;
                 closeOpenStremioPortals();
-            } else {
-                const topHash = modalHashStack.length ? modalHashStack[modalHashStack.length - 1] : "";
-                if (currentHash !== topHash) {
-                    const recentForwardIntent = performance.now() - lastForwardIntentAt < 180;
-                    const histIncreased = curHistLen > lastModalHistoryLen;
-                    const idxDecreased = curHistIdx !== null && lastModalHistoryIdx !== null && curHistIdx < lastModalHistoryIdx;
-                    const idxIncreased = curHistIdx !== null && lastModalHistoryIdx !== null && curHistIdx > lastModalHistoryIdx;
-                    const idxUnchanged = curHistIdx !== null && lastModalHistoryIdx !== null && curHistIdx === lastModalHistoryIdx;
-
-                    const isBackToPrev =
-                        modalHashStack.length >= 2 &&
-                        currentHash === modalHashStack[modalHashStack.length - 2] &&
-                        (idxDecreased || (fromPopstate && !idxIncreased && !histIncreased && !recentForwardIntent));
-
-                    const isReplaceNoOp =
-                        idxUnchanged ||
-                        (!idxIncreased && !idxDecreased && !histIncreased && !recentForwardIntent && !sawPopInSession && curHistLen < 50 && !isBackToPrev);
-
-                    if (isBackToPrev) {
-                        modalHashStack.pop();
-                        sawPopInSession = true;
-                    } else if (isReplaceNoOp) {
-                        if (modalHashStack.length) {
-                            modalHashStack[modalHashStack.length - 1] = currentHash;
-                        } else {
-                            modalHashStack.push(currentHash);
-                        }
-                    } else {
-                        modalHashStack.push(currentHash);
-                        if (modalHashStack.length > 40) modalHashStack.shift();
-                    }
-                }
+            } else if (location.hash !== lastModalHash) {
+                modalHistoryDepth = Math.min(40, modalHistoryDepth + 1);
+                lastModalHash = location.hash;
             }
-            lastModalHistoryLen = curHistLen;
-            lastModalHistoryIdx = curHistIdx;
 
             currentRouteType = routeType;
-            // Only restore saved scroll when entering modal or switching top-level tabs (NEVER on intra-Settings sub-tab switch!)
-            const shouldRestoreTabScroll = isFreshOpen || routeType !== prevRouteType;
-            pendingScrollRestoreTab = shouldRestoreTabScroll && savedTabScrolls[routeType] > 0 ? routeType : null;
-            const myScrollGen = ++scrollRestoreGen;
-            if (scrollRestoreTimer) { clearTimeout(scrollRestoreTimer); scrollRestoreTimer = null; }
-
+            pendingScrollRestoreTab = savedTabScrolls[routeType] > 0 ? routeType : null;
             wasModalOpen = true;
             closingModal = false;
             disconnectRoutesObserver();
@@ -1602,7 +1152,6 @@
             document.documentElement.classList.remove("imberio-route-modal-closing", "imberio-rm-finishing");
             document.documentElement.classList.add("imberio-route-modal-active");
             document.documentElement.dataset.imberioRouteModal = routeType;
-            syncStremioSyncVisibility(true);
 
             if (isFreshOpen) {
                 document.documentElement.classList.add("imberio-rm-entering");
@@ -1640,7 +1189,6 @@
                     if (!cur) return;
                     syncLiveBgClass();
                     markActiveModalRoute();
-                    syncStremioSyncVisibility(true);
                     if (cur === "settings" || cur === "plugins") {
                         const root = findActiveModalRoot();
                         const content = root?.querySelector('[class*="settings-content-"]');
@@ -1667,30 +1215,24 @@
             }
 
             requestAnimationFrame(() => {
-                if (!active || finishingClose || myScrollGen !== scrollRestoreGen) return;
+                if (!active || finishingClose) return;
                 markActiveModalRoute();
                 if (routeType === "settings" || routeType === "plugins") {
                     restoreEnhancedDom();
                     if (routeType === "plugins") ensurePluginsMounted();
                 }
                 restoreUnderlyingScroll();
-                if (pendingScrollRestoreTab === routeType) {
-                    restoreTabScroll(routeType);
-                }
+                restoreTabScroll(routeType);
             });
-            scrollRestoreTimer = setTimeout(() => {
-                scrollRestoreTimer = null;
-                if (!active || finishingClose || myScrollGen !== scrollRestoreGen) return;
+            setTimeout(() => {
+                if (!active || finishingClose) return;
                 const cur = getModalRouteType(location.hash);
                 if (cur) {
                     syncLiveBgClass();
                     markActiveModalRoute();
-                    syncStremioSyncVisibility(true);
                     if (cur === "settings" || cur === "plugins") restoreEnhancedDom();
-                    if (pendingScrollRestoreTab === cur) {
-                        restoreTabScroll(cur);
-                        pendingScrollRestoreTab = null;
-                    }
+                    restoreTabScroll(cur);
+                    pendingScrollRestoreTab = null;
                 }
             }, 140);
         } else {
@@ -1705,35 +1247,14 @@
                     stashEnhancedDom();
                 }
                 finishingClose = true;
-                syncStremioSyncVisibility(false);
                 document.documentElement.classList.add("imberio-rm-finishing");
                 waitForModalUnmountThenFinalize(outgoing);
             } else {
-                if (currentHash) lastNonModalHash = currentHash;
+                if (location.hash) lastNonModalHash = location.hash;
                 const idx = getCurrentHistoryIdx();
                 if (idx !== null) lastNonModalHistoryIdx = idx;
             }
         }
-    }
-
-    function handleNavigationEvent(fromPopstate) {
-        if (!active || dispatchingNudge) return;
-        const hash = location.hash || "";
-        const now = performance.now();
-        if (hash === lastProcessedHash && now - lastProcessedAt < 25) {
-            return;
-        }
-        lastProcessedHash = hash;
-        lastProcessedAt = now;
-        syncState(fromPopstate);
-    }
-
-    function onHashChange() {
-        handleNavigationEvent(false);
-    }
-
-    function onPopState() {
-        handleNavigationEvent(true);
     }
 
     function onMouseDown(e) {
@@ -1765,7 +1286,6 @@
                     pendingOpenCleanupTimer = null;
                     if (active && !getModalRouteType(location.hash) && !wasModalOpen) {
                         document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
-                        clearFrozenBg();
                     }
                 }, 450);
                 return;
@@ -1773,11 +1293,6 @@
         }
 
         if (finishingClose || !document.documentElement.classList.contains("imberio-route-modal-active")) return;
-        // Track in-modal anchor clicks so forward navigation isn't mistaken for browser Back
-        const modalLink = e.target && e.target.closest ? e.target.closest('a[href^="#/"]') : null;
-        if (modalLink) {
-            lastForwardIntentAt = performance.now();
-        }
         if (hasOpenStremioInnerModal()) return;
         const shell = document.getElementById(SHELL_HOST_ID);
         if (downOnBackdrop && shell && e.target === shell) {
@@ -1790,16 +1305,10 @@
 
     function onKeyDown(e) {
         if (!active || finishingClose || e.key !== "Escape") return;
-        if (e.defaultPrevented) return;
         if (!document.documentElement.classList.contains("imberio-route-modal-active")) return;
         if (hasOpenStremioInnerModal()) return;
-        const el = getDeepActiveElement();
-        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
-            if (typeof el.blur === "function") el.blur();
-            e.preventDefault();
-            e.stopPropagation();
-            return;
-        }
+        const el = document.activeElement;
+        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
         e.preventDefault();
         e.stopPropagation();
         closeRouteModal();
@@ -1815,27 +1324,13 @@
 
     function onPrepareModalSwitch() {
         if (!active) return;
-        if (finishingClose) {
-            disconnectRoutesObserver();
-            if (finishFallbackTimer) { clearTimeout(finishFallbackTimer); finishFallbackTimer = null; }
-            finishingClose = false;
-            closingModal = false;
-            document.documentElement.classList.remove("imberio-rm-finishing", "imberio-route-modal-closing");
-        }
         if (!getModalRouteType(location.hash)) {
             if (location.hash) lastNonModalHash = location.hash;
             const idx = getCurrentHistoryIdx();
             if (idx !== null) lastNonModalHistoryIdx = idx;
-            snapshotUnderlyingRoute();
-            if (pendingOpenCleanupTimer) clearTimeout(pendingOpenCleanupTimer);
-            pendingOpenCleanupTimer = setTimeout(() => {
-                pendingOpenCleanupTimer = null;
-                if (active && !getModalRouteType(location.hash) && !wasModalOpen) {
-                    document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
-                    clearFrozenBg();
-                }
-            }, 450);
         }
+        snapshotUnderlyingRoute();
+        wasModalOpen = true;
     }
 
     function onPluginsChanged(e) {
@@ -1853,14 +1348,14 @@
         closingModal = false;
         finishingClose = false;
         currentRouteType = null;
-        modalHashStack = [];
-        sawPopInSession = false;
+        modalHistoryDepth = 0;
+        lastModalHash = "";
         stashedEnhanced = null;
         clearTimers();
         disconnectRoutesObserver();
         window.__imberioPopupPanelsEnabled = false;
-        window.removeEventListener("hashchange", onHashChange);
-        window.removeEventListener("popstate", onPopState);
+        window.removeEventListener("hashchange", syncState);
+        window.removeEventListener("popstate", syncState);
         window.removeEventListener("resize", onResize);
         window.removeEventListener("mousedown", onMouseDown, true);
         window.removeEventListener("click", onClick, true);
@@ -1868,10 +1363,6 @@
         window.removeEventListener("imberio:prepare-modal-switch", onPrepareModalSwitch);
         window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
         removePersistentShell();
-        clearFrozenBg();
-        syncStremioSyncVisibility(false);
-        const syncHost = document.getElementById("stremiosync-root");
-        syncHost?.shadowRoot?.getElementById(SYNC_SHADOW_STYLE_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
         document.documentElement.classList.remove(
             "imberio-route-modal-active",
@@ -1882,9 +1373,9 @@
             "imberio-rm-plugins-pending"
         );
         delete document.documentElement.dataset.imberioRouteModal;
+        document.documentElement.style.removeProperty("--imberio-rm-backdrop-img");
         document.querySelectorAll(`.route-container[${BG_ATTR}="1"]`).forEach((el) => el.removeAttribute(BG_ATTR));
         document.querySelectorAll(`.route-container[${MODAL_ATTR}="1"]`).forEach((el) => el.removeAttribute(MODAL_ATTR));
-        try { window.dispatchEvent(new Event("imberio:popup-panels-changed")); } catch {}
     };
 
     if (!getModalRouteType(location.hash)) {
@@ -1892,10 +1383,10 @@
         const idx = getCurrentHistoryIdx();
         if (idx !== null) lastNonModalHistoryIdx = idx;
     }
-    syncState(false);
+    syncState();
 
-    window.addEventListener("hashchange", onHashChange);
-    window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", syncState);
+    window.addEventListener("popstate", syncState);
     window.addEventListener("resize", onResize);
     window.addEventListener("mousedown", onMouseDown, true);
     window.addEventListener("click", onClick, true);

@@ -1,10 +1,10 @@
 /**
  * @name Discover Series Filters
  * @description Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.
- * @version 1.0.3
+ * @version 1.0.2
  * @author iiMBdr
  * @default true
- * @changelog Fixed disable cleanup, dynamic on-* toggle highlight, Year filter with Seasons, BoardCatalogs required-genre cooperation, Kitsu/Anime support, Load More fallback, and AbortController.
+ * @changelog Rebuilt filtering with incremental zero-stutter DOM appending, 24-worker smart-priority Trakt+Cinemeta pool, idle cache pre-warming, shimmer skeletons, and seamless infinite scroll (removed Load More button).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js
  */
 
@@ -15,14 +15,11 @@
         try { window.__imberioDiscoverSeriesFiltersCleanup(); } catch {}
     }
 
-    const PLUGIN_ID = "DiscoverSeriesFilters.plugin.js";
     const TRAKT_API = "https://api.trakt.tv";
     const DEFAULT_TRAKT_CLIENT_ID = "d399c7f81878e196127c3ff0c18da513328bd730e2cf335d4234a546950c9107";
     const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
     const CACHE_KEY = "imberio_dsf_meta_cache_v1";
     const STYLE_ID = "imberio-dsf-style";
-    const TRAKT_CACHE_TTL_MS = 10 * 60_000;
-    const TRAKT_CACHE_MAX_ENTRIES = 60;
 
     const SEASON_OPTIONS = [
         { value: "", label: "All Seasons", shortLabel: "Seasons" },
@@ -86,28 +83,21 @@
     let alive = true;
     let observer = null;
     let syncTimer = null;
-    let prewarmTimer = null;
-    let autoChainTimer = null;
     let fetchGen = 0;
     let internalNavUntil = 0;
     let prewarmStarted = false;
     let prewarmRunning = false;
     let appendRafId = 0;
     let sentinelObserver = null;
-    let activeAbortController = null;
-    let prewarmAbortController = null;
-    let lastStylesheetCount = -1;
 
     const traktPageCache = new Map(); // cacheKey -> { ts, items, pageCount }
-    const inflightMeta = new Map(); // cacheKey -> Promise<compact | null>
+    const inflightMeta = new Map(); // imdb -> Promise<compact | null>
 
     const state = {
         statusFilter: null, // null | "ended" | "ongoing"
         seasonFilter: "", // "" | "1".."9" | "10+"
         seasonsOpen: false,
         userPickedExtraAfterStatus: false,
-        explicitGenrePicked: false,
-        ignoreRouteGenre: false,
         lastRouteKey: "",
         lastType: "",
         lastCatalogKey: "",
@@ -122,10 +112,8 @@
         traktPage: 1,
         cinemetaSkip: 0,
         scannedCount: 0,
-        autoChainCount: 0,
         error: "",
         nativeLabel2: "",
-        nativeLabel3: "",
         candidateQueue: [],
         activeRouteOverride: null,
     };
@@ -204,97 +192,21 @@
         return best;
     }
 
-    function isItemInLibrary(id) {
+    function isSeriesInLibrary(id) {
         const it = readLocalLibraryItem(id);
         return Boolean(it && !it.temp && !it.removed);
     }
 
-    function isItemWatched(id, type = "series") {
+    function isSeriesWatched(id) {
         const it = readLocalLibraryItem(id);
         if (it && !it.removed && it.state && Number(it.state.flaggedWatched || 0) > 0) return true;
         try {
             const tp = window.TVTimeCalendarTraktDatePicker;
             if (tp && typeof tp.isConnected === "function" && tp.isConnected() && typeof tp.isTitleWatched === "function") {
-                return Boolean(tp.isTitleWatched(id, type === "movie" ? "movie" : "series"));
+                return Boolean(tp.isTitleWatched(id, "series"));
             }
         } catch {}
         return false;
-    }
-
-    function createTimedSignal(parentSignal, timeoutMs) {
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), timeoutMs);
-        const onParentAbort = () => ctrl.abort();
-        if (parentSignal) {
-            if (parentSignal.aborted) {
-                clearTimeout(tid);
-                ctrl.abort();
-                return { signal: ctrl.signal, release: () => {} };
-            }
-            parentSignal.addEventListener("abort", onParentAbort, { once: true });
-        }
-        return {
-            signal: ctrl.signal,
-            release: () => {
-                clearTimeout(tid);
-                if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
-            },
-        };
-    }
-
-    function abortActiveFetches() {
-        if (activeAbortController) {
-            try { activeAbortController.abort(); } catch {}
-            activeAbortController = null;
-        }
-        if (autoChainTimer) {
-            clearTimeout(autoChainTimer);
-            autoChainTimer = null;
-        }
-    }
-
-    function normalizeUrl(url) {
-        return String(url || "").trim().replace(/\/+$/, "").toLowerCase();
-    }
-
-    function isCatalogGenreRequired(transportUrl, type, catalogId) {
-        try {
-            const raw = localStorage.getItem("profile");
-            const profile = raw ? JSON.parse(raw) : null;
-            const addons = Array.isArray(profile?.addons) ? profile.addons : [];
-            const targetUrl = normalizeUrl(transportUrl);
-            const addon = addons.find(
-                (a) =>
-                    normalizeUrl(a?.transportUrl) === targetUrl ||
-                    (!targetUrl && a?.manifest?.id === "com.linvo.cinemeta")
-            );
-            if (!addon || !Array.isArray(addon.manifest?.catalogs)) {
-                return { required: false, defaultGenre: "" };
-            }
-            const cat = addon.manifest.catalogs.find((c) => {
-                if (!c || c.type !== type || c.id !== catalogId) return false;
-                const extras = Array.isArray(c.extra) ? c.extra : [];
-                const isSearchOnly =
-                    (extras.length === 1 && extras[0]?.name === "search" && extras[0]?.isRequired) ||
-                    (Array.isArray(c.extraRequired) && c.extraRequired.length === 1 && c.extraRequired[0] === "search" && extras.length <= 1);
-                return !isSearchOnly;
-            });
-            if (!cat) return { required: false, defaultGenre: "" };
-            const extras = Array.isArray(cat.extra) ? cat.extra : [];
-            const genreExtra = extras.find((e) => e && e.name === "genre");
-            const required =
-                Boolean(genreExtra?.isRequired === true) ||
-                Boolean(Array.isArray(cat.extraRequired) && cat.extraRequired.includes("genre"));
-            const defaultGenre =
-                Array.isArray(genreExtra?.options) && genreExtra.options.length
-                    ? String(genreExtra.options[0])
-                    : Array.isArray(cat.genres) && cat.genres.length
-                      ? String(cat.genres[0])
-                      : "";
-            return { required, defaultGenre };
-        } catch {
-            return { required: false, defaultGenre: "" };
-        }
     }
 
     function decodeHtmlEntities(str) {
@@ -343,7 +255,6 @@
             watchedIcon: "",
             titleBar: "",
             titleLabel: "",
-            toggleOn: "",
         };
 
         // 1. Extract from live Discover dropdowns & cards (always fill in any still-missing keys!)
@@ -427,40 +338,25 @@
                     }
                 }
             }
-            const nativePreviewForOn = routeRoot.querySelector('[class*="meta-preview-"]:not([data-imberio-dsf-preview])');
-            if (nativePreviewForOn && !cls.toggleOn) {
-                const toggles = nativePreviewForOn.querySelectorAll('[role="group"] [aria-pressed]');
-                for (const btn of toggles) {
-                    const onTok = Array.from(btn.classList).find((t) => /^on-[A-Za-z0-9_-]+$/.test(t));
-                    if (onTok) {
-                        cls.toggleOn = onTok;
-                        break;
-                    }
-                }
-            }
         }
 
-        // 2. Scan live stylesheets ONCE (or only if stylesheet count changes) for hashed dropdown/active/open/option/card/toggle classes
-        const sheetList = Array.from(document.styleSheets || []);
+        // 2. Scan live stylesheets for hashed dropdown/active/open/option/card classes
         const needsSheetScan =
-            sheetList.length !== lastStylesheetCount &&
-            (!cls.activeMenu ||
-                !cls.buttonOpen ||
-                !cls.dropdown ||
-                !cls.dropdownOpen ||
-                !cls.option ||
-                !cls.optionLabel ||
-                !cls.optionDot ||
-                !cls.metaItems ||
-                !cls.metaItem ||
-                !cls.posterContainer ||
-                !cls.watchedLayer ||
-                !cls.watchedIcon ||
-                !cls.toggleOn);
+            !cls.activeMenu ||
+            !cls.buttonOpen ||
+            !cls.dropdown ||
+            !cls.dropdownOpen ||
+            !cls.option ||
+            !cls.optionLabel ||
+            !cls.optionDot ||
+            !cls.metaItems ||
+            !cls.metaItem ||
+            !cls.posterContainer ||
+            !cls.watchedLayer ||
+            !cls.watchedIcon;
 
         if (needsSheetScan) {
-            lastStylesheetCount = sheetList.length;
-            for (const sheet of sheetList) {
+            for (const sheet of Array.from(document.styleSheets || [])) {
                 let rules;
                 try {
                     rules = sheet.cssRules;
@@ -550,13 +446,6 @@
                         const m = sel.match(/\.(title-label-[A-Za-z0-9_-]+)/);
                         if (m) cls.titleLabel = m[1];
                     }
-                    if (
-                        !cls.toggleOn &&
-                        /\.(?:toggle-button-|action-button-|icon-button-|button-container-)[A-Za-z0-9_-]*.*\.on-([A-Za-z0-9_-]+)/.test(sel)
-                    ) {
-                        const m = sel.match(/\.(on-[A-Za-z0-9_-]+)/);
-                        if (m) cls.toggleOn = m[1];
-                    }
                 }
             }
         }
@@ -584,11 +473,9 @@
             [data-imberio-dsf-seasons="1"] [role="option"] {
                 white-space: nowrap;
             }
-            /* Prevent Stremio's desktop overflow filter button from appearing when only our 4th dropdown was added (keep visible on narrow viewports!) */
-            @media (min-width: 1024px) {
-                [class*="discover-container-"] [class*="selectable-inputs-container-"][data-dsf-native-count="3"] [class*="filter-container-"] [class*="filter-button-"] {
-                    display: none !important;
-                }
+            /* Prevent Stremio's overflow filter button from appearing when only our 4th dropdown was added */
+            [class*="discover-container-"] [class*="selectable-inputs-container-"][data-dsf-native-count="3"] [class*="filter-container-"] [class*="filter-button-"] {
+                display: none !important;
             }
             [data-imberio-dsf-hidden="1"] {
                 display: none !important;
@@ -598,8 +485,7 @@
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                gap: 0.75rem;
-                flex-wrap: wrap;
+                gap: 0.65rem;
                 padding: 1rem 0.5rem 1.75rem;
                 color: color-mix(in srgb, var(--foreground-color-primary, #fff) 66%, transparent);
                 font-size: 0.875rem;
@@ -609,33 +495,6 @@
             [data-imberio-dsf-status-bar="1"]:empty {
                 padding: 0;
                 min-height: 1px;
-            }
-            [data-imberio-dsf-status-bar="1"] .dsf-load-more-btn {
-                border: 1px solid color-mix(in srgb, var(--accent-background-color, #7b5bf5) 45%, rgba(255, 255, 255, 0.16));
-                background: color-mix(in srgb, var(--accent-background-color, #7b5bf5) 18%, rgba(255, 255, 255, 0.06));
-                color: var(--foreground-color-primary, #ffffff);
-                padding: 0.55rem 1.35rem;
-                border-radius: 999px;
-                font-size: 0.85rem;
-                font-weight: 600;
-                font-family: inherit;
-                cursor: pointer;
-                transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
-            }
-            [data-imberio-dsf-status-bar="1"] .dsf-load-more-btn:hover {
-                background: color-mix(in srgb, var(--accent-background-color, #7b5bf5) 32%, rgba(255, 255, 255, 0.1));
-                border-color: color-mix(in srgb, var(--accent-background-color, #7b5bf5) 72%, rgba(255, 255, 255, 0.25));
-            }
-            [data-imberio-dsf-status-bar="1"] .dsf-load-more-btn:active {
-                transform: scale(0.97);
-            }
-            [data-imberio-dsf-preview="1"] [role="group"] [aria-pressed="true"] {
-                color: var(--accent-foreground-color, #ffffff);
-                background-color: color-mix(in srgb, var(--accent-background-color, #7b5bf5) 28%, transparent);
-                border-color: color-mix(in srgb, var(--accent-background-color, #7b5bf5) 60%, transparent);
-            }
-            [data-imberio-dsf-preview="1"] [role="group"] [aria-pressed="true"] svg {
-                color: var(--accent-background-color, #a78bfa);
             }
             [data-imberio-dsf-status-bar="1"] .dsf-spinner {
                 width: 0.95rem;
@@ -779,65 +638,10 @@
         return true;
     }
 
-    // -------------------- Season & Metadata Fetcher (Cinemeta + Active Addon + Trakt) --------------------
-    function buildCompactMeta(m, fallbackId, fallbackType, now) {
-        const seasonSet = new Set();
-        let airedVideoCount = 0;
-        const vids = Array.isArray(m.videos) ? m.videos : [];
-        for (let i = 0; i < vids.length; i++) {
-            const v = vids[i];
-            if (!v) continue;
-            if (v.released) {
-                const relMs = Date.parse(v.released);
-                if (!Number.isNaN(relMs) && relMs > now) continue;
-            }
-            airedVideoCount++;
-            const sNum = Number(v.season ?? 0);
-            if (sNum > 0) seasonSet.add(sNum);
-        }
-        // Single-season anime (e.g. Kitsu) often omit `season` or use season 0 on episodes
-        const seasonsCount = seasonSet.size > 0 ? seasonSet.size : airedVideoCount > 0 ? 1 : 0;
-
-        const id = String(m.id || fallbackId);
-        const isImdb = /^tt\d+$/i.test(id);
-        const statusNorm = String(m.status || "").trim().toLowerCase();
-        return {
-            s: seasonsCount,
-            st:
-                statusNorm === "ended" || statusNorm === "canceled" || statusNorm === "cancelled" || statusNorm === "finished"
-                    ? "ended"
-                    : statusNorm === "continuing" || statusNorm === "returning series" || statusNorm === "current" || statusNorm === "ongoing"
-                      ? "ongoing"
-                      : statusNorm,
-            ts: now,
-            m: {
-                id,
-                type: String(m.type || fallbackType || "series").toLowerCase(),
-                name: m.name || fallbackId,
-                poster: m.poster || (isImdb ? `https://images.metahub.space/poster/small/${id}/img` : ""),
-                logo: m.logo || (isImdb ? `https://images.metahub.space/logo/medium/${id}/img` : ""),
-                releaseInfo: String(m.releaseInfo || m.year || ""),
-                runtime: String(m.runtime || ""),
-                imdbRating: String(m.imdbRating || ""),
-                description: String(m.description || ""),
-                genres: Array.isArray(m.genres) ? m.genres.slice(0, 6) : [],
-                cast: Array.isArray(m.cast) ? m.cast.slice(0, 6) : [],
-                status: String(m.status || ""),
-                trailerYt:
-                    Array.isArray(m.trailers) && m.trailers[0]?.source
-                        ? String(m.trailers[0].source)
-                        : Array.isArray(m.trailerStreams) && m.trailerStreams[0]?.ytId
-                          ? String(m.trailerStreams[0].ytId)
-                          : "",
-            },
-        };
-    }
-
-    async function fetchItemMeta(id, type, transportUrl, parentSignal) {
-        if (!id) return null;
-        const isImdb = /^tt\d+$/i.test(id);
-        const reqType = String(type || "series").toLowerCase();
-        const key = isImdb ? String(id).toLowerCase() : `${reqType}:${String(id).toLowerCase()}`;
+    // -------------------- Season & Metadata Fetcher (Cinemeta + Trakt) --------------------
+    async function fetchCinemetaSeriesMeta(imdb) {
+        if (!imdb) return null;
+        const key = String(imdb).toLowerCase();
         const cached = metaCache[key];
         const now = Date.now();
         if (cached && cached.m) {
@@ -849,42 +653,59 @@
         const existing = inflightMeta.get(key);
         if (existing) return existing;
 
-        const addonBase = transportUrl ? String(transportUrl).replace(/\/manifest\.json$/i, "") : "";
-        const isAddonCinemeta = !addonBase || /cinemeta\.strem\.io/i.test(addonBase);
-
-        const tryFetchMetaUrl = async (url) => {
-            const { signal, release } = createTimedSignal(parentSignal, 6500);
-            try {
-                const res = await fetch(url, { signal });
-                if (!res.ok) return null;
-                const json = await res.json();
-                return json?.meta && json.meta.id ? json.meta : null;
-            } catch {
-                return null;
-            } finally {
-                release();
-            }
-        };
-
         const task = (async () => {
             try {
-                let rawMeta = null;
-                if (isImdb) {
-                    const cmType = reqType === "anime" ? "series" : reqType;
-                    rawMeta = await tryFetchMetaUrl(`${CINEMETA_BASE}/meta/${encodeURIComponent(cmType)}/${encodeURIComponent(id)}.json`);
-                    if (!rawMeta && !isAddonCinemeta && !parentSignal?.aborted) {
-                        rawMeta = await tryFetchMetaUrl(`${addonBase}/meta/${encodeURIComponent(reqType)}/${encodeURIComponent(id)}.json`);
-                    }
-                } else if (addonBase) {
-                    rawMeta = await tryFetchMetaUrl(`${addonBase}/meta/${encodeURIComponent(reqType)}/${encodeURIComponent(id)}.json`);
-                }
-                if (!rawMeta) return null;
+                const res = await fetch(`${CINEMETA_BASE}/meta/series/${encodeURIComponent(imdb)}.json`, {
+                    signal: AbortSignal.timeout(6500),
+                });
+                if (!res.ok) return null;
+                const json = await res.json();
+                const m = json?.meta;
+                if (!m || !m.id) return null;
 
-                const compact = buildCompactMeta(rawMeta, id, reqType, now);
+                const seasonSet = new Set();
+                const vids = Array.isArray(m.videos) ? m.videos : [];
+                for (let i = 0; i < vids.length; i++) {
+                    const v = vids[i];
+                    const sNum = Number(v?.season ?? 0);
+                    if (sNum <= 0) continue;
+                    if (v.released) {
+                        const relMs = Date.parse(v.released);
+                        if (!Number.isNaN(relMs) && relMs > now) continue;
+                    }
+                    seasonSet.add(sNum);
+                }
+                const statusNorm = String(m.status || "").trim().toLowerCase();
+                const compact = {
+                    s: seasonSet.size,
+                    st:
+                        statusNorm === "ended" || statusNorm === "canceled"
+                            ? "ended"
+                            : statusNorm === "continuing"
+                              ? "ongoing"
+                              : statusNorm,
+                    ts: now,
+                    m: {
+                        id: m.id,
+                        name: m.name || imdb,
+                        poster: m.poster || `https://images.metahub.space/poster/small/${m.id}/img`,
+                        logo: m.logo || `https://images.metahub.space/logo/medium/${m.id}/img`,
+                        releaseInfo: String(m.releaseInfo || m.year || ""),
+                        runtime: String(m.runtime || ""),
+                        imdbRating: String(m.imdbRating || ""),
+                        description: String(m.description || ""),
+                        genres: Array.isArray(m.genres) ? m.genres.slice(0, 6) : [],
+                        cast: Array.isArray(m.cast) ? m.cast.slice(0, 6) : [],
+                        status: String(m.status || ""),
+                        trailerYt: Array.isArray(m.trailers) && m.trailers[0]?.source ? String(m.trailers[0].source) : "",
+                    },
+                };
                 metaCache[key] = compact;
                 metaCacheDirty = true;
                 scheduleMetaCacheSave();
                 return compact;
+            } catch {
+                return null;
             } finally {
                 inflightMeta.delete(key);
             }
@@ -894,30 +715,52 @@
         return task;
     }
 
-    function passesEpisodePreFilter(airedEps, seasonFilter) {
-        // Only apply a safe lower bound so legitimate multi-episode soaps, telenovelas & anime are NEVER dropped
+    function passesEpisodePreFilter(airedEps, seasonFilter, isAnime) {
         if (!seasonFilter || !Number.isFinite(airedEps) || airedEps <= 0) return true;
-        if (seasonFilter === "10+") return airedEps >= 10;
+        if (isAnime) {
+            if (seasonFilter === "10+") return airedEps >= 30;
+            const n = Number(seasonFilter);
+            if (Number.isFinite(n) && n >= 2) return airedEps >= n * 2;
+            return true;
+        }
+        if (seasonFilter === "10+") return airedEps >= 30;
         const n = Number(seasonFilter);
-        if (!Number.isFinite(n) || n <= 1) return true;
-        return airedEps >= n;
+        if (!Number.isFinite(n)) return true;
+        if (n === 1) return airedEps <= 120;
+        if (n >= 2 && (airedEps < n * 2 || airedEps > n * 42)) return false;
+        return true;
     }
 
-    function pruneTraktPageCache() {
-        const now = Date.now();
-        for (const [k, v] of traktPageCache.entries()) {
-            if (!v || now - v.ts >= TRAKT_CACHE_TTL_MS) {
-                traktPageCache.delete(k);
-            }
-        }
-        while (traktPageCache.size > TRAKT_CACHE_MAX_ENTRIES) {
-            const oldestKey = traktPageCache.keys().next().value;
-            if (oldestKey === undefined) break;
-            traktPageCache.delete(oldestKey);
-        }
+    function prioritizeCandidates(list, seasonFilter, isAnime) {
+        if (!seasonFilter || list.length <= 1) return list;
+        const n = seasonFilter === "10+" ? 10 : Number(seasonFilter);
+        if (!Number.isFinite(n)) return list;
+        return list.slice().sort((a, b) => {
+            // 1. Instant localStorage cache hits ALWAYS come first for 0ms visual pop-in!
+            const cachedA = metaCache[a.imdb] ? 0 : 1;
+            const cachedB = metaCache[b.imdb] ? 0 : 1;
+            if (cachedA !== cachedB) return cachedA - cachedB;
+            if (isAnime) return 0;
+            // 2. Episode sweet-spot priority (e.g. 15–78 eps for 3 seasons) dramatically boosts hit rate
+            const ea = a.airedEpisodes || 0;
+            const eb = b.airedEpisodes || 0;
+            const sweetA =
+                n === 1
+                    ? ea > 0 && ea <= 26 ? 0 : 1
+                    : n >= 10
+                      ? ea >= 100 ? 0 : 1
+                      : ea >= n * 5 && ea <= n * 26 ? 0 : 1;
+            const sweetB =
+                n === 1
+                    ? eb > 0 && eb <= 26 ? 0 : 1
+                    : n >= 10
+                      ? eb >= 100 ? 0 : 1
+                      : eb >= n * 5 && eb <= n * 26 ? 0 : 1;
+            return sweetA - sweetB;
+        });
     }
 
-    async function fetchTraktCandidates(statusFilter, page, opts, parentSignal) {
+    async function fetchTraktCandidates(statusFilter, page, opts) {
         const endpoint = opts.endpoint || "/shows/watched/all";
         const params = ["extended=full", "limit=100", `page=${page}`];
         if (statusFilter === "ended") {
@@ -936,13 +779,11 @@
 
         const queryKey = `${endpoint}?${params.join("&")}`;
         const hit = traktPageCache.get(queryKey);
-        if (hit && Date.now() - hit.ts < TRAKT_CACHE_TTL_MS) {
+        if (hit && Date.now() - hit.ts < 10 * 60_000) {
             return { ok: true, items: hit.items, pageCount: hit.pageCount };
         }
-        if (hit) traktPageCache.delete(queryKey);
 
         const cid = getTraktClientId();
-        const { signal, release } = createTimedSignal(parentSignal, 9000);
         try {
             const res = await fetch(`${TRAKT_API}${queryKey}`, {
                 headers: {
@@ -950,7 +791,7 @@
                     "trakt-api-version": "2",
                     "trakt-api-key": cid,
                 },
-                signal,
+                signal: AbortSignal.timeout(9000),
             });
             if (!res.ok) return { ok: false, items: [], pageCount: 0 };
             const pageCount = Number(res.headers.get("x-pagination-page-count") || 1);
@@ -962,7 +803,6 @@
                 if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
                 list.push({
                     imdb: imdb.toLowerCase(),
-                    type: opts.routeType || "series",
                     title: String(show.title || imdb),
                     year: show.year ? String(show.year) : "",
                     traktStatus: String(show.status || ""),
@@ -973,21 +813,17 @@
                     genres: Array.isArray(show.genres) ? show.genres : [],
                 });
             }
-            pruneTraktPageCache();
             traktPageCache.set(queryKey, { ts: Date.now(), items: list, pageCount });
             return { ok: true, items: list, pageCount };
         } catch {
             return { ok: false, items: [], pageCount: 0 };
-        } finally {
-            release();
         }
     }
 
     function scheduleIdlePrewarm() {
         if (prewarmStarted || prewarmRunning || !alive) return;
         prewarmStarted = true;
-        prewarmTimer = setTimeout(() => {
-            prewarmTimer = null;
+        setTimeout(() => {
             if (!alive || hasActiveFilter()) return;
             void runIdlePrewarm();
         }, 1200);
@@ -996,14 +832,11 @@
     async function runIdlePrewarm() {
         if (prewarmRunning || !alive) return;
         prewarmRunning = true;
-        prewarmAbortController = new AbortController();
-        const sig = prewarmAbortController.signal;
         try {
             const [endedRes, ongoingRes] = await Promise.all([
-                fetchTraktCandidates("ended", 1, { isAnime: false, genreSlug: "", yearFilter: "", routeType: "series" }, sig),
-                fetchTraktCandidates("ongoing", 1, { isAnime: false, genreSlug: "", yearFilter: "", routeType: "series" }, sig),
+                fetchTraktCandidates("ended", 1, { isAnime: false, genreSlug: "", yearFilter: "" }),
+                fetchTraktCandidates("ongoing", 1, { isAnime: false, genreSlug: "", yearFilter: "" }),
             ]);
-            if (!alive || sig.aborted) return;
             const ids = [];
             const seen = new Set();
             for (const item of [...(endedRes.items || []).slice(0, 60), ...(ongoingRes.items || []).slice(0, 40)]) {
@@ -1013,9 +846,9 @@
             }
             let ptr = 0;
             const idleWorker = async () => {
-                while (alive && !sig.aborted && !hasActiveFilter() && ptr < ids.length) {
+                while (alive && !hasActiveFilter() && ptr < ids.length) {
                     const id = ids[ptr++];
-                    await fetchItemMeta(id, "series", `${CINEMETA_BASE}/manifest.json`, sig);
+                    await fetchCinemetaSeriesMeta(id);
                 }
             };
             await Promise.all(Array.from({ length: 6 }, idleWorker));
@@ -1023,22 +856,20 @@
             // Best-effort silent cache warmup
         } finally {
             prewarmRunning = false;
-            prewarmAbortController = null;
         }
     }
 
-    async function fetchAddonCatalogCandidates(route, skip, parentSignal) {
+    async function fetchAddonCatalogCandidates(route, skip) {
         const base = (route.transportUrl || `${CINEMETA_BASE}/manifest.json`).replace(/\/manifest\.json$/i, "");
         const type = route.type || "series";
         const catalogId = route.catalogId || "top";
         const extraParts = [];
-        if (route.genre && !state.ignoreRouteGenre) extraParts.push(`genre=${encodeURIComponent(route.genre)}`);
+        if (route.genre) extraParts.push(`genre=${encodeURIComponent(route.genre)}`);
         if (skip > 0) extraParts.push(`skip=${skip}`);
         const extraStr = extraParts.length ? `/${extraParts.join("&")}` : "";
         const url = `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}${extraStr}.json`;
-        const { signal, release } = createTimedSignal(parentSignal, 8000);
         try {
-            const res = await fetch(url, { signal });
+            const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
             if (!res.ok) return { ok: false, items: [], hasMore: false };
             const data = await res.json();
             const metas = Array.isArray(data?.metas) ? data.metas : [];
@@ -1046,8 +877,6 @@
                 .filter((m) => m && m.id)
                 .map((m) => ({
                     imdb: String(m.id),
-                    type: String(m.type || type || "series").toLowerCase(),
-                    transportUrl: route.transportUrl || `${CINEMETA_BASE}/manifest.json`,
                     title: String(m.name || m.id),
                     year: String(m.releaseInfo || m.year || ""),
                     traktStatus: String(m.status || ""),
@@ -1057,33 +886,29 @@
                     overview: String(m.description || ""),
                     genres: Array.isArray(m.genres) ? m.genres : [],
                     poster: String(m.poster || ""),
-                    logo: String(m.logo || ""),
                 }));
             return { ok: true, items, hasMore: metas.length >= 20 };
         } catch {
             return { ok: false, items: [], hasMore: false };
-        } finally {
-            release();
         }
     }
 
     function resolveQueryExtras(route, nativeMenus) {
         const isAnime = isAnimeContext(route, nativeMenus);
-        const rawExtra = state.ignoreRouteGenre ? "" : String(route?.genre || "").trim();
+        const rawExtra = String(route?.genre || "").trim();
         let genreSlug = "";
         let yearFilter = "";
         if (rawExtra) {
             if (/^\d{4}(-\d{4})?$/.test(rawExtra)) {
-                // Honor Year filter whenever filtering by Seasons ONLY, or after user picked an extra in Status mode
-                if (!state.statusFilter || state.userPickedExtraAfterStatus) {
+                if (state.userPickedExtraAfterStatus) {
                     yearFilter = rawExtra;
                 }
-            } else if (!/^(all|none|select|all genres)$/i.test(rawExtra)) {
+            } else if (!/^(all|none|select)$/i.test(rawExtra)) {
                 const lower = rawExtra.toLowerCase();
                 genreSlug = GENRE_TO_TRAKT_SLUG[lower] || lower.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
             }
         }
-        return { isAnime, genreSlug, yearFilter, routeType: route?.type || "series" };
+        return { isAnime, genreSlug, yearFilter };
     }
 
     function scheduleIncrementalFlush() {
@@ -1095,20 +920,17 @@
         });
     }
 
-    function pushMatchedShow(cand, cm, fallbackType) {
+    function pushMatchedShow(cand, cm) {
         const seasonsCount = cm ? cm.s : 0;
         const metaStatus = cm ? cm.m.status : "";
         if (state.statusFilter && !matchesStatusFilter(metaStatus, cand.traktStatus, state.statusFilter)) return false;
         if (state.seasonFilter && !matchesSeasonFilter(seasonsCount, state.seasonFilter)) return false;
 
-        const isImdb = /^tt\d+$/i.test(cand.imdb);
-        const itemType = cm?.m?.type || cand.type || fallbackType || "series";
         const m = cm?.m || {
             id: cand.imdb,
-            type: itemType,
             name: cand.title,
-            poster: cand.poster || (isImdb ? `https://images.metahub.space/poster/small/${cand.imdb}/img` : ""),
-            logo: cand.logo || (isImdb ? `https://images.metahub.space/logo/medium/${cand.imdb}/img` : ""),
+            poster: cand.poster || `https://images.metahub.space/poster/small/${cand.imdb}/img`,
+            logo: `https://images.metahub.space/logo/medium/${cand.imdb}/img`,
             releaseInfo: cand.year,
             runtime: cand.runtime,
             imdbRating: cand.rating,
@@ -1123,19 +945,18 @@
                 ? "Ended"
                 : state.statusFilter === "ongoing"
                   ? "Ongoing"
-                  : /ended|canceled|finished/i.test(m.status || cand.traktStatus)
+                  : /ended|canceled/i.test(m.status || cand.traktStatus)
                     ? "Ended"
-                    : /continuing|returning|current|ongoing/i.test(m.status || cand.traktStatus)
+                    : /continuing|returning/i.test(m.status || cand.traktStatus)
                       ? "Ongoing"
                       : m.status || "";
 
         state.seenIds.add(cand.imdb);
         state.items.push({
             id: m.id,
-            type: itemType,
             name: m.name,
-            poster: m.poster || cand.poster || "",
-            logo: m.logo || "",
+            poster: m.poster,
+            logo: m.logo,
             releaseInfo: m.releaseInfo || cand.year,
             runtime: m.runtime || cand.runtime,
             imdbRating: m.imdbRating || cand.rating,
@@ -1149,70 +970,25 @@
         return true;
     }
 
-    async function drainCandidatePool(candidates, targetCount, myGen, route, signal) {
-        if (!candidates.length) return;
-        const results = new Array(candidates.length);
+    async function drainCandidatePool(candidates, targetCount, myGen) {
         let cursor = 0;
-        let flushIdx = 0;
-        const defaultType = route?.type || "series";
-        const defaultTransport = route?.transportUrl || `${CINEMETA_BASE}/manifest.json`;
-
-        const flushInOrder = () => {
-            while (
-                flushIdx < candidates.length &&
-                results[flushIdx] &&
-                results[flushIdx].done &&
-                state.items.length < targetCount &&
-                myGen === fetchGen &&
-                alive
-            ) {
-                const entry = results[flushIdx++];
-                if (entry.skipped) continue;
-                if (!state.seenIds.has(entry.cand.imdb)) {
-                    if (pushMatchedShow(entry.cand, entry.cm, defaultType)) {
-                        scheduleIncrementalFlush();
-                    }
-                }
-            }
-        };
-
         const worker = async () => {
-            while (myGen === fetchGen && alive && !signal?.aborted && state.items.length < targetCount && cursor < candidates.length) {
-                const idx = cursor++;
-                const cand = candidates[idx];
-                if (state.seenIds.has(cand.imdb)) {
-                    results[idx] = { done: true, skipped: true, cand, cm: null };
-                    flushInOrder();
-                    continue;
-                }
+            while (myGen === fetchGen && alive && state.items.length < targetCount && cursor < candidates.length) {
+                const cand = candidates[cursor++];
+                if (state.seenIds.has(cand.imdb)) continue;
                 state.scannedCount++;
-                const cm = await fetchItemMeta(
-                    cand.imdb,
-                    cand.type || defaultType,
-                    cand.transportUrl || defaultTransport,
-                    signal
-                );
-                if (myGen !== fetchGen || !alive || signal?.aborted) return;
-                results[idx] = { done: true, skipped: false, cand, cm };
-                flushInOrder();
+                const cm = /^tt\d+$/i.test(cand.imdb) ? await fetchCinemetaSeriesMeta(cand.imdb) : null;
+                if (myGen !== fetchGen || !alive) return;
+                if (state.seenIds.has(cand.imdb)) continue;
+                if (pushMatchedShow(cand, cm)) {
+                    scheduleIncrementalFlush();
+                }
             }
         };
-
         await Promise.all(Array.from({ length: Math.min(WORKER_CONCURRENCY, Math.max(1, candidates.length)) }, worker));
-        if (myGen !== fetchGen || !alive) return;
-
-        flushInOrder();
-        // Save any un-flushed candidates back to the front of candidateQueue in exact deterministic order!
-        if (flushIdx < candidates.length) {
-            const leftover = [];
-            for (let i = flushIdx; i < candidates.length; i++) {
-                if (!state.seenIds.has(candidates[i].imdb)) {
-                    leftover.push(candidates[i]);
-                }
-            }
-            if (leftover.length) {
-                state.candidateQueue.unshift(...leftover);
-            }
+        // Save any unconsumed candidates for instant next-scroll pagination!
+        if (cursor < candidates.length && myGen === fetchGen) {
+            state.candidateQueue.unshift(...candidates.slice(cursor));
         }
     }
 
@@ -1230,12 +1006,9 @@
         }
         const route = state.activeRouteOverride ? { ...parsedRoute, ...state.activeRouteOverride } : parsedRoute;
         const nativeMenus = getNativeDropdowns(routeRoot);
+        const myGen = reset ? ++fetchGen : fetchGen;
 
-        let myGen;
         if (reset) {
-            abortActiveFetches();
-            activeAbortController = new AbortController();
-            myGen = ++fetchGen;
             state.items = [];
             state.renderedCount = 0;
             state.seenIds = new Set();
@@ -1244,28 +1017,23 @@
             state.traktPage = 1;
             state.cinemetaSkip = 0;
             state.scannedCount = 0;
-            state.autoChainCount = 0;
             state.hasMore = true;
             state.error = "";
             state.loading = true;
             state.loadingMore = false;
         } else {
             if (state.loading || state.loadingMore || !state.hasMore) return;
-            if (!activeAbortController || activeAbortController.signal.aborted) {
-                activeAbortController = new AbortController();
-            }
-            myGen = fetchGen;
             state.loadingMore = true;
         }
-        const signal = activeAbortController.signal;
 
         syncFilteredGridIncremental(routeRoot, reset);
 
         const targetCount = state.items.length + TARGET_PAGE_MATCHES;
         const extras = resolveQueryExtras(route, nativeMenus);
-        // Only source from Trakt when browsing Cinemeta or Trakt catalogs (NEVER override third-party Netflix/TMDB/Kitsu catalogs!)
         const isCinemetaOrTrakt =
-            !route.transportUrl || /cinemeta\.strem\.io|trakt/i.test(route.transportUrl);
+            !route.transportUrl ||
+            /cinemeta\.strem\.io/i.test(route.transportUrl) ||
+            Boolean(state.statusFilter);
         const traktEndpoint =
             !state.statusFilter && route.catalogId === "year" ? "/shows/popular" : "/shows/watched/all";
 
@@ -1274,25 +1042,25 @@
                 let useCinemetaFallback = false;
                 let waves = 0;
                 while (state.items.length < targetCount && state.hasMore && waves < MAX_TRAKT_WAVES_PER_LOAD) {
-                    if (myGen !== fetchGen || !alive || signal.aborted) return;
+                    if (myGen !== fetchGen || !alive) return;
 
                     // 1. Drain leftover buffered candidates from previous page before hitting network!
                     if (state.candidateQueue.length > 0) {
                         const buffered = state.candidateQueue.splice(0, 120);
-                        await drainCandidatePool(buffered, targetCount, myGen, route, signal);
-                        if (myGen !== fetchGen || !alive || signal.aborted) return;
+                        await drainCandidatePool(buffered, targetCount, myGen);
+                        if (myGen !== fetchGen || !alive) return;
                         if (state.items.length >= targetCount) break;
                     }
 
                     waves++;
-                    // Fetch 2 Trakt pages (200 shows) in parallel in 1 round-trip when filtering by seasons
+                    // Fetch 2 Trakt pages (200 shows) in parallel in 1 round-trip when filtering by seasons!
                     const pagesToFetch = state.seasonFilter ? [state.traktPage, state.traktPage + 1] : [state.traktPage];
                     const pageResults = await Promise.all(
                         pagesToFetch.map((p) =>
-                            fetchTraktCandidates(state.statusFilter, p, { ...extras, endpoint: traktEndpoint }, signal)
+                            fetchTraktCandidates(state.statusFilter, p, { ...extras, endpoint: traktEndpoint })
                         )
                     );
-                    if (myGen !== fetchGen || !alive || signal.aborted) return;
+                    if (myGen !== fetchGen || !alive) return;
 
                     const okResults = pageResults.filter((r) => r.ok);
                     if (okResults.length === 0) {
@@ -1308,7 +1076,7 @@
                         for (const item of r.items) {
                             if (state.seenIds.has(item.imdb) || batchSeen.has(item.imdb)) continue;
                             batchSeen.add(item.imdb);
-                            if (passesEpisodePreFilter(item.airedEpisodes, state.seasonFilter)) {
+                            if (passesEpisodePreFilter(item.airedEpisodes, state.seasonFilter, extras.isAnime)) {
                                 merged.push(item);
                             }
                         }
@@ -1318,75 +1086,42 @@
                     }
                     if (merged.length === 0) continue;
 
-                    // Preserve Trakt sort order deterministically!
-                    await drainCandidatePool(merged, targetCount, myGen, route, signal);
+                    const prioritized = prioritizeCandidates(merged, state.seasonFilter, extras.isAnime);
+                    await drainCandidatePool(prioritized, targetCount, myGen);
                 }
 
-                if (useCinemetaFallback && state.items.length < targetCount && !signal.aborted) {
+                if (useCinemetaFallback && state.items.length < targetCount) {
                     const fallbackRoute = {
                         transportUrl: `${CINEMETA_BASE}/manifest.json`,
-                        type: route.type || "series",
+                        type: "series",
                         catalogId: "top",
-                        genre: extras.isAnime
-                            ? "Animation"
-                            : !state.ignoreRouteGenre && route.genre && !/^\d{4}$/.test(route.genre)
-                              ? route.genre
-                              : "",
+                        genre: extras.isAnime ? "Animation" : route.genre && !/^\d{4}$/.test(route.genre) ? route.genre : "",
                     };
-                    await scanAddonCatalogPages(fallbackRoute, targetCount, myGen, signal);
+                    await scanAddonCatalogPages(fallbackRoute, targetCount, myGen);
                 }
             } else {
-                await scanAddonCatalogPages(route, targetCount, myGen, signal);
+                await scanAddonCatalogPages(route, targetCount, myGen);
             }
         } catch (err) {
-            if (myGen === fetchGen && !signal.aborted) {
+            if (myGen === fetchGen) {
                 state.error = err?.message || "Failed to load filtered series";
             }
         } finally {
             if (myGen === fetchGen && alive) {
                 state.loading = false;
                 state.loadingMore = false;
-                const liveRoot = getActiveDiscoverRoot();
-                syncFilteredGridIncremental(liveRoot, false);
-
-                // Prevent infinite scroll deadlock on sparse filters: auto-trigger if sentinel is already intersecting
-                if (state.hasMore && !state.error && state.autoChainCount < 2 && liveRoot) {
-                    const grid = liveRoot.querySelector('[data-imberio-dsf-grid="1"]');
-                    const statusBar = grid?.querySelector('[data-imberio-dsf-status-bar="1"]');
-                    if (grid && statusBar) {
-                        const gridRect = grid.getBoundingClientRect();
-                        const barRect = statusBar.getBoundingClientRect();
-                        const needsMoreToFill =
-                            grid.scrollHeight <= grid.clientHeight + 160 ||
-                            barRect.top <= gridRect.bottom + 200;
-                        if (needsMoreToFill) {
-                            state.autoChainCount++;
-                            autoChainTimer = setTimeout(() => {
-                                autoChainTimer = null;
-                                if (alive && myGen === fetchGen && hasActiveFilter() && state.hasMore && !state.loading && !state.loadingMore) {
-                                    void loadFilteredBatch(false);
-                                }
-                            }, 80);
-                        }
-                    }
-                }
+                syncFilteredGridIncremental(getActiveDiscoverRoot(), false);
             }
         }
     }
 
-    async function scanAddonCatalogPages(route, targetCount, myGen, signal) {
+    async function scanAddonCatalogPages(route, targetCount, myGen) {
         let skipsFetched = 0;
         while (state.items.length < targetCount && state.hasMore && skipsFetched < MAX_CINEMETA_SKIPS_PER_LOAD) {
-            if (myGen !== fetchGen || !alive || signal?.aborted) return;
-            if (state.candidateQueue.length > 0) {
-                const buffered = state.candidateQueue.splice(0, 120);
-                await drainCandidatePool(buffered, targetCount, myGen, route, signal);
-                if (myGen !== fetchGen || !alive || signal?.aborted) return;
-                if (state.items.length >= targetCount) break;
-            }
+            if (myGen !== fetchGen || !alive) return;
             skipsFetched++;
-            const catRes = await fetchAddonCatalogCandidates(route, state.cinemetaSkip, signal);
-            if (myGen !== fetchGen || !alive || signal?.aborted) return;
+            const catRes = await fetchAddonCatalogCandidates(route, state.cinemetaSkip);
+            if (myGen !== fetchGen || !alive) return;
             if (!catRes.ok || catRes.items.length === 0) {
                 state.hasMore = false;
                 break;
@@ -1395,7 +1130,7 @@
             if (!catRes.hasMore) state.hasMore = false;
 
             const unseen = catRes.items.filter((c) => !state.seenIds.has(c.imdb));
-            await drainCandidatePool(unseen, targetCount, myGen, route, signal);
+            await drainCandidatePool(unseen, targetCount, myGen);
         }
     }
 
@@ -1558,15 +1293,10 @@
                 if (nextVal && nextVal !== "1") {
                     const curRoute = parseDiscoverRoute();
                     if (curRoute && curRoute.catalogId === "year" && curRoute.transportUrl) {
-                        const topType = curRoute.type || "series";
-                        const genreReq = isCatalogGenreRequired(curRoute.transportUrl, topType, "top");
-                        state.ignoreRouteGenre = genreReq.required;
-                        internalNavUntil = Date.now() + 1200;
+                        internalNavUntil = Date.now() + 900;
                         routeOverride = { catalogId: "top", genre: "" };
-                        window.location.hash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(topType)}/top`;
+                        window.location.hash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(curRoute.type || "series")}/top`;
                     }
-                } else if (!nextVal && !state.statusFilter) {
-                    state.ignoreRouteGenre = false;
                 }
                 applyFilterStateChange(routeOverride);
             });
@@ -1602,162 +1332,6 @@
         syncSeasonsDropdownElement(el, routeRoot);
     }
 
-    // -------------------- Native 3rd Dropdown Cooperation ("All Genres" when BoardCatalogs hides series:top) --------------------
-    function syncThirdDropdown(routeRoot, nativeMenus, route, eligible) {
-        const m3 = nativeMenus[2];
-        if (!m3) return;
-        const txtEl = m3.querySelector('[role="button"] [class*="text-"]');
-
-        if (txtEl) {
-            const curText = (txtEl.textContent || "").trim();
-            if (!eligible || !hasActiveFilter() || !state.ignoreRouteGenre) {
-                if (curText && curText !== "All Genres") {
-                    state.nativeLabel3 = curText;
-                } else if (curText === "All Genres" && state.nativeLabel3) {
-                    txtEl.textContent = state.nativeLabel3;
-                }
-            } else {
-                if (curText && curText !== "All Genres") {
-                    state.nativeLabel3 = curText;
-                }
-                if (txtEl.textContent !== "All Genres") {
-                    txtEl.textContent = "All Genres";
-                }
-            }
-        }
-
-        const listbox = m3.querySelector('[role="listbox"]');
-        if (!listbox) return;
-
-        const existingAll = listbox.querySelector('[data-dsf-all-genre="1"]');
-        const nativeOpts = Array.from(listbox.querySelectorAll('[role="option"]:not([data-dsf-all-genre])'));
-
-        if (!eligible || !hasActiveFilter()) {
-            if (existingAll) existingAll.remove();
-            for (const opt of nativeOpts) {
-                const dot = opt.querySelector('[class*="icon-"]');
-                if (dot && dot.style.display === "none") dot.style.display = "";
-            }
-            return;
-        }
-
-        const hasNativeNone = nativeOpts.some((o) => /^(none|all|all\s+genres|select\s+genre)$/i.test((o.textContent || "").trim()));
-        const genreReq = route ? isCatalogGenreRequired(route.transportUrl, route.type || "series", route.catalogId || "top") : { required: false };
-        const shouldInjectAll = !hasNativeNone && (genreReq.required || state.ignoreRouteGenre || Boolean(route?.genre));
-
-        // Bind native 3rd dropdown options so explicitly clicking even the already-selected `?genre=Action`
-        // disables `ignoreRouteGenre` and filters Trakt by Action!
-        for (const opt of nativeOpts) {
-            const dot = opt.querySelector('[class*="icon-"]');
-            if (dot) dot.style.display = state.ignoreRouteGenre ? "none" : "";
-
-            if (!opt.dataset.dsfGenreBound) {
-                opt.dataset.dsfGenreBound = "1";
-                const onPickNativeGenre = () => {
-                    if (!alive || !hasActiveFilter()) return;
-                    const lbl = (opt.textContent || "").trim();
-                    const wasIgnoring = state.ignoreRouteGenre;
-                    if (/^(none|all|all\s+genres)$/i.test(lbl)) {
-                        state.ignoreRouteGenre = false;
-                        state.explicitGenrePicked = false;
-                        state.userPickedExtraAfterStatus = false;
-                        if (wasIgnoring) setTimeout(() => { if (alive && hasActiveFilter()) void loadFilteredBatch(true); }, 90);
-                        return;
-                    }
-                    state.ignoreRouteGenre = false;
-                    state.explicitGenrePicked = true;
-                    state.userPickedExtraAfterStatus = true;
-                    state.nativeLabel3 = lbl;
-                    // If user explicitly picked the exact genre that Stremio already had in the URL (?genre=Action),
-                    // hashchange won't fire, so reload explicitly!
-                    const curRoute = parseDiscoverRoute();
-                    if (wasIgnoring && curRoute && curRoute.genre && curRoute.genre.toLowerCase() === lbl.toLowerCase()) {
-                        setTimeout(() => {
-                            if (alive && hasActiveFilter()) {
-                                syncThirdDropdown(getActiveDiscoverRoot(), getNativeDropdowns(getActiveDiscoverRoot()), parseDiscoverRoute(), true);
-                                void loadFilteredBatch(true);
-                            }
-                        }, 80);
-                    }
-                };
-                opt.addEventListener("click", onPickNativeGenre, true);
-                opt.addEventListener("keydown", (e) => {
-                    if (e.key === "Enter" || e.key === " ") onPickNativeGenre();
-                }, true);
-            }
-        }
-
-        if (!shouldInjectAll) {
-            if (existingAll) existingAll.remove();
-            return;
-        }
-
-        const cls = extractNativeClasses(routeRoot);
-        const sampleOpt = nativeOpts[0];
-        const optClass = sampleOpt
-            ? sampleOpt.className.replace(/\bundefined\b/g, "").trim()
-            : [cls.option, cls.btnContainer].filter(Boolean).join(" ");
-        const lblClass = sampleOpt?.querySelector('[class*="label-"]')?.className || cls.optionLabel || "";
-        const dotClass =
-            listbox.querySelector('[role="option"]:not([data-dsf-all-genre]) [class*="icon-"]')?.className ||
-            cls.optionDot ||
-            "";
-
-        if (existingAll) {
-            existingAll.setAttribute("aria-selected", state.ignoreRouteGenre ? "true" : "false");
-            const existingDot = existingAll.querySelector("[data-dsf-dot]");
-            if (state.ignoreRouteGenre && !existingDot && dotClass) {
-                const d = document.createElement("div");
-                d.className = dotClass;
-                d.setAttribute("data-dsf-dot", "1");
-                existingAll.appendChild(d);
-            } else if (!state.ignoreRouteGenre && existingDot) {
-                existingDot.remove();
-            }
-            return;
-        }
-
-        const opt = document.createElement("div");
-        opt.setAttribute("tabindex", "0");
-        opt.setAttribute("role", "option");
-        opt.setAttribute("data-dsf-all-genre", "1");
-        opt.setAttribute("aria-selected", state.ignoreRouteGenre ? "true" : "false");
-        opt.className = optClass;
-
-        const lbl = document.createElement("div");
-        lbl.className = lblClass;
-        lbl.textContent = "All Genres";
-        opt.appendChild(lbl);
-
-        if (state.ignoreRouteGenre && dotClass) {
-            const dot = document.createElement("div");
-            dot.className = dotClass;
-            dot.setAttribute("data-dsf-dot", "1");
-            opt.appendChild(dot);
-        }
-
-        const pickAllGenres = (e) => {
-            if (!alive) return;
-            e.preventDefault();
-            e.stopPropagation();
-            if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-            state.ignoreRouteGenre = true;
-            state.explicitGenrePicked = false;
-            state.userPickedExtraAfterStatus = false;
-            const m3Btn = m3.querySelector('[role="button"]');
-            if (m3Btn instanceof HTMLElement) m3Btn.click();
-            syncThirdDropdown(getActiveDiscoverRoot(), getNativeDropdowns(getActiveDiscoverRoot()), parseDiscoverRoute(), true);
-            void loadFilteredBatch(true);
-        };
-
-        opt.addEventListener("click", pickAllGenres, true);
-        opt.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") pickAllGenres(e);
-        }, true);
-
-        listbox.insertBefore(opt, listbox.firstChild);
-    }
-
     // -------------------- Native 2nd Dropdown Injection ("Ended" & "Ongoing") --------------------
     function syncSecondDropdownLabel(nativeMenus) {
         const m2 = nativeMenus[1];
@@ -1789,28 +1363,19 @@
         const listbox = m2.querySelector('[role="listbox"]');
         if (!listbox) return;
 
+        // Always hide "Trakt Recommendations" from the 2nd Discover dropdown without mutating React's tree
         const allNativeOpts = Array.from(listbox.querySelectorAll('[role="option"]:not([data-dsf-status])'));
-        const existingCustom = listbox.querySelectorAll("[data-dsf-status]");
-
-        // Do NOT hide "Trakt Recommendations" or touch Movies / non-eligible routes!
-        if (!eligible) {
-            existingCustom.forEach((n) => n.remove());
-            for (const opt of allNativeOpts) {
-                if (opt.getAttribute("data-imberio-dsf-hidden") === "1") {
-                    opt.removeAttribute("data-imberio-dsf-hidden");
-                }
-                const dot = opt.querySelector('[class*="icon-"]');
-                if (dot && dot.style.display === "none") dot.style.display = "";
-            }
-            return;
-        }
-
-        // Only on eligible Series/Anime routes, hide "Trakt Recommendations" cleanly
         for (const opt of allNativeOpts) {
             const labelTxt = (opt.textContent || "").trim();
             if (/^trakt\s+recommendations?$/i.test(labelTxt)) {
                 opt.setAttribute("data-imberio-dsf-hidden", "1");
             }
+        }
+
+        const existingCustom = listbox.querySelectorAll("[data-dsf-status]");
+        if (!eligible) {
+            existingCustom.forEach((n) => n.remove());
+            return;
         }
 
         const cls = extractNativeClasses(routeRoot);
@@ -1824,28 +1389,27 @@
             cls.optionDot ||
             "";
 
-        // Visually adjust native selected indicator when Ended/Ongoing is active, and support mouse + keyboard selection
+        // Visually adjust native selected indicator when Ended/Ongoing is active
         const nativeOpts = allNativeOpts.filter((o) => o.getAttribute("data-imberio-dsf-hidden") !== "1");
         for (const opt of nativeOpts) {
-            const dot = opt.querySelector('[class*="icon-"]');
-            if (dot) dot.style.display = state.statusFilter ? "none" : "";
-
+            if (state.statusFilter) {
+                const dot = opt.querySelector('[class*="icon-"]');
+                if (dot) dot.style.display = "none";
+            } else {
+                const dot = opt.querySelector('[class*="icon-"]');
+                if (dot) dot.style.display = "";
+            }
             if (!opt.dataset.dsfNativeBound) {
                 opt.dataset.dsfNativeBound = "1";
-                const clearStatusFromNativePick = () => {
-                    if (!alive) return;
-                    if (state.statusFilter) {
-                        state.statusFilter = null;
-                        state.userPickedExtraAfterStatus = false;
-                        state.ignoreRouteGenre = false;
-                        setTimeout(() => { if (alive) applyFilterStateChange(); }, 120);
-                    }
-                };
-                opt.addEventListener("click", clearStatusFromNativePick, true);
                 opt.addEventListener(
-                    "keydown",
-                    (e) => {
-                        if (e.key === "Enter" || e.key === " ") clearStatusFromNativePick();
+                    "click",
+                    () => {
+                        if (state.statusFilter) {
+                            state.statusFilter = null;
+                            state.userPickedExtraAfterStatus = false;
+                            // Re-sync after Stremio handles the native catalog selection
+                            setTimeout(() => applyFilterStateChange(), 120);
+                        }
                     },
                     true
                 );
@@ -1906,34 +1470,16 @@
                 if (m2Btn instanceof HTMLElement) m2Btn.click();
 
                 // If currently on the "year" catalog (e.g. New -> 2026), switch underlying catalog to "top"
-                // so the 3rd dropdown switches cleanly to Genre. If BoardCatalogs made `genre` required on `series:top`,
-                // mark `ignoreRouteGenre = true` so Stremio's auto-redirect to `?genre=Action` doesn't lie or filter Trakt!
+                // so the 3rd dropdown switches cleanly to Genre ("Select genre" / Action / Drama / Crime / ...)
                 let routeOverride = null;
                 const curRoute = parseDiscoverRoute();
                 if (curRoute && curRoute.catalogId === "year" && curRoute.transportUrl) {
-                    const topType = curRoute.type || "series";
-                    const genreReq = isCatalogGenreRequired(curRoute.transportUrl, topType, "top");
-                    state.ignoreRouteGenre = genreReq.required;
-                    state.explicitGenrePicked = false;
-                    internalNavUntil = Date.now() + 1200;
+                    internalNavUntil = Date.now() + 900;
                     routeOverride = { catalogId: "top", genre: "" };
-                    const topHash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(topType)}/top`;
+                    const topHash = `#/discover/${encodeURIComponent(curRoute.transportUrl)}/${encodeURIComponent(curRoute.type || "series")}/top`;
                     window.location.hash = topHash;
-                } else if (curRoute && curRoute.catalogId === "top" && curRoute.transportUrl && !state.explicitGenrePicked) {
-                    const genreReq = isCatalogGenreRequired(curRoute.transportUrl, curRoute.type || "series", "top");
-                    if (
-                        genreReq.required &&
-                        curRoute.genre &&
-                        genreReq.defaultGenre &&
-                        curRoute.genre.toLowerCase() === genreReq.defaultGenre.toLowerCase()
-                    ) {
-                        state.ignoreRouteGenre = true;
-                    }
                 }
-                const liveRoot = getActiveDiscoverRoot();
-                const liveMenus = getNativeDropdowns(liveRoot);
-                syncSecondDropdownLabel(liveMenus);
-                syncThirdDropdown(liveRoot, liveMenus, parseDiscoverRoute(), true);
+                syncSecondDropdownLabel(getNativeDropdowns(getActiveDiscoverRoot()));
                 applyFilterStateChange(routeOverride);
             };
 
@@ -1956,7 +1502,6 @@
 
     // -------------------- Filtered Grid & Native MetaPreview Rendering --------------------
     function clearFilteredUI(routeRoot) {
-        abortActiveFetches();
         if (appendRafId) {
             cancelAnimationFrame(appendRafId);
             appendRafId = 0;
@@ -1982,13 +1527,11 @@
         if (!routeRoot) return;
         const nativeMenus = getNativeDropdowns(routeRoot);
         syncSecondDropdownLabel(nativeMenus);
-        syncThirdDropdown(routeRoot, nativeMenus, parseDiscoverRoute(), true);
 
         if (!hasActiveFilter()) {
             fetchGen++;
             state.loading = false;
             state.loadingMore = false;
-            state.ignoreRouteGenre = false;
             clearFilteredUI(routeRoot);
             return;
         }
@@ -1996,44 +1539,16 @@
         void loadFilteredBatch(true, routeOverride);
     }
 
-    function buildWatchedBadgeHtml(cls, watchedCls) {
-        if (!watchedCls) return "";
-        return `<div class="${escapeHtml(watchedCls)}" data-dsf-watched-badge="1"><svg class="${escapeHtml(cls.watchedIcon || "")}" viewBox="0 0 512 512"><path d="M421 128 197 384l-96-96" style="stroke: currentcolor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 60; fill: none;"></path></svg></div>`;
-    }
-
-    function updateCardWatchedBadge(routeRoot, itemId, isWatched) {
-        if (!routeRoot || !itemId) return;
-        const grid = routeRoot.querySelector('[data-imberio-dsf-grid="1"]');
-        if (!grid) return;
-        const cards = grid.querySelectorAll("[data-dsf-id]");
-        for (const card of cards) {
-            if (card.getAttribute("data-dsf-id") !== itemId) continue;
-            const posterContainer = card.querySelector('[class*="poster-container-"]');
-            if (!posterContainer) continue;
-            const existing = posterContainer.querySelector('[data-dsf-watched-badge="1"], [class*="watched-icon-layer-"]');
-            if (isWatched) {
-                if (!existing) {
-                    const cls = extractNativeClasses(routeRoot);
-                    const watchedCls = [cls.watchedLayer, cls.watchedBadge].filter(Boolean).join(" ");
-                    if (watchedCls) {
-                        posterContainer.insertAdjacentHTML("beforeend", buildWatchedBadgeHtml(cls, watchedCls));
-                    }
-                }
-            } else if (existing) {
-                existing.remove();
-            }
-        }
-    }
-
     function buildCardElement(it, idx, cls, itemCls, linkCls, watchedCls) {
         const div = document.createElement("div");
         div.className = idx === state.selectedIndex ? `${itemCls} selected` : itemCls;
         div.setAttribute("data-dsf-idx", String(idx));
-        div.setAttribute("data-dsf-id", String(it.id));
-        const itemType = it.type || "series";
-        const watched = isItemWatched(it.id, itemType);
-        const watchedHtml = watched ? buildWatchedBadgeHtml(cls, watchedCls) : "";
-        div.innerHTML = `<a tabindex="0" title="${escapeHtml(it.name)}" data-index="${idx}" class="${escapeHtml(linkCls)}" href="#/detail/${encodeURIComponent(itemType)}/${encodeURIComponent(it.id)}"><div class="${escapeHtml(cls.posterContainer)}"><div class="${escapeHtml(cls.posterImgLayer)}"><img class="${escapeHtml(cls.posterImg)}" src="${escapeHtml(it.poster)}" alt=" " loading="lazy" decoding="async"></div>${watchedHtml}</div><div class="${escapeHtml(cls.titleBar)}"><div class="${escapeHtml(cls.titleLabel)}">${escapeHtml(it.name)}</div></div></a>`;
+        const watched = isSeriesWatched(it.id);
+        const watchedHtml =
+            watched && watchedCls
+                ? `<div class="${escapeHtml(watchedCls)}"><svg class="${escapeHtml(cls.watchedIcon || "")}" viewBox="0 0 512 512"><path d="M421 128 197 384l-96-96" style="stroke: currentcolor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 60; fill: none;"></path></svg></div>`
+                : "";
+        div.innerHTML = `<a tabindex="0" title="${escapeHtml(it.name)}" data-index="${idx}" class="${escapeHtml(linkCls)}" href="#/detail/series/${encodeURIComponent(it.id)}"><div class="${escapeHtml(cls.posterContainer)}"><div class="${escapeHtml(cls.posterImgLayer)}"><img class="${escapeHtml(cls.posterImg)}" src="${escapeHtml(it.poster)}" alt=" " loading="lazy" decoding="async"></div>${watchedHtml}</div><div class="${escapeHtml(cls.titleBar)}"><div class="${escapeHtml(cls.titleLabel)}">${escapeHtml(it.name)}</div></div></a>`;
         return div;
     }
 
@@ -2073,7 +1588,6 @@
             grid.addEventListener(
                 "scroll",
                 () => {
-                    state.autoChainCount = 0;
                     if (state.loading || state.loadingMore || !state.hasMore) return;
                     if (grid.scrollHeight - grid.scrollTop - grid.clientHeight < 950) {
                         void loadFilteredBatch(false);
@@ -2084,14 +1598,6 @@
 
             grid.addEventListener("click", (e) => {
                 const t = e.target instanceof Element ? e.target : null;
-                const loadMoreBtn = t?.closest('[data-dsf-load-more="1"]');
-                if (loadMoreBtn) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    state.autoChainCount = 0;
-                    void loadFilteredBatch(false);
-                    return;
-                }
                 const cardEl = t?.closest("[data-dsf-idx]");
                 if (!cardEl) return;
                 if (e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -2100,7 +1606,7 @@
                 if (Number.isFinite(idx) && idx >= 0 && idx < state.items.length) {
                     if (state.selectedIndex === idx) {
                         const it = state.items[idx];
-                        if (it) window.location.hash = `#/detail/${encodeURIComponent(it.type || "series")}/${encodeURIComponent(it.id)}`;
+                        if (it) window.location.hash = `#/detail/series/${encodeURIComponent(it.id)}`;
                         return;
                     }
                     state.selectedIndex = idx;
@@ -2118,7 +1624,7 @@
                 const it = state.items[idx];
                 if (it) {
                     e.preventDefault();
-                    window.location.hash = `#/detail/${encodeURIComponent(it.type || "series")}/${encodeURIComponent(it.id)}`;
+                    window.location.hash = `#/detail/series/${encodeURIComponent(it.id)}`;
                 }
             });
         }
@@ -2186,7 +1692,7 @@
             state.renderedCount = state.items.length;
         }
 
-        // Update bottom status sentinel + sleek "Load More" button whenever hasMore === true (eliminates sparse-filter deadlock!)
+        // Update minimal status sentinel (NO "Load more" button — infinite scroll handles pagination silently!)
         const filterParts = [];
         if (state.statusFilter) filterParts.push(state.statusFilter === "ended" ? "Ended" : "Ongoing");
         if (state.seasonFilter) filterParts.push(getSeasonButtonLabel());
@@ -2196,12 +1702,7 @@
         if (state.loadingMore) {
             nextStatusHtml = `<div class="dsf-spinner"></div>`;
         } else if (state.error) {
-            nextStatusHtml = `<span>${escapeHtml(state.error)}</span>${state.hasMore ? `<button type="button" class="dsf-load-more-btn" data-dsf-load-more="1">Retry</button>` : ""}`;
-        } else if (!state.loading && state.hasMore) {
-            nextStatusHtml =
-                state.items.length === 0
-                    ? `<span>No matches yet for ${escapeHtml(filterSummary)}.</span><button type="button" class="dsf-load-more-btn" data-dsf-load-more="1">Load More</button>`
-                    : `<button type="button" class="dsf-load-more-btn" data-dsf-load-more="1">Load More</button>`;
+            nextStatusHtml = `<span>${escapeHtml(state.error)}</span>`;
         } else if (!state.loading && state.items.length === 0) {
             nextStatusHtml = `<span>No matching series found for ${escapeHtml(filterSummary)}.</span>`;
         }
@@ -2256,10 +1757,9 @@
         }
         preview.dataset.dsfItemId = item.id;
 
-        const itemType = item.type || "series";
-        const inLib = isItemInLibrary(item.id);
-        const watched = isItemWatched(item.id, itemType);
-        const detailHref = `#/detail/${encodeURIComponent(itemType)}/${encodeURIComponent(item.id)}`;
+        const inLib = isSeriesInLibrary(item.id);
+        const watched = isSeriesWatched(item.id);
+        const detailHref = `#/detail/series/${encodeURIComponent(item.id)}`;
 
         const factsParts = [];
         if (item.releaseInfo) factsParts.push(`<div class="${escapeHtml(pFactCls)}">${escapeHtml(item.releaseInfo)}</div>`);
@@ -2276,7 +1776,7 @@
         const genresHtml = item.genres?.length
             ? `<div class="${escapeHtml(pLinksCls)}"><div class="${escapeHtml(pLabelCls)}">Genres</div><div class="${escapeHtml(pPillsCls)}">${item.genres
                   .slice(0, 5)
-                  .map((g) => `<a tabindex="0" title="${escapeHtml(g)}" class="${escapeHtml(pPillCls)}" href="#/discover/${encodeURIComponent(`${CINEMETA_BASE}/manifest.json`)}/${encodeURIComponent(itemType === "anime" ? "series" : itemType)}/top?genre=${encodeURIComponent(g)}">${escapeHtml(g)}</a>`)
+                  .map((g) => `<a tabindex="0" title="${escapeHtml(g)}" class="${escapeHtml(pPillCls)}" href="#/discover/${encodeURIComponent(`${CINEMETA_BASE}/manifest.json`)}/series/top?genre=${encodeURIComponent(g)}">${escapeHtml(g)}</a>`)
                   .join("")}</div></div>`
             : "";
 
@@ -2287,50 +1787,26 @@
                   .join("")}</div></div>`
             : "";
 
-        // Clone exact native action buttons (Library toggle, Eye watched toggle, Trailer, Show CTA) so 100% of CSS & TVTimeCalendar interception works natively!
-        const cls = extractNativeClasses(routeRoot);
+        // Clone exact native action buttons (Library toggle, Eye watched toggle, Show CTA) so 100% of CSS & TVTimeCalendar interception works natively!
         const nativeActions = nativePreview?.querySelector('[class*="actions-"]');
         let actionsEl = null;
         if (nativeActions) {
             actionsEl = nativeActions.cloneNode(true);
-            // Keep Trailer button wired when trailerYt exists; hide cleanly only when no trailer is available
-            const trailerBtn = actionsEl.querySelector('a[aria-label="Trailer"], a[title="Trailer"], button[aria-label="Trailer"], button[title="Trailer"]');
-            if (trailerBtn) {
-                if (item.trailerYt) {
-                    const ytUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(item.trailerYt)}`;
-                    trailerBtn.style.display = "";
-                    if (trailerBtn.tagName === "A") {
-                        trailerBtn.setAttribute("href", ytUrl);
-                        trailerBtn.setAttribute("target", "_blank");
-                        trailerBtn.setAttribute("rel", "noopener noreferrer");
-                    } else {
-                        trailerBtn.addEventListener("click", (e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            window.open(ytUrl, "_blank", "noopener,noreferrer");
-                        });
-                    }
-                } else {
-                    trailerBtn.style.display = "none";
-                }
-            }
+            // Update Trailer button (hide if no trailer)
+            const trailerBtn = actionsEl.querySelector('a[aria-label="Trailer"], a[title="Trailer"]');
+            if (trailerBtn) trailerBtn.remove();
 
-            // Wire Library & Watched ToggleButtons without any hardcoded class hashes
+            // Wire Library & Watched ToggleButtons
             const group = actionsEl.querySelector('[role="group"]');
             if (group) {
                 const toggles = Array.from(group.querySelectorAll('[aria-pressed]'));
                 const libBtn = toggles[0];
                 const eyeBtn = toggles[1];
-                const dynamicOnCls =
-                    Array.from(libBtn?.classList || []).find((c) => /^on-[A-Za-z0-9_-]+$/.test(c)) ||
-                    Array.from(eyeBtn?.classList || []).find((c) => /^on-[A-Za-z0-9_-]+$/.test(c)) ||
-                    cls.toggleOn ||
-                    "";
-
                 if (libBtn) {
+                    const onCls = Array.from(libBtn.classList).find((c) => /^on-/.test(c)) || "on-AlDQy";
                     libBtn.setAttribute("aria-pressed", inLib ? "true" : "false");
                     libBtn.setAttribute("aria-label", inLib ? "Remove from Library" : "Add to Library");
-                    if (dynamicOnCls) libBtn.classList.toggle(dynamicOnCls, inLib);
+                    libBtn.classList.toggle(onCls, inLib);
                     libBtn.addEventListener("click", (e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -2346,7 +1822,7 @@
                                     action: "AddToLibrary",
                                     args: {
                                         id: item.id,
-                                        type: itemType,
+                                        type: "series",
                                         name: item.name,
                                         poster: item.poster || null,
                                         posterShape: "poster",
@@ -2357,23 +1833,17 @@
                         const nextInLib = !currentlyInLib;
                         libBtn.setAttribute("aria-pressed", nextInLib ? "true" : "false");
                         libBtn.setAttribute("aria-label", nextInLib ? "Remove from Library" : "Add to Library");
-                        if (dynamicOnCls) libBtn.classList.toggle(dynamicOnCls, nextInLib);
+                        libBtn.classList.toggle(onCls, nextInLib);
                     });
                 }
                 if (eyeBtn) {
+                    const onCls = Array.from(eyeBtn.classList).find((c) => /^on-/.test(c)) || "on-AlDQy";
                     eyeBtn.setAttribute("aria-pressed", watched ? "true" : "false");
                     eyeBtn.setAttribute("aria-label", watched ? "Mark as unwatched" : "Mark as watched");
-                    if (dynamicOnCls) eyeBtn.classList.toggle(dynamicOnCls, watched);
-                    // Fallback click handler runs if TVTimeCalendar does not intercept; either way sync grid card watched badge!
+                    eyeBtn.classList.toggle(onCls, watched);
+                    // Fallback click handler only runs if TVTimeCalendar is not connected to intercept it
                     eyeBtn.addEventListener("click", (e) => {
-                        if (e.defaultPrevented) {
-                            setTimeout(() => {
-                                if (!alive) return;
-                                const nowWatched = eyeBtn.getAttribute("aria-pressed") === "true" || isItemWatched(item.id, itemType);
-                                updateCardWatchedBadge(getActiveDiscoverRoot(), item.id, nowWatched);
-                            }, 250);
-                            return;
-                        }
+                        if (e.defaultPrevented) return;
                         e.preventDefault();
                         const core = getStremioCoreTransport();
                         if (!core) return;
@@ -2383,15 +1853,13 @@
                             args: {
                                 action: "MetaItemMarkAsWatched",
                                 args: {
-                                    meta_item: { id: item.id, type: itemType, name: item.name, poster: item.poster || null, posterShape: "poster" },
+                                    meta_item: { id: item.id, type: "series", name: item.name, poster: item.poster || null, posterShape: "poster" },
                                     is_watched: nextW,
                                 },
                             },
                         });
                         eyeBtn.setAttribute("aria-pressed", nextW ? "true" : "false");
-                        eyeBtn.setAttribute("aria-label", nextW ? "Mark as unwatched" : "Mark as watched");
-                        if (dynamicOnCls) eyeBtn.classList.toggle(dynamicOnCls, nextW);
-                        updateCardWatchedBadge(getActiveDiscoverRoot(), item.id, nextW);
+                        eyeBtn.classList.toggle(onCls, nextW);
                     });
                 }
             }
@@ -2403,16 +1871,13 @@
             }
         }
 
-        const logoHtml = item.logo
-            ? `<img title="${escapeHtml(item.name)}" class="${escapeHtml(pLogoCls)}" src="${escapeHtml(item.logo)}" alt="${escapeHtml(item.name)}" loading="lazy" data-dsf-logo="1"><div class="dsf-title-fallback" style="display:none">${escapeHtml(item.name)}</div>`
-            : `<div class="dsf-title-fallback" style="display:block">${escapeHtml(item.name)}</div>`;
-
         preview.innerHTML = `
             <div class="${escapeHtml(pArtCls)}" aria-hidden="true">
-                ${item.poster ? `<img class="${escapeHtml(pImgCls)}" src="${escapeHtml(item.poster)}" alt="" loading="lazy">` : ""}
+                <img class="${escapeHtml(pImgCls)}" src="${escapeHtml(item.poster)}" alt="" loading="lazy">
             </div>
             <div class="${escapeHtml(pBodyCls)}">
-                ${logoHtml}
+                <img title="${escapeHtml(item.name)}" class="${escapeHtml(pLogoCls)}" src="${escapeHtml(item.logo)}" alt="${escapeHtml(item.name)}" loading="lazy" data-dsf-logo="1">
+                <div class="dsf-title-fallback" style="display:none">${escapeHtml(item.name)}</div>
                 <div class="${escapeHtml(pFactsCls)}">${factsParts.join("")}</div>
                 <p class="${escapeHtml(pDescCls)}">${escapeHtml(item.description || "No overview available.")}</p>
                 ${genresHtml}
@@ -2465,13 +1930,11 @@
                 state.statusFilter = null;
                 state.seasonFilter = "";
                 state.userPickedExtraAfterStatus = false;
-                state.ignoreRouteGenre = false;
                 state.loading = false;
                 state.loadingMore = false;
             }
             mountOrUpdateSeasonsDropdown(routeRoot, nativeMenus, false);
             injectStatusOptionsIntoSecondDropdown(routeRoot, nativeMenus, false);
-            syncThirdDropdown(routeRoot, nativeMenus, route, false);
             clearFilteredUI(routeRoot);
             state.lastType = typeKey;
             state.lastCatalogKey = catalogKey;
@@ -2493,17 +1956,14 @@
             state.statusFilter = null;
             state.seasonFilter = "";
             state.userPickedExtraAfterStatus = false;
-            state.ignoreRouteGenre = false;
             state.activeRouteOverride = null;
             clearFilteredUI(routeRoot);
         } else if (Date.now() < internalNavUntil) {
-            // Preserve active statusFilter, seasonFilter, & ignoreRouteGenre during our automatic year->top switch
-            // (even if Stremio immediately auto-redirects to ?genre=Action because BoardCatalogs hid series:top!)
-        } else if (catalogChanged) {
-            // User switched 2nd dropdown natively (including simultaneous catalog + extra switch like Popular?genre=Drama -> New?genre=2026)
+            // Preserve active statusFilter & seasonFilter during our automatic year->top genre-bar switch
+        } else if (catalogChanged && !extraChanged) {
+            // User switched 2nd dropdown natively (e.g. New -> Popular)
             state.statusFilter = null;
             state.userPickedExtraAfterStatus = false;
-            state.ignoreRouteGenre = false;
             state.activeRouteOverride = null;
             if (hasActiveFilter()) {
                 void loadFilteredBatch(true);
@@ -2513,8 +1973,6 @@
         } else if (extraChanged) {
             // User picked a Genre or Year in 3rd dropdown
             state.activeRouteOverride = null;
-            state.ignoreRouteGenre = false;
-            state.explicitGenrePicked = Boolean(extraVal);
             if (state.statusFilter) state.userPickedExtraAfterStatus = true;
             if (hasActiveFilter()) {
                 void loadFilteredBatch(true);
@@ -2524,7 +1982,6 @@
         mountOrUpdateSeasonsDropdown(routeRoot, nativeMenus, true);
         syncSecondDropdownLabel(nativeMenus);
         injectStatusOptionsIntoSecondDropdown(routeRoot, nativeMenus, true);
-        syncThirdDropdown(routeRoot, nativeMenus, route, true);
         scheduleIdlePrewarm();
 
         if (hasActiveFilter()) {
@@ -2568,109 +2025,13 @@
         scheduleSync();
     }
 
-    function onDiscoverReset() {
-        if (!alive) return;
-        const hadFilters = hasActiveFilter();
-        fetchGen++;
-        abortActiveFetches();
-        state.statusFilter = null;
-        state.seasonFilter = "";
-        state.seasonsOpen = false;
-        state.userPickedExtraAfterStatus = false;
-        state.explicitGenrePicked = false;
-        state.ignoreRouteGenre = false;
-        state.loading = false;
-        state.loadingMore = false;
-        state.activeRouteOverride = null;
-
-        document.querySelectorAll('[class*="discover-container-"]').forEach((root) => {
-            clearFilteredUI(root);
-            const nativeMenus = getNativeDropdowns(root);
-            syncSecondDropdownLabel(nativeMenus);
-            syncThirdDropdown(root, nativeMenus, parseDiscoverRoute(), true);
-            const seasonsEl = root.querySelector('[data-imberio-dsf-seasons="1"]');
-            if (seasonsEl) syncSeasonsDropdownElement(seasonsEl, root);
-        });
-        if (hadFilters) scheduleSync();
-    }
-
-    function onPluginsChanged(e) {
-        if (e?.detail?.pluginName === PLUGIN_ID && e.detail.loaded === false) {
-            cleanup();
-        }
-    }
-
-    function cleanup() {
-        alive = false;
-        fetchGen++;
-        abortActiveFetches();
-        if (prewarmAbortController) {
-            try { prewarmAbortController.abort(); } catch {}
-            prewarmAbortController = null;
-        }
-        if (prewarmTimer) { clearTimeout(prewarmTimer); prewarmTimer = null; }
-        if (autoChainTimer) { clearTimeout(autoChainTimer); autoChainTimer = null; }
-        if (observer) { try { observer.disconnect(); } catch {} observer = null; }
-        if (sentinelObserver) { try { sentinelObserver.disconnect(); } catch {} sentinelObserver = null; }
-        if (appendRafId) { cancelAnimationFrame(appendRafId); appendRafId = 0; }
-        if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
-        if (cacheSaveTimer) { clearTimeout(cacheSaveTimer); cacheSaveTimer = null; }
-
-        document.removeEventListener("mousedown", onDocumentMouseDown, true);
-        document.removeEventListener("keydown", onDocumentKeyDown, true);
-        window.removeEventListener("hashchange", onHashChange);
-        window.removeEventListener("imberio:discover-reset", onDiscoverReset);
-        window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
-
-        // Clean up across ALL .route-container / discover-container nodes (even hidden background routes when disabled from Settings!)
-        document.querySelectorAll('[data-imberio-dsf-seasons="1"]').forEach((n) => n.remove());
-        document.querySelectorAll("[data-dsf-status]").forEach((n) => n.remove());
-        document.querySelectorAll('[data-dsf-all-genre="1"]').forEach((n) => n.remove());
-        document.querySelectorAll('[data-imberio-dsf-grid="1"]').forEach((n) => n.remove());
-        document.querySelectorAll('[data-imberio-dsf-preview="1"]').forEach((n) => n.remove());
-        document.querySelectorAll('[data-imberio-dsf-hidden="1"]').forEach((el) => {
-            el.removeAttribute("data-imberio-dsf-hidden");
-        });
-        document.querySelectorAll("[data-dsf-native-count]").forEach((el) => {
-            el.removeAttribute("data-dsf-native-count");
-        });
-        document.querySelectorAll('[class*="discover-container-"]').forEach((root) => {
-            const nativeMenus = getNativeDropdowns(root);
-            if (nativeMenus[1] && state.nativeLabel2) {
-                const txt = nativeMenus[1].querySelector('[role="button"] [class*="text-"]');
-                if (txt && (txt.textContent === "Ended" || txt.textContent === "Ongoing")) {
-                    txt.textContent = state.nativeLabel2;
-                }
-            }
-            if (nativeMenus[2] && state.nativeLabel3) {
-                const txt = nativeMenus[2].querySelector('[role="button"] [class*="text-"]');
-                if (txt && txt.textContent === "All Genres") {
-                    txt.textContent = state.nativeLabel3;
-                }
-            }
-            root.querySelectorAll('[role="option"] [class*="icon-"]').forEach((dot) => {
-                if (dot instanceof HTMLElement && dot.style.display === "none") {
-                    dot.style.display = "";
-                }
-            });
-            root.querySelectorAll("[data-dsf-native-bound], [data-dsf-genre-bound]").forEach((opt) => {
-                opt.removeAttribute("data-dsf-native-bound");
-                opt.removeAttribute("data-dsf-genre-bound");
-            });
-        });
-
-        document.getElementById(STYLE_ID)?.remove();
-        delete window.__imberioDiscoverSeriesFiltersCleanup;
-    }
-
     function init() {
-        if (!alive) return;
         if (!document.body) {
             document.addEventListener("DOMContentLoaded", init, { once: true });
             return;
         }
         observer = new MutationObserver((mutations) => {
-            if (!alive || !/^#\/discover(\/|\?|$)/i.test(window.location.hash || "")) return;
+            if (!/^#\/discover(\/|\?|$)/i.test(window.location.hash || "")) return;
             // Ignore mutations originating solely inside our own injected controls/grid/preview
             const hasExternalMutation = mutations.some((m) => {
                 const t = m.target instanceof Element ? m.target : m.target?.parentElement;
@@ -2682,12 +2043,33 @@
         document.addEventListener("mousedown", onDocumentMouseDown, true);
         document.addEventListener("keydown", onDocumentKeyDown, true);
         window.addEventListener("hashchange", onHashChange);
-        window.addEventListener("imberio:discover-reset", onDiscoverReset);
-        window.addEventListener("imberio:plugins-changed", onPluginsChanged);
         syncDiscoverUI();
     }
 
-    window.__imberioDiscoverSeriesFiltersCleanup = cleanup;
+    window.__imberioDiscoverSeriesFiltersCleanup = () => {
+        alive = false;
+        fetchGen++;
+        if (observer) observer.disconnect();
+        if (sentinelObserver) sentinelObserver.disconnect();
+        if (appendRafId) cancelAnimationFrame(appendRafId);
+        if (syncTimer) clearTimeout(syncTimer);
+        if (cacheSaveTimer) clearTimeout(cacheSaveTimer);
+        document.removeEventListener("mousedown", onDocumentMouseDown, true);
+        document.removeEventListener("keydown", onDocumentKeyDown, true);
+        window.removeEventListener("hashchange", onHashChange);
+        document.querySelectorAll('[data-imberio-dsf-seasons="1"]').forEach((n) => n.remove());
+        document.querySelectorAll("[data-dsf-status]").forEach((n) => n.remove());
+        const root = getActiveDiscoverRoot();
+        if (root) {
+            clearFilteredUI(root);
+            const nativeMenus = getNativeDropdowns(root);
+            if (nativeMenus[1] && state.nativeLabel2) {
+                const txt = nativeMenus[1].querySelector('[role="button"] [class*="text-"]');
+                if (txt) txt.textContent = state.nativeLabel2;
+            }
+        }
+        document.getElementById(STYLE_ID)?.remove();
+    };
 
     init();
 })();

@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.9
+ * @version 1.1.8
  * @author iiMBdr
  * @default false
- * @changelog Restored native Spotlight when Continue Watching is empty, fixed Watch/Resume Next Up episode link, added multi-language detection, eliminated preload flash, and improved sync.
+ * @changelog Added right-click context menu compatibility on the Continue Watching Spotlight hero banner and its slide indicator dots.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -14,7 +14,6 @@
     const PLUGIN_ID = "ContinueWatchingSpotlight.plugin.js";
     const HOST_ID = "imberio-cw-spotlight-host";
     const STYLE_ID = "imberio-cw-spotlight-global-css";
-    const ACTIVE_CLASS = "imberio-cw-spotlight-active";
     const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
 
     if (typeof window.__imberioCwSpotlightCleanup === "function") {
@@ -29,7 +28,6 @@
     let rotateTimer = null;
     let mountDebounce = null;
     let lastItemsSig = "";
-    let lastCwDomSig = "";
 
     const metaCache = new Map(); // "type:imdb" -> { ts, meta }
 
@@ -58,27 +56,15 @@
         return h === "" || h === "#" || h === "#/" || h === "#/board";
     }
 
-    function safeDecode(val) {
-        try {
-            return decodeURIComponent(String(val || ""));
-        } catch {
-            return String(val || "");
-        }
-    }
-
-    function setSpotlightActive(active) {
-        document.documentElement.classList.toggle(ACTIVE_CLASS, Boolean(active));
-    }
-
     function ensureGlobalStyle() {
         if (document.getElementById(STYLE_ID)) return;
         const st = document.createElement("style");
         st.id = STYLE_ID;
         st.textContent = `
-            html.${ACTIVE_CLASS} [data-imberio-cw-hidden="1"],
-            html.${ACTIVE_CLASS} [class*="board-content-"] > [class*="spotlight" i]:not(#${HOST_ID}),
-            html.${ACTIVE_CLASS} [class*="board-container-"] [class*="spotlight-container" i]:not(#${HOST_ID}),
-            html.${ACTIVE_CLASS} [class*="board-content-"] > [class*="hero" i]:not(#${HOST_ID}) {
+            [data-imberio-cw-hidden="1"],
+            [class*="board-content-"] > [class*="spotlight" i]:not(#${HOST_ID}),
+            [class*="board-container-"] [class*="spotlight-container" i]:not(#${HOST_ID}),
+            [class*="board-content-"] > [class*="hero" i]:not(#${HOST_ID}) {
                 display: none !important;
                 visibility: hidden !important;
                 height: 0 !important;
@@ -95,53 +81,34 @@
                 flex: 0 0 auto;
                 position: relative;
                 z-index: 2;
-                margin-bottom: 12px;
+                margin-bottom: -18px;
             }
         `;
-        (document.head || document.documentElement).appendChild(st);
+        document.head.appendChild(st);
     }
 
-    function readLibraryMap() {
+    function readLibraryRecentMap() {
         const map = new Map();
-        const parseStore = (key) => {
-            try {
-                const raw = localStorage.getItem(key);
-                if (!raw) return;
-                const parsed = JSON.parse(raw);
-                const list = Array.isArray(parsed?.items)
-                    ? parsed.items
-                    : parsed?.items && typeof parsed.items === "object"
-                      ? Object.values(parsed.items)
-                      : [];
-                for (const it of list) {
-                    if (!it || !it._id || it.removed) continue;
-                    const id = String(it._id);
-                    const prev = map.get(id);
-                    if (!prev) {
-                        map.set(id, it);
-                    } else {
-                        const prevT = prev._mtime ? Date.parse(prev._mtime) || 0 : 0;
-                        const nextT = it._mtime ? Date.parse(it._mtime) || 0 : 0;
-                        if (nextT >= prevT) map.set(id, it);
-                    }
-                }
-            } catch {}
-        };
-        parseStore("library");
-        parseStore("library_recent");
+        try {
+            const raw = localStorage.getItem("library_recent");
+            if (!raw) return map;
+            const parsed = JSON.parse(raw);
+            const list = Array.isArray(parsed?.items)
+                ? parsed.items
+                : parsed?.items && typeof parsed.items === "object"
+                  ? Object.values(parsed.items)
+                  : [];
+            for (const it of list) {
+                if (!it || !it._id || it.removed || it.temp) continue;
+                map.set(String(it._id), it);
+            }
+        } catch {}
         return map;
     }
 
     function parseVideoId(videoId) {
-        const raw = safeDecode(videoId);
+        const raw = String(videoId || "");
         const parts = raw.split(":");
-        if (parts.length === 3 && /^kitsu$/i.test(parts[0])) {
-            const ep = Number(parts[2]);
-            if (Number.isFinite(ep) && ep > 0) {
-                return { season: 0, episode: ep };
-            }
-            return null;
-        }
         if (parts.length >= 3) {
             const s = Number(parts[parts.length - 2]);
             const e = Number(parts[parts.length - 1]);
@@ -165,37 +132,9 @@
         return null;
     }
 
-    function getCwRowLinks(cwRow) {
-        if (!cwRow) return [];
-        return Array.from(cwRow.querySelectorAll('a[href^="#/detail/"]')).filter(
-            (a) => !a.closest('[data-imberio-bcs-clone="1"]')
-        );
-    }
-
-    function computeCwDomSignature(cwRow) {
-        const links = getCwRowLinks(cwRow);
-        if (!links.length) return "";
-        return links
-            .map((a) => {
-                const href = a.getAttribute("href") || "";
-                const prog = a.querySelector('[class*="progress-bar-"] [style*="width"]');
-                const w = prog ? String(prog.getAttribute("style") || "").trim() : "";
-                return `${href}@${w}`;
-            })
-            .join("|");
-    }
-
     function findContinueWatchingRow(boardContent) {
         if (!boardContent) return null;
-
-        // 1. Primary: Stremio 5.1 hash-safe class (works in ALL languages: Arabic, English, Spanish, French, etc.)
-        const classMatches = Array.from(boardContent.querySelectorAll('[class*="continue-watching-row-"]'));
-        for (const el of classMatches) {
-            if (el.id === HOST_ID || el.closest(`#${HOST_ID}`)) continue;
-            return el;
-        }
-
-        // 2. Fallback: leaf text match (English/localized fallback without fragile row-title rejection)
+        // Find the exact leaf text element that says "Continue watching"
         const candidates = boardContent.querySelectorAll("div, span, h1, h2, h3, p");
         for (const el of candidates) {
             if (el.id === HOST_ID || el.closest(`#${HOST_ID}`)) continue;
@@ -203,18 +142,16 @@
             const txt = (el.textContent || "").trim();
             if (!/^continue\s+watching$/i.test(txt)) continue;
 
-            // Prefer stopping at the nearest board-row / meta-row ancestor
-            const directRow = el.closest('[class*="board-row-"], [class*="meta-row-"]');
-            if (directRow && boardContent.contains(directRow) && directRow !== boardContent) {
-                return directRow;
-            }
-
-            // Otherwise climb up and stop at the first single-row container with detail links
+            // Climb up and STOP AT THE VERY FIRST ancestor that contains detail links (NEVER climb into multi-row wrappers!)
             let row = el.parentElement;
             for (let depth = 0; depth < 6 && row && row !== boardContent; depth++, row = row.parentElement) {
-                const nestedRows = row.querySelectorAll('[class*="board-row-"], [class*="meta-row-"]');
-                if (nestedRows.length > 1) return null;
-                if (getCwRowLinks(row).length > 0) {
+                const links = row.querySelectorAll('a[href^="#/detail/"]');
+                if (links.length > 0) {
+                    // Reject if this container accidentally wraps other board rows (e.g. Popular/New Series or Movie)
+                    const rowText = row.textContent || "";
+                    if (/(?:Popular|New|Featured)\s*[-–—]\s*(?:Series|Movie)/i.test(rowText)) {
+                        return null;
+                    }
                     return row;
                 }
             }
@@ -226,39 +163,31 @@
         if (!boardContent) return [];
         const found = new Set();
 
-        const isRowOrForeignWidget = (el) => {
-            if (!el || el.id === HOST_ID || el === cwRow) return true;
-            const cls = typeof el.className === "string" ? el.className : "";
-            if (/meta-row-|board-row-|continue-watching-/i.test(cls)) return true;
-            if (el.id && /^imberio-/i.test(el.id)) return true;
-            if (el.hasAttribute("data-imberio-widget")) return true;
-            return false;
-        };
-
-        // 1. Explicit Stremio spotlight/hero direct children inside boardContent
-        boardContent.querySelectorAll('[class*="spotlight-"], [class*="spotlight-container" i], [class*="board-hero" i]').forEach((el) => {
+        // 1. Any explicit spotlight/hero/featured/carousel container inside boardContent
+        boardContent.querySelectorAll('[class*="spotlight" i], [class*="hero" i], [class*="featured" i], [class*="banner" i]').forEach((el) => {
             if (el.id === HOST_ID || el.closest(`#${HOST_ID}`)) return;
             if (cwRow && (el === cwRow || cwRow.contains(el) || el.contains(cwRow))) return;
+            // Climb to the direct child of boardContent so we hide the entire Spotlight section cleanly
             let top = el;
             while (top.parentElement && top.parentElement !== boardContent) {
                 top = top.parentElement;
             }
-            if (top.parentElement === boardContent && !isRowOrForeignWidget(top)) {
+            if (top.parentElement === boardContent && top.id !== HOST_ID && top !== cwRow && !/meta-row/i.test(top.className || "")) {
                 found.add(top);
             }
         });
 
-        // 2. Structural fallback: a direct child of boardContent that is NOT a row/widget and contains
-        //    both hero artwork/carousel indicators AND a primary Watch/detail CTA without "See All".
+        // 2. Structural check: any direct child of boardContent that is NOT our host, NOT a meta-row (no "See All" link),
+        //    and looks like a large hero/spotlight banner (contains a Watch link/button or big artwork).
         Array.from(boardContent.children).forEach((child) => {
-            if (isRowOrForeignWidget(child)) return;
-            if (cwRow && (child.contains(cwRow) || cwRow.contains(child))) return;
-            if (child.querySelector('a[href^="#/discover/"]')) return;
-            const hasHeroMedia = Boolean(
-                child.querySelector('img[class*="background" i], [class*="carousel" i], [class*="slide" i], [class*="indicator" i]')
-            );
-            const hasDetailCta = Boolean(child.querySelector('a[href^="#/detail/"], button'));
-            if (hasHeroMedia && hasDetailCta) {
+            if (child.id === HOST_ID || child === cwRow) return;
+            if (/meta-row/i.test(child.className || "")) return;
+            const text = (child.textContent || "").trim();
+            if (/\bSee All\b/i.test(text)) return;
+            const hasWatchOrMedia =
+                /\bWatch\b/i.test(text) ||
+                Boolean(child.querySelector('img[class*="background" i], [class*="logo" i], [class*="carousel" i], [class*="slide" i], [class*="indicator" i]'));
+            if (hasWatchOrMedia) {
                 found.add(child);
             }
         });
@@ -266,27 +195,19 @@
         return Array.from(found);
     }
 
-    function buildItemFromData(id, type, libItem, domTitle, domHref, domVideoId, domPoster) {
+    function buildItemFromData(id, type, libItem, domTitle, domHref) {
         const st = libItem?.state || {};
-        const libVideoId = safeDecode(st.video_id || "");
-        const nextUpVideoId = safeDecode(domVideoId || "");
-        const effectiveVideoId = nextUpVideoId || libVideoId;
-        const epNums = type !== "movie" ? parseVideoId(effectiveVideoId) : null;
-
-        // If Stremio's CW card points to a newer Next Up episode than libItem.state.video_id,
-        // the previous episode finished — show Watch for the Next Up episode instead of stale Resume!
-        const isNextUpNewEp = Boolean(nextUpVideoId && libVideoId && nextUpVideoId !== libVideoId);
-
-        const timeOffset = isNextUpNewEp ? 0 : Number(st.timeOffset || 0);
-        const duration = isNextUpNewEp ? 0 : Number(st.duration || 0);
+        const timeOffset = Number(st.timeOffset || 0);
+        const duration = Number(st.duration || 0);
+        const videoId = String(st.video_id || "");
+        const epNums = type === "series" ? parseVideoId(videoId) : null;
 
         const progressRatio = duration > 0 ? timeOffset / duration : 0;
         const isPaused =
-            !isNextUpNewEp &&
-            ((duration > 0 && timeOffset >= 15000 && progressRatio < 0.92) ||
-                (duration === 0 && timeOffset >= 30000));
+            (duration > 0 && timeOffset >= 15000 && progressRatio < 0.92) ||
+            (duration === 0 && timeOffset >= 30000);
         const progressPct =
-            !isNextUpNewEp && duration > 0 && timeOffset > 0
+            duration > 0 && timeOffset > 0
                 ? Math.min(99, Math.max(2, Math.round(progressRatio * 100)))
                 : 0;
         const remainingMin =
@@ -295,26 +216,21 @@
                 : 0;
 
         const imdb = /^tt\d+$/i.test(id) ? id : "";
-        let playHref = domHref || `#/detail/${encodeURIComponent(type)}/${encodeURIComponent(id)}`;
-        if (type !== "movie" && effectiveVideoId) {
-            if (nextUpVideoId) {
-                // Trust Stremio's exact Next Up episode href (normalized)
-                playHref = domHref || `#/detail/${encodeURIComponent(type)}/${encodeURIComponent(id)}/${encodeURIComponent(nextUpVideoId)}`;
-            } else if (!safeDecode(playHref).includes(effectiveVideoId)) {
-                playHref = `#/detail/${encodeURIComponent(type)}/${encodeURIComponent(id)}/${encodeURIComponent(effectiveVideoId)}`;
-            }
+        let playHref = domHref || `#/detail/${type}/${encodeURIComponent(id)}`;
+        if (type === "series" && videoId && !playHref.includes(videoId)) {
+            playHref = `#/detail/series/${encodeURIComponent(id)}/${encodeURIComponent(videoId)}`;
         }
-        const detailsHref = `#/detail/${encodeURIComponent(type)}/${encodeURIComponent(id)}`;
+        const detailsHref = `#/detail/${type}/${encodeURIComponent(id)}`;
 
         return {
             id,
             imdb,
             type,
             name: libItem?.name || domTitle || id,
-            poster: libItem?.poster || domPoster || (imdb ? `https://images.metahub.space/poster/medium/${imdb}/img` : ""),
-            background: libItem?.background || (imdb ? `https://images.metahub.space/background/large/${imdb}/img` : "") || domPoster || "",
+            poster: libItem?.poster || (imdb ? `https://images.metahub.space/poster/medium/${imdb}/img` : ""),
+            background: libItem?.background || (imdb ? `https://images.metahub.space/background/large/${imdb}/img` : ""),
             logo: libItem?.logo || (imdb ? `https://images.metahub.space/logo/medium/${imdb}/img` : ""),
-            videoId: effectiveVideoId,
+            videoId,
             season: epNums?.season || 0,
             episode: epNums?.episode || 0,
             timeOffset,
@@ -329,33 +245,31 @@
         };
     }
 
-    function collectContinueWatchingItems(boardContent, cwRowOverride) {
-        const libMap = readLibraryMap();
-        const cwRow = cwRowOverride || findContinueWatchingRow(boardContent);
+    function collectContinueWatchingItems(boardContent) {
+        const libMap = readLibraryRecentMap();
+        const cwRow = findContinueWatchingRow(boardContent);
         const out = [];
         const seen = new Set();
 
-        // STRICTLY use the exact ordered items currently in Stremio's own "Continue watching" row
+        // 1. STRICTLY use the exact ordered items currently in Stremio's own "Continue watching" row
         if (cwRow) {
-            const links = getCwRowLinks(cwRow);
+            const links = Array.from(cwRow.querySelectorAll('a[href^="#/detail/"]')).filter(
+                (a) => !a.closest('[data-imberio-bcs-clone="1"]')
+            );
             for (const a of links) {
                 const href = a.getAttribute("href") || "";
-                const m = href.match(/^#\/detail\/([^/?#]+)\/([^/?#]+)(?:\/([^/?#]+))?/i);
+                const m = href.match(/^#\/detail\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
                 if (!m) continue;
-                const type = safeDecode(m[1]).toLowerCase();
-                const id = safeDecode(m[2]);
-                const domVideoId = m[3] ? safeDecode(m[3]) : "";
+                const type = m[1].toLowerCase();
+                const id = decodeURIComponent(m[2]);
                 if (!id || seen.has(id)) continue;
                 seen.add(id);
 
                 const libItem = libMap.get(id) || null;
-                const cardRoot = a.closest('[class*="meta-item-"]') || a;
-                const titleEl = a.querySelector('[class*="title-"]') || cardRoot.querySelector('[class*="title-"]');
+                const titleEl = a.querySelector('[class*="title-"]') || a.closest('[class*="meta-item-"]')?.querySelector('[class*="title-"]');
                 const domTitle = (titleEl?.textContent || a.getAttribute("title") || "").trim();
-                const imgEl = a.querySelector('img[src]') || cardRoot.querySelector('img[src]');
-                const domPoster = imgEl ? imgEl.getAttribute("src") || "" : "";
 
-                const built = buildItemFromData(id, type, libItem, domTitle, href, domVideoId, domPoster);
+                const built = buildItemFromData(id, type, libItem, domTitle, href);
                 const domProg = a.querySelector('[class*="progress-bar-"] [style*="width"]');
                 if (domProg && !built.isPaused) {
                     const wm = String(domProg.getAttribute("style") || "").match(/width:\s*([\d.]+)%/i);
@@ -372,36 +286,18 @@
         return out;
     }
 
-    function applyCachedMeta(item) {
-        if (!item || !item.imdb) return false;
+    async function enrichItemMeta(item) {
+        if (!item || !item.imdb) return;
         const key = `${item.type}:${item.imdb}`;
         const cached = metaCache.get(key);
-        if (cached && Date.now() - cached.ts < 30 * 60 * 1000 && cached.meta) {
-            const meta = cached.meta;
-            item.meta = meta;
-            if (meta.background) item.background = meta.background;
-            if (meta.logo) item.logo = meta.logo;
-            if (meta.name && (!item.name || item.name === item.id)) item.name = meta.name;
-            return true;
-        }
-        return false;
-    }
-
-    async function enrichItemMeta(item) {
-        if (!alive || !item || !item.imdb) return;
-        const key = `${item.type}:${item.imdb}`;
-        if (applyCachedMeta(item)) {
-            if (items[currentIdx] && items[currentIdx].id === item.id) {
-                renderSpotlight();
-            }
+        if (cached && Date.now() - cached.ts < 30 * 60 * 1000) {
+            item.meta = cached.meta;
             return;
         }
         try {
-            const metaType = item.type === "movie" ? "movie" : "series";
-            const resp = await fetch(`${CINEMETA_BASE}/meta/${metaType}/${encodeURIComponent(item.imdb)}.json`);
-            if (!alive || !resp.ok) return;
+            const resp = await fetch(`${CINEMETA_BASE}/meta/${item.type}/${encodeURIComponent(item.imdb)}.json`);
+            if (!resp.ok) return;
             const data = await resp.json();
-            if (!alive) return;
             const meta = data?.meta || null;
             if (meta) {
                 metaCache.set(key, { ts: Date.now(), meta });
@@ -409,10 +305,7 @@
                 if (meta.background) item.background = meta.background;
                 if (meta.logo) item.logo = meta.logo;
                 if (meta.name && (!item.name || item.name === item.id)) item.name = meta.name;
-                // Only re-render if this item is currently the active slide (prevents preload flash)
-                if (items[currentIdx] && items[currentIdx].id === item.id) {
-                    renderSpotlight();
-                }
+                renderSpotlight();
             }
         } catch {}
     }
@@ -691,16 +584,9 @@
                 display: inline-flex;
                 align-items: center;
                 gap: 6px;
-                padding: 4px;
-                max-width: min(360px, 42vw);
-                overflow-x: auto;
-                scrollbar-width: none;
-            }
-            .dots::-webkit-scrollbar {
-                display: none;
+                padding: 0 4px;
             }
             .dot {
-                flex: 0 0 auto;
                 width: 18px;
                 height: 4px;
                 border-radius: 99px;
@@ -710,13 +596,6 @@
                 cursor: pointer;
                 transition: width 0.2s ease, background 0.2s ease;
                 outline: none;
-            }
-            .dots-count {
-                font-size: 11.5px;
-                font-weight: 600;
-                color: rgba(255, 255, 255, 0.62);
-                white-space: nowrap;
-                padding: 0 2px;
             }
             .dot:hover {
                 background: rgba(255, 255, 255, 0.5);
@@ -751,24 +630,15 @@
         // Match exact episode metadata if paused on a specific series episode
         let epTitle = "";
         let epOverview = "";
-        if (item.type !== "movie" && item.episode > 0 && Array.isArray(meta.videos)) {
-            const vid = meta.videos.find((v) =>
-                item.season > 0
-                    ? Number(v.season) === item.season && Number(v.episode) === item.episode
-                    : Number(v.episode) === item.episode
-            );
+        if (item.type === "series" && item.season > 0 && item.episode > 0 && Array.isArray(meta.videos)) {
+            const vid = meta.videos.find((v) => Number(v.season) === item.season && Number(v.episode) === item.episode);
             if (vid) {
                 epTitle = vid.name || vid.title || "";
                 epOverview = vid.overview || "";
             }
         }
         const desc = epOverview || meta.description || "";
-        const epCode =
-            item.type !== "movie" && item.episode > 0
-                ? item.season > 0
-                    ? `S${pad2(item.season)}E${pad2(item.episode)}`
-                    : `EP ${pad2(item.episode)}`
-                : "";
+        const epCode = item.type === "series" && item.season > 0 && item.episode > 0 ? `S${pad2(item.season)}E${pad2(item.episode)}` : "";
         const primaryLabel = item.isPaused ? "Resume" : "Watch";
         const bgUrl = item.background || item.poster;
 
@@ -827,7 +697,7 @@
                         items.length > 1
                             ? `<div class="controls">
                                 <button type="button" class="ctrl-btn" data-cw-prev="1" title="Previous">${ICON_PREV}</button>
-                                <div class="dots" id="cw-dots">
+                                <div class="dots">
                                     ${items
                                         .map(
                                             (it, idx) =>
@@ -835,7 +705,6 @@
                                         )
                                         .join("")}
                                 </div>
-                                ${items.length > 12 ? `<span class="dots-count">${currentIdx + 1}/${items.length}</span>` : ""}
                                 <button type="button" class="ctrl-btn" data-cw-next="1" title="Next">${ICON_NEXT}</button>
                                 <button type="button" class="ctrl-btn" data-cw-pause="1" title="${autoPaused ? "Resume auto-rotate" : "Pause auto-rotate"}">${autoPaused ? ICON_RESUME_SMALL : ICON_PAUSE}</button>
                             </div>`
@@ -856,24 +725,11 @@
             });
         }
 
-        // Keep active dot centered inside scrollable .dots bar without scrolling the page
-        const dotsWrap = shadow.getElementById("cw-dots");
-        const activeDot = dotsWrap?.querySelector(".dot.active");
-        if (dotsWrap && activeDot && dotsWrap.scrollWidth > dotsWrap.clientWidth) {
-            const targetLeft = activeDot.offsetLeft - dotsWrap.clientWidth / 2 + activeDot.offsetWidth / 2;
-            dotsWrap.scrollLeft = Math.max(0, targetLeft);
+        const hero = shadow.getElementById("cw-hero");
+        if (hero) {
+            hero.addEventListener("mouseenter", () => { hovered = true; });
+            hero.addEventListener("mouseleave", () => { hovered = false; });
         }
-
-        const goToSlide = (nextIdx) => {
-            if (!items.length) return;
-            currentIdx = ((nextIdx % items.length) + items.length) % items.length;
-            const active = items[currentIdx];
-            const hadCache = applyCachedMeta(active);
-            renderSpotlight();
-            if (!hadCache && !active.meta) {
-                void enrichItemMeta(active);
-            }
-        };
 
         shadow.querySelector("[data-cw-play]")?.addEventListener("click", (e) => {
             e.preventDefault();
@@ -887,11 +743,15 @@
         });
         shadow.querySelector("[data-cw-prev]")?.addEventListener("click", (e) => {
             e.stopPropagation();
-            goToSlide(currentIdx - 1);
+            currentIdx = (currentIdx - 1 + items.length) % items.length;
+            renderSpotlight();
+            void enrichItemMeta(items[currentIdx]);
         });
         shadow.querySelector("[data-cw-next]")?.addEventListener("click", (e) => {
             e.stopPropagation();
-            goToSlide(currentIdx + 1);
+            currentIdx = (currentIdx + 1) % items.length;
+            renderSpotlight();
+            void enrichItemMeta(items[currentIdx]);
         });
         shadow.querySelector("[data-cw-pause]")?.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -903,30 +763,21 @@
                 e.stopPropagation();
                 const idx = Number(dot.getAttribute("data-cw-dot"));
                 if (Number.isFinite(idx) && idx >= 0 && idx < items.length) {
-                    goToSlide(idx);
+                    currentIdx = idx;
+                    renderSpotlight();
+                    void enrichItemMeta(items[currentIdx]);
                 }
             });
         });
     }
 
-    function isContextMenuOpen() {
-        return Boolean(
-            document.getElementById("imberio-context-menu") ||
-                document.querySelector('[class*="context-menu-"]')
-        );
-    }
-
     function startAutoRotate() {
         if (rotateTimer) return;
         rotateTimer = setInterval(() => {
-            if (!alive || document.hidden || autoPaused || hovered || isContextMenuOpen() || !isBoardRoute() || items.length < 2) return;
+            if (!alive || document.hidden || autoPaused || hovered || !isBoardRoute() || items.length < 2) return;
             currentIdx = (currentIdx + 1) % items.length;
-            const active = items[currentIdx];
-            const hadCache = applyCachedMeta(active);
             renderSpotlight();
-            if (!hadCache && !active.meta) {
-                void enrichItemMeta(active);
-            }
+            void enrichItemMeta(items[currentIdx]);
         }, 8000);
     }
 
@@ -949,8 +800,6 @@
                 // Keep the Spotlight hero alive on the underlying Home board behind Popup Panels
                 return;
             }
-            hovered = false;
-            setSpotlightActive(false);
             document.getElementById(HOST_ID)?.remove();
             return;
         }
@@ -960,19 +809,10 @@
 
         const cwRow = findContinueWatchingRow(boardContent);
         const nativeSpots = findNativeSpotlights(boardContent, cwRow);
-        const nextItems = collectContinueWatchingItems(boardContent, cwRow);
-        lastCwDomSig = computeCwDomSignature(cwRow);
+        const nextItems = collectContinueWatchingItems(boardContent);
 
-        // If user has 0 Continue Watching items, cleanly restore Stremio's native Spotlight & row
+        // If user has 0 Continue Watching items, leave Stremio's native Spotlight & row untouched
         if (!nextItems.length) {
-            items = [];
-            lastItemsSig = "";
-            currentIdx = 0;
-            hovered = false;
-            setSpotlightActive(false);
-            boardContent.querySelectorAll('[data-imberio-cw-hidden="1"]').forEach((el) => {
-                el.removeAttribute("data-imberio-cw-hidden");
-            });
             nativeSpots.forEach((el) => el.removeAttribute("data-imberio-cw-hidden"));
             if (cwRow) cwRow.removeAttribute("data-imberio-cw-hidden");
             document.getElementById(HOST_ID)?.remove();
@@ -987,14 +827,10 @@
             host = document.createElement("div");
             host.id = HOST_ID;
             host.attachShadow({ mode: "open" });
-            // Bind hover on persistent host so shadow.innerHTML re-renders never trap hovered = true
-            host.addEventListener("mouseenter", () => { hovered = true; });
-            host.addEventListener("mouseleave", () => { hovered = false; });
         }
         if (host.parentElement !== boardContent || boardContent.firstElementChild !== host) {
             boardContent.insertBefore(host, boardContent.firstChild);
         }
-        setSpotlightActive(true);
 
         // Preserve already-fetched Cinemeta metadata across refreshes
         const sig = nextItems.map((x) => `${x.id}:${x.videoId}:${x.isPaused}:${x.progressPct}`).join("|");
@@ -1006,18 +842,14 @@
                     it.meta = prev.meta;
                     if (prev.background) it.background = prev.background;
                     if (prev.logo) it.logo = prev.logo;
-                } else {
-                    applyCachedMeta(it);
                 }
             });
             items = nextItems;
             lastItemsSig = sig;
             if (currentIdx >= items.length) currentIdx = 0;
             renderSpotlight();
-            // Enrich active slide + silently preload next slides from Cinemeta (without flashing active slide)
-            items.slice(0, 4).forEach((it) => {
-                if (!it.meta) void enrichItemMeta(it);
-            });
+            // Enrich active slide + preload next 2 slides from Cinemeta
+            items.slice(0, 4).forEach((it) => { void enrichItemMeta(it); });
         }
 
         startAutoRotate();
@@ -1037,15 +869,11 @@
         if (!board) return;
         const host = document.getElementById(HOST_ID);
         const cwRow = findContinueWatchingRow(board);
-        const domSig = computeCwDomSignature(cwRow);
-        const cwListChanged = domSig !== lastCwDomSig;
-        const hasUnhiddenNativeSpot =
-            items.length > 0 &&
-            findNativeSpotlights(board, cwRow).some((el) => el.getAttribute("data-imberio-cw-hidden") !== "1");
+        const cwDomCount = cwRow ? cwRow.querySelectorAll('a[href^="#/detail/"]').length : 0;
+        const hasUnhiddenNativeSpot = findNativeSpotlights(board, cwRow).some((el) => el.getAttribute("data-imberio-cw-hidden") !== "1");
         const hasUnhiddenCwRow = Boolean(cwRow && items.length > 0 && cwRow.getAttribute("data-imberio-cw-hidden") !== "1");
-        const needsHost = items.length > 0 && (!host || host.parentElement !== board);
-        const staleHost = items.length === 0 && Boolean(host);
-        if (cwListChanged || needsHost || staleHost || hasUnhiddenNativeSpot || hasUnhiddenCwRow) {
+        const cwListChanged = cwDomCount > 0 && cwDomCount !== items.length;
+        if (!host || host.parentElement !== board || hasUnhiddenNativeSpot || hasUnhiddenCwRow || cwListChanged) {
             scheduleSync();
         }
     });
@@ -1058,22 +886,16 @@
 
     function cleanup() {
         alive = false;
-        hovered = false;
-        items = [];
-        lastItemsSig = "";
-        lastCwDomSig = "";
         if (rotateTimer) { clearInterval(rotateTimer); rotateTimer = null; }
         if (mountDebounce) { clearTimeout(mountDebounce); mountDebounce = null; }
         observer.disconnect();
         window.removeEventListener("hashchange", scheduleSync);
         window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
-        setSpotlightActive(false);
         document.getElementById(HOST_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
         document.querySelectorAll('[data-imberio-cw-hidden="1"]').forEach((el) => {
             el.removeAttribute("data-imberio-cw-hidden");
         });
-        delete window.__imberioCwSpotlightCleanup;
     }
 
     window.__imberioCwSpotlightCleanup = cleanup;

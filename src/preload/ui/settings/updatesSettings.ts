@@ -635,6 +635,20 @@ function getUpdateDrawerShadowStyles(): string {
             font-size: 12.5px;
             line-height: 1.45;
         }
+        .body-scroll {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+        }
+        .body-scroll::-webkit-scrollbar { width: 7px; }
+        .body-scroll::-webkit-scrollbar-track { background: transparent; }
+        .body-scroll::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.16);
+            border-radius: 99px;
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
         .plugins-box {
             margin: 14px 22px 0;
             padding: 12px 14px;
@@ -675,9 +689,6 @@ function getUpdateDrawerShadowStyles(): string {
             line-height: 1.4;
         }
         .notes {
-            flex: 1 1 auto;
-            min-height: 0;
-            overflow-y: auto;
             padding: 16px 22px 20px;
             font-size: 13px;
             line-height: 1.6;
@@ -967,7 +978,7 @@ function renderNavbarUpdateUI(): void {
         document.body.appendChild(host);
     }
     const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
-    const prevScroll = shadow.querySelector<HTMLElement>(".notes")?.scrollTop ?? 0;
+    const prevScroll = shadow.querySelector<HTMLElement>(".body-scroll")?.scrollTop ?? 0;
 
     const renderKey = `${st.release.version}|${st.release.tagName || ""}|${pendingPlugins.map((p) => `${p.fileName}@${p.newVersion}`).join(",")}`;
     if (isNewHost || !shadow.querySelector(".drawer") || st.renderedKey !== renderKey) {
@@ -1017,8 +1028,10 @@ function renderNavbarUpdateUI(): void {
                     </button>
                 </div>
                 <div id="upd-status-slot"></div>
-                ${pluginsSectionHtml}
-                <div class="notes">${st.release.body ? renderPatchNotesMarkdown(st.release.body) : `<p>A new version of ${escapeHtml(CHANNEL.appName)} is ready to install.</p>`}</div>
+                <div class="body-scroll">
+                    ${pluginsSectionHtml}
+                    <div class="notes">${st.release.body ? renderPatchNotesMarkdown(st.release.body) : `<p>A new version of ${escapeHtml(CHANNEL.appName)} is ready to install.</p>`}</div>
+                </div>
                 <div class="foot">
                     <button type="button" class="btn" id="upd-start-btn" data-upd-start="1"></button>
                     <button type="button" class="btn-sec" id="upd-quit-btn" data-upd-quit="1"></button>
@@ -1083,8 +1096,8 @@ function renderNavbarUpdateUI(): void {
         quitBtn.disabled = busy;
         quitBtn.textContent = st.stage === "staged" ? "Cancel" : "Install on Quit";
     }
-    const notesEl = shadow.querySelector<HTMLElement>(".notes");
-    if (notesEl) notesEl.scrollTop = prevScroll;
+    const scrollEl = shadow.querySelector<HTMLElement>(".body-scroll");
+    if (scrollEl) scrollEl.scrollTop = prevScroll;
 }
 
 async function applyStagedUpdateNowFromDrawer(): Promise<void> {
