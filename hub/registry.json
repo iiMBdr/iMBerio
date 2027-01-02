@@ -92,11 +92,11 @@
       "name": "Smart Stream Cleaner",
       "author": "iiMBdr",
       "description": "Ranks Best Quality + Original Audio streams first, auto-locks Original Audio & Arabic subtitles, cleans messy stream lists with 8 modern presets (including Cinema Episode Art with live episode thumbnails), and includes an interactive 1:1 stage in Settings → UI.",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/smart-stream-cleaner.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/SmartStreamCleaner.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/SmartStreamCleaner.plugin.js",
-      "sha256": "e819d7dad14a000b1c8dcd7c07914d18354b70b01f0a03ba51a31b524f3f58ac",
+      "sha256": "6c17bf13b56ae5b90146ef861090575c1602cece6959b4c202ee472eac6fe37a",
       "default": false
     },
     {

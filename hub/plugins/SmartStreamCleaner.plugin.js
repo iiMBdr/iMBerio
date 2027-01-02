@@ -1,11 +1,11 @@
 /**
  * @name Smart Stream Cleaner
  * @description Ranks Best Quality + Original Audio streams first, auto-locks Original Audio & Arabic subtitles, cleans messy stream lists with 8 modern presets (including Cinema Episode Art with live episode thumbnails), and includes an interactive 1:1 stage in Settings → UI.
- * @version 1.3.0
+ * @version 1.3.1
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/smart-stream-cleaner.png
  * @default false
- * @changelog Added new Cinema Episode Art preset displaying live 16:9 episode thumbnails inside stream cards + official iMBerio Hub icon.
+ * @changelog Refined Cinema Episode Art preset: larger 16:9 episode thumbnail (130x74), stacked Audio-over-Subtitles flag column pinned to the far right, adaptive balanced middle layout, and sleek corner frosted-glass micro play badge.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/SmartStreamCleaner.plugin.js
  */
 
@@ -1110,6 +1110,27 @@
     </span>`;
   }
 
+  function renderAudioSubFlagsStackedHTML(audioCC, subState) {
+    const cc = audioCC || "us";
+    const audioImg = `<img class="ssc-flag" src="https://flagcdn.com/24x18/${esc(cc)}.png" srcset="https://flagcdn.com/48x36/${esc(cc)}.png 2x" alt="${esc(cc.toUpperCase())}" referrerpolicy="no-referrer">`;
+    let subVisual = "";
+    let subTitle = "";
+    if (subState === "yes" || subState === true) {
+      subVisual = `<img class="ssc-flag" src="https://flagcdn.com/24x18/sa.png" srcset="https://flagcdn.com/48x36/sa.png 2x" alt="AR" referrerpolicy="no-referrer">`;
+      subTitle = "Arabic subtitles available";
+    } else if (subState === "checking") {
+      subVisual = `<span class="ssc-flag-loading" title="Checking Arabic subtitles..."></span>`;
+      subTitle = "Checking Arabic subtitles...";
+    } else {
+      subVisual = `<span class="ssc-flag-red" title="No Arabic subtitles found"></span>`;
+      subTitle = "No Arabic subtitles found";
+    }
+    return `<div class="ssc-p8-lang-stack">
+      <span class="ssc-p8-lang-row" title="Audio Language">${AUDIO_ICON_SVG}${audioImg}</span>
+      <span class="ssc-p8-lang-row" title="${esc(subTitle)}">${SUB_ICON_SVG}${subVisual}</span>
+    </div>`;
+  }
+
   function esc(str) {
     return String(str ?? "")
       .replace(/&/g, "&amp;")
@@ -1359,7 +1380,7 @@
     const dubBadge = info.isDubOnly ? `<span class="ssc-dub-badge">Dub</span>` : "";
     const lastBadge = info.isLastUsed ? `<span class="ssc-last-badge">Last Used</span>` : "";
 
-    // Preset 8: Cinema Episode Art (16:9 Live Episode Thumbnail + Frosted Corner Quality Pill)
+    // Preset 8: Cinema Episode Art (Large 16:9 Episode Thumbnail + Adaptive Middle + Right-Aligned Audio/Sub Stack)
     if (cfg.preset === "8") {
       const route = !interactive ? parseDetailRoute() : null;
       const vk = route ? (route.videoKey || route.key) : "";
@@ -1367,21 +1388,42 @@
       const thumbBg = liveThumb
         ? `<img class="ssc-p8-img" src="${esc(liveThumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
         : `<div class="ssc-p8-mock-art" aria-hidden="true"></div>`;
+
+      const p8ExtraTokens = [];
+      if (info.specs.length) {
+        const h = part("codec", `<span class="ssc-tok">${esc(info.specs.slice(0, 3).join(" · "))}</span>`);
+        if (h) p8ExtraTokens.push(h);
+      }
+      if (info.tracker) {
+        const h = part("tracker", `<span class="ssc-tok">${esc(info.tracker)}</span>`);
+        if (h) p8ExtraTokens.push(h);
+      }
+      if (info.seeds > 0) {
+        const h = part("seeds", `<span class="ssc-tok">${info.seeds} seeds</span>`);
+        if (h) p8ExtraTokens.push(h);
+      }
+      const p8ExtraHTML = p8ExtraTokens.join(`<span class="ssc-sep">·</span>`);
+      const p8LangCol = info.audioCC
+        ? part("lang", renderAudioSubFlagsStackedHTML(info.audioCC, info.subState ?? (info.hasArabicSub ? "yes" : "no")))
+        : "";
+      const p8PlaySvg = `<svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.5 4.8c0-1.15 1.24-1.87 2.24-1.3l10.2 5.7c1.02.57 1.02 2.03 0 2.6l-10.2 5.7c-1 .57-2.24-.15-2.24-1.3V4.8z"/></svg>`;
+
       return `<div class="ssc-inner ssc-p8${info.isLastUsed ? " ssc-last" : ""}${isTopPick && !info.isDubOnly ? " ssc-top-pick" : ""}">
         <div class="ssc-p8-thumb">
           ${thumbBg}
           <div class="ssc-p8-scrim"></div>
           ${part("res", `<span class="ssc-p8-res ${info.resCls}">${esc(info.res)}</span>`)}
-          <span class="ssc-p8-play${info.isLastUsed ? " ssc-p8-play-last" : ""}">${PLAY_SVG}</span>
+          <span class="ssc-p8-play${info.isLastUsed ? " ssc-p8-play-last" : ""}">${p8PlaySvg}</span>
         </div>
-        <div class="ssc-body">
-          <div class="ssc-top-row">
-            ${part("size", `<span class="ssc-size">${esc(sizeDisplay)}</span>`)}
+        <div class="ssc-p8-mid">
+          <div class="ssc-p8-top-row">
+            ${part("size", `<span class="ssc-size ssc-p8-size">${esc(sizeDisplay)}</span>`)}
             ${info.rdTag ? part("rd", `<span class="ssc-rd"><span class="ssc-rd-dot"></span>${esc(info.rdTag)}</span>`) : ""}
             ${bestBadge}${lastBadge}${dubBadge}
           </div>
-          ${metaHTML ? `<div class="ssc-meta">${metaHTML}</div>` : ""}
+          ${p8ExtraHTML ? `<div class="ssc-meta ssc-p8-meta">${p8ExtraHTML}</div>` : ""}
         </div>
+        ${p8LangCol ? `<div class="ssc-p8-right">${p8LangCol}</div>` : ""}
       </div>`;
     }
 
@@ -1809,45 +1851,46 @@
       background: rgba(255, 255, 255, 0.12); color: #fff; letter-spacing: 0.02em;
     }
 
-    /* Preset 8: Cinema Episode Art (16:9 Live Episode Thumbnail + Frosted Corner Pill) */
+    /* Preset 8: Cinema Episode Art (Large 16:9 Episode Thumbnail + Adaptive Middle + Far-Right Audio/Sub Stack) */
     .ssc-p8 {
-      padding: 7px 12px 7px 7px;
-      border-radius: 15px;
-      gap: 12px;
-      background: linear-gradient(135deg, rgba(255, 255, 255, 0.065) 0%, rgba(18, 16, 34, 0.72) 100%);
+      padding: 8px 13px 8px 8px;
+      border-radius: 16px;
+      gap: 14px;
+      align-items: center;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.062) 0%, rgba(16, 14, 30, 0.76) 100%);
       border: 1px solid rgba(255, 255, 255, 0.085);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
     }
     .ssc-p8.ssc-top-pick {
       border-color: rgba(167, 139, 250, 0.42);
-      background: linear-gradient(135deg, rgba(123, 91, 245, 0.16) 0%, rgba(18, 16, 34, 0.78) 100%);
+      background: linear-gradient(135deg, rgba(123, 91, 245, 0.15) 0%, rgba(16, 14, 30, 0.80) 100%);
     }
     .ssc-p8.ssc-last {
-      border-color: rgba(52, 211, 153, 0.42);
-      background: linear-gradient(135deg, rgba(34, 197, 94, 0.12) 0%, rgba(18, 16, 34, 0.78) 100%);
+      border-color: rgba(52, 211, 153, 0.44);
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.11) 0%, rgba(16, 14, 30, 0.82) 100%);
     }
     a[data-ssc-cleaned="1"]:hover .ssc-p8 {
       border-color: rgba(196, 181, 253, 0.56);
-      background: linear-gradient(135deg, rgba(123, 91, 245, 0.22) 0%, rgba(24, 21, 46, 0.88) 100%);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      background: linear-gradient(135deg, rgba(123, 91, 245, 0.21) 0%, rgba(22, 19, 44, 0.90) 100%);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.14);
     }
     .ssc-p8-thumb {
       position: relative;
-      width: 102px;
-      height: 58px;
-      border-radius: 10px;
+      width: 130px;
+      height: 74px;
+      border-radius: 11px;
       overflow: hidden;
       flex: none;
       background: linear-gradient(135deg, #271f4a 0%, #141226 100%);
-      border: 1px solid rgba(255, 255, 255, 0.10);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
     }
     .ssc-p8-img {
       width: 100%;
       height: 100%;
       object-fit: cover;
       display: block;
-      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms ease;
+      transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), filter 200ms ease;
     }
     .ssc-p8-mock-art {
       width: 100%;
@@ -1858,56 +1901,117 @@
         linear-gradient(135deg, #1b1736 0%, #0e0c1e 100%);
     }
     a[data-ssc-cleaned="1"]:hover .ssc-p8-img {
-      transform: scale(1.07);
-      filter: brightness(0.76);
+      transform: scale(1.06);
+      filter: brightness(0.84);
     }
     .ssc-p8-scrim {
       position: absolute;
       inset: 0;
-      background: linear-gradient(180deg, rgba(8, 7, 18, 0.14) 0%, rgba(8, 7, 18, 0.58) 100%);
+      background: linear-gradient(180deg, rgba(8, 7, 18, 0.12) 0%, rgba(8, 7, 18, 0.52) 100%);
       pointer-events: none;
     }
     .ssc-p8-res {
       position: absolute;
-      top: 5px;
-      left: 5px;
+      top: 6px;
+      left: 6px;
       z-index: 2;
-      font-size: 9.5px;
+      font-size: 10px;
       font-weight: 800;
       letter-spacing: 0.03em;
-      padding: 1.5px 5.5px;
-      border-radius: 5px;
+      padding: 2px 6px;
+      border-radius: 6px;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
     }
     .ssc-p8-play {
       position: absolute;
-      inset: 0;
-      margin: auto;
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      background: rgba(123, 91, 245, 0.88);
-      color: #fff;
+      right: 6px;
+      bottom: 6px;
+      width: 22px;
+      height: 22px;
+      border-radius: 7px;
+      background: rgba(12, 10, 26, 0.64);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      color: rgba(255, 255, 255, 0.92);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       z-index: 2;
-      opacity: 0;
-      transform: scale(0.84);
-      box-shadow: 0 4px 14px rgba(123, 91, 245, 0.55);
-      transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      opacity: 0.78;
+      transform: scale(0.96);
+      transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, border-color 160ms ease, color 160ms ease;
     }
     .ssc-p8-play-last {
-      background: #22c55e;
-      box-shadow: 0 4px 14px rgba(34, 197, 94, 0.55);
-      opacity: 0.92;
+      background: rgba(16, 185, 129, 0.28);
+      border-color: rgba(52, 211, 153, 0.72);
+      color: #6ee7b7;
+      opacity: 1;
       transform: scale(1);
     }
     a[data-ssc-cleaned="1"]:hover .ssc-p8-play {
       opacity: 1;
-      transform: scale(1);
+      transform: scale(1.04);
+      background: rgba(123, 91, 245, 0.82);
+      border-color: rgba(196, 181, 253, 0.75);
+      color: #ffffff;
+    }
+    a[data-ssc-cleaned="1"]:hover .ssc-p8-play-last {
+      background: rgba(34, 197, 94, 0.85);
+      border-color: rgba(134, 239, 172, 0.85);
+      color: #061810;
+    }
+    .ssc-p8-mid {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .ssc-p8-top-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      min-width: 0;
+    }
+    .ssc-p8-size {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.015em;
+    }
+    .ssc-p8-meta {
+      margin-top: 0;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.56);
+    }
+    .ssc-p8-right {
+      flex: none;
+      margin-left: auto;
+      padding-left: 11px;
+      border-left: 1px solid rgba(255, 255, 255, 0.075);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+    }
+    .ssc-p8-lang-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 7px;
+    }
+    .ssc-p8-lang-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2.5px 6px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid rgba(255, 255, 255, 0.065);
     }
   `;
 
