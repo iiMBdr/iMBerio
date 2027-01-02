@@ -70,11 +70,11 @@
       "name": "Popup Panels",
       "author": "iiMBdr",
       "description": "Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.",
-      "version": "2.6.2",
+      "version": "2.7.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/popup-panels.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/PopupPanels.plugin.js",
-      "sha256": "9b9d3dd26413c687645f88703de15842cb5575a3fec2d1ff0a39e67db74230b0",
+      "sha256": "cf75b2de94ea18a6d3e1eac83bf5a34d3329641a1b232c7644dcd2ec661fdffd",
       "default": false
     },
     {
