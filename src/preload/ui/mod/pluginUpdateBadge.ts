@@ -5,7 +5,7 @@ import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import { openPluginsModal } from "./pluginsModal";
 import { isPopupPanelsEnabled } from "./routeModal";
-import { findAllNavbarAnchors, onNavbarChange } from "../updates/navbarAnchor";
+import { findAllNavbarAnchors, findVisibleNavbarAnchor, onNavbarChange } from "../updates/navbarAnchor";
 import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 
 const logger = getLogger("PluginUpdateBadge");
@@ -63,7 +63,10 @@ export function getPendingPluginUpdates(): PendingPluginUpdate[] {
 export function setUnifiedAppUpdateActive(active: boolean): void {
     if (badgeState.unifiedAppUpdateActive === active) return;
     badgeState.unifiedAppUpdateActive = active;
-    if (active) badgeState.drawerOpen = false;
+    if (active) {
+        badgeState.drawerOpen = false;
+        removeEscLayer("plugin-update-drawer");
+    }
     renderPluginUpdateBadgeUI();
 }
 
@@ -461,22 +464,23 @@ export function renderPluginUpdateBadgeUI(): void {
         document.querySelectorAll(`[data-imberio-pupd-wrap="1"], #${PILL_WRAP_ID}`).forEach((el) => el.remove());
         existingDrawer?.remove();
         badgeState.drawerOpen = false;
+        removeEscLayer("plugin-update-drawer");
         return;
     }
 
     ensureBadgeStyles();
 
     const anchors = findAllNavbarAnchors();
+    const visibleAnchor = findVisibleNavbarAnchor() || anchors[0];
     const ariaText = `${count} plugin ${count === 1 ? "update" : "updates"} available`;
     for (const anchor of anchors) {
         let wrap = anchor.querySelector<HTMLElement>(`:scope > [data-imberio-pupd-wrap="1"]`);
         if (!wrap) {
             wrap = document.createElement("div");
-            wrap.id = PILL_WRAP_ID;
             wrap.setAttribute("data-imberio-pupd-wrap", "1");
             wrap.className = "imberio-pupd-wrap";
             wrap.innerHTML = `
-                <button type="button" id="imberio-plugin-upd-btn" class="imberio-pupd-btn" aria-label="${ariaText}">
+                <button type="button" class="imberio-pupd-btn" data-imberio-pupd="btn" aria-label="${ariaText}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
                     <span class="imberio-pupd-dot"></span>
                 </button>
@@ -498,6 +502,12 @@ export function renderPluginUpdateBadgeUI(): void {
         } else {
             const btn = wrap.querySelector<HTMLElement>(".imberio-pupd-btn");
             if (btn) btn.setAttribute("aria-label", ariaText);
+        }
+        // Keep a single unique global ID only on the active visible navbar wrap (no duplicate IDs across stacked routes)
+        if (anchor === visibleAnchor) {
+            wrap.id = PILL_WRAP_ID;
+        } else if (wrap.id === PILL_WRAP_ID) {
+            wrap.removeAttribute("id");
         }
     }
 

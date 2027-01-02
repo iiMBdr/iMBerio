@@ -69,6 +69,7 @@ export function setupMpvPlaybackState(): void {
                         state.timePos = 0;
                         state.duration = 0;
                         state.seeking = false;
+                        state.paused = false;
                         state.ended = false;
                         wasSeeking = false;
                         emit("load");

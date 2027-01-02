@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { ipcRenderer, webFrame } from "electron";
 import { IPC_CHANNELS } from "../../constants";
 import { EscKeyStack, EscLayerEntry } from "../../utils/EscKeyStack";
 
@@ -15,9 +15,26 @@ function isElementVisible(el: Element | null): el is HTMLElement {
     while (cur && cur !== document.body && cur !== document.documentElement) {
         const cs = window.getComputedStyle(cur);
         if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
-        cur = cur.parentElement;
+        if (cur.parentElement) {
+            cur = cur.parentElement;
+        } else {
+            const root = cur.getRootNode();
+            cur = root instanceof ShadowRoot && root.host instanceof HTMLElement ? root.host : null;
+        }
     }
     return true;
+}
+
+function getDeepActiveElement(root: Document | ShadowRoot = document): Element | null {
+    let active: Element | null = root.activeElement;
+    const visited = new Set<Element>();
+    while (active && !visited.has(active)) {
+        visited.add(active);
+        const sr = (active as HTMLElement).shadowRoot;
+        if (!sr || !sr.activeElement) break;
+        active = sr.activeElement;
+    }
+    return active;
 }
 
 function isEditableElement(el: Element | null): el is HTMLElement {
@@ -48,9 +65,21 @@ function handleUnmanagedDomOverlay(): "consumed" | "delegated" | "none" {
     const syncHost = document.getElementById("stremiosync-root");
     const syncShadow = syncHost?.shadowRoot || null;
     const syncPanel = syncShadow?.getElementById("panel") as HTMLElement | null;
-    const syncPanelOpen = Boolean(syncPanel && !syncPanel.hidden && isElementVisible(syncPanel));
+    const syncPanelOpen = Boolean(
+        syncPanel && !syncPanel.hidden && !syncPanel.classList.contains("closing") && isElementVisible(syncPanel)
+    );
 
-    // --- Tier 1: Dropdowns / Menus ---
+    // --- Tier 1: Dropdowns / Menus / Popovers ---
+    const ambientGlowPopover = document.getElementById("imberio-ambient-glow-popover");
+    if (ambientGlowPopover && isElementVisible(ambientGlowPopover)) {
+        // Trigger AmbientGlow's own document mousedown handler so its internal popoverOpen flag stays in sync
+        document.body?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        if (ambientGlowPopover.isConnected && isElementVisible(ambientGlowPopover)) {
+            ambientGlowPopover.style.display = "none";
+        }
+        return "consumed";
+    }
+
     if (syncPanelOpen && syncPanel) {
         const openSyncMenu = syncPanel.querySelector<HTMLElement>(
             ".fr-dd-pill, [data-a='setcreatemode']"
@@ -107,9 +136,38 @@ function handleUnmanagedDomOverlay(): "consumed" | "delegated" | "none" {
     const tvtcModalHost = document.getElementById("tvtc-detail-modal-host");
     if (tvtcModalHost && tvtcModalHost.classList.contains("is-open")) {
         const sr = tvtcModalHost.shadowRoot;
+        const lightbox = sr?.querySelector<HTMLElement>(".dm-lightbox");
+        if (lightbox && isElementVisible(lightbox)) {
+            const lbClose = lightbox.querySelector<HTMLElement>("[data-dm-close-lb], [data-close], button");
+            if (lbClose) lbClose.click();
+            else lightbox.click();
+            if (lightbox.isConnected) lightbox.remove();
+            return "consumed";
+        }
         const closeBtn = sr?.querySelector<HTMLElement>("[data-close], .dm-close, .dm-backdrop");
         if (closeBtn) closeBtn.click();
         return "consumed";
+    }
+
+    const tvtcHost = document.getElementById("tvtc-host");
+    const tvtcShadow = tvtcHost?.shadowRoot || null;
+    if (tvtcShadow) {
+        const openBackdrops = Array.from(tvtcShadow.querySelectorAll<HTMLElement>(".modal-backdrop")).filter((el) =>
+            isElementVisible(el)
+        );
+        const topBackdrop = openBackdrops[openBackdrops.length - 1];
+        if (topBackdrop) {
+            const closeBtn = topBackdrop.querySelector<HTMLElement>(
+                "button[data-close-picker], button[data-close-list-modal], button[data-close-modal], button[data-close], .circle-btn"
+            );
+            if (closeBtn) {
+                closeBtn.click();
+            } else {
+                topBackdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, composed: true }));
+                topBackdrop.click();
+            }
+            return "consumed";
+        }
     }
 
     const tvtcModal = document.querySelector<HTMLElement>(".tvtc-modal-backdrop, .tvtc-dm-backdrop");
@@ -135,15 +193,50 @@ function handleUnmanagedDomOverlay(): "consumed" | "delegated" | "none" {
     }
 
     if (syncPanelOpen && syncPanel) {
+        const closeHook = (window as unknown as { __imberioStremioSyncClosePanel?: () => void })
+            .__imberioStremioSyncClosePanel;
+        if (typeof closeHook === "function") {
+            try {
+                closeHook();
+                return "consumed";
+            } catch {
+                // Fall through to DOM fallbacks
+            }
+        }
         const closeBtn = syncPanel.querySelector<HTMLElement>('[data-a="close"], .close-btn');
-        const dock = document.getElementById("stremiosync-dock");
+        const allDocks = Array.from(document.querySelectorAll<HTMLElement>('[data-stremiosync-dock="1"]'));
+        const visibleDock = allDocks.find((el) => isElementVisible(el));
         const pill = syncShadow?.getElementById("pill") as HTMLElement | null;
         if (closeBtn) {
             closeBtn.click();
-        } else if (dock && isElementVisible(dock)) {
-            dock.click();
-        } else if (pill && !pill.hidden) {
+        } else if (visibleDock) {
+            visibleDock.click();
+        } else if (pill && !pill.hidden && isElementVisible(pill)) {
             pill.click();
+        } else if (allDocks.length > 0) {
+            // Even if ProfileHub hides the nav dock, clicking a mounted dock still invokes StremioSync's toggle() cleanly
+            allDocks[allDocks.length - 1].click();
+        } else if (typeof webFrame?.executeJavaScript === "function") {
+            void webFrame
+                .executeJavaScript(
+                    `(() => {
+                        if (typeof window.__imberioStremioSyncClosePanel === "function") {
+                            window.__imberioStremioSyncClosePanel();
+                            return true;
+                        }
+                        return false;
+                    })()`
+                )
+                .then((closed) => {
+                    if (!closed && syncPanel.isConnected && !syncPanel.hidden) {
+                        syncPanel.hidden = true;
+                    }
+                })
+                .catch(() => {
+                    if (syncPanel.isConnected && !syncPanel.hidden) {
+                        syncPanel.hidden = true;
+                    }
+                });
         } else {
             syncPanel.hidden = true;
         }
@@ -184,11 +277,12 @@ function onEscBubble(e: KeyboardEvent): void {
     if (e.key !== "Escape" || e.ctrlKey || e.altKey || e.metaKey) return;
     if (handledEscapeEvent === e || e.defaultPrevented) return;
 
-    // Blur focused input before navigating out of Settings or exiting fullscreen
-    const activeEl = document.activeElement;
+    // Blur focused input (including inside Shadow DOM) before navigating out of Settings or exiting fullscreen
+    const activeEl = getDeepActiveElement();
     if (isEditableElement(activeEl)) {
         activeEl.blur();
         e.preventDefault();
+        e.stopImmediatePropagation();
         return;
     }
 

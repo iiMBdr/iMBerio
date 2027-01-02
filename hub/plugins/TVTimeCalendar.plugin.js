@@ -1,18 +1,44 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.5
+ * @version 3.4.6
  * @author iiMBdr
  * @default true
- * @changelog Stopped background Trakt-to-Stremio library auto-pushes on app load so Stremio no longer triggers HTTP 529 LibraryItemsPushedToAPI errors.
+ * @changelog Preserved live TVTimeCalendar behind PopupPanels, fixed Trakt Scrobbler exit reset and >2x speed, added Trakt token refresh mutex, scoped tooltip suppression, throttled observer, and clean unload.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
 (function () {
     "use strict";
 
+    const PLUGIN_FILENAME = "TVTimeCalendar.plugin.js";
+    if (typeof window.__imberioTvTimeCalendarCleanup === "function") {
+        try { window.__imberioTvTimeCalendarCleanup(); } catch {}
+    }
     if (window.__tvTimeCalendarLoaded) return;
     window.__tvTimeCalendarLoaded = true;
+
+    let alive = true;
+    const _intervals = [];
+    const _timeouts = new Set();
+    const _globalListeners = [];
+    const addInterval = (fn, ms) => {
+        const id = setInterval(() => { if (alive) fn(); }, ms);
+        _intervals.push(id);
+        return id;
+    };
+    const addTimeout = (fn, ms) => {
+        const id = setTimeout(() => {
+            _timeouts.delete(id);
+            if (alive) fn();
+        }, ms);
+        _timeouts.add(id);
+        return id;
+    };
+    const onGlobal = (target, type, fn, opts) => {
+        target.addEventListener(type, fn, opts);
+        _globalListeners.push([target, type, fn, opts]);
+    };
 
     const STORAGE_KEYS = {
         TRAKT: "tvtc_trakt_v1",
@@ -1668,36 +1694,55 @@
         return h;
     }
 
+    let refreshTokenInFlightPromise = null;
+
     async function refreshTraktTokenIfNeeded(force = false) {
         if (!traktConfig.clientId || !traktConfig.refreshToken) return false;
         const bufferMs = 3600 * 1000;
         if (!force && traktConfig.accessToken && traktConfig.expiresAt && Date.now() < traktConfig.expiresAt - bufferMs) {
             return true;
         }
+        if (refreshTokenInFlightPromise) {
+            return refreshTokenInFlightPromise;
+        }
+        const refreshTokenSnap = traktConfig.refreshToken;
+        const clientIdSnap = traktConfig.clientId;
+        const redirectUriSnap = traktConfig.redirectUri || DEFAULT_REDIRECT_URI;
+        const run = (async () => {
+            try {
+                const resp = await fetch(`${TRAKT_AUTH}/oauth/token`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        refresh_token: refreshTokenSnap,
+                        client_id: clientIdSnap,
+                        redirect_uri: redirectUriSnap,
+                        grant_type: "refresh_token",
+                    }),
+                });
+                if (!resp.ok) return false;
+                const data = await resp.json();
+                if (!data.access_token) return false;
+                if (!alive || traktConfig.refreshToken !== refreshTokenSnap) return false;
+                traktConfig.accessToken = data.access_token;
+                if (data.refresh_token) traktConfig.refreshToken = data.refresh_token;
+                const createdSec = Number(data.created_at) || Math.floor(Date.now() / 1000);
+                const expiresSec = Number(data.expires_in) || 7776000;
+                traktConfig.expiresAt = (createdSec + expiresSec) * 1000;
+                saveTrakt();
+                return true;
+            } catch (err) {
+                console.warn("[TVTimeCalendar] Trakt token refresh failed:", err);
+                return false;
+            }
+        })();
+        refreshTokenInFlightPromise = run;
         try {
-            const resp = await fetch(`${TRAKT_AUTH}/oauth/token`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    refresh_token: traktConfig.refreshToken,
-                    client_id: traktConfig.clientId,
-                    redirect_uri: traktConfig.redirectUri || DEFAULT_REDIRECT_URI,
-                    grant_type: "refresh_token",
-                }),
-            });
-            if (!resp.ok) return false;
-            const data = await resp.json();
-            if (!data.access_token) return false;
-            traktConfig.accessToken = data.access_token;
-            if (data.refresh_token) traktConfig.refreshToken = data.refresh_token;
-            const createdSec = Number(data.created_at) || Math.floor(Date.now() / 1000);
-            const expiresSec = Number(data.expires_in) || 7776000;
-            traktConfig.expiresAt = (createdSec + expiresSec) * 1000;
-            saveTrakt();
-            return true;
-        } catch (err) {
-            console.warn("[TVTimeCalendar] Trakt token refresh failed:", err);
-            return false;
+            return await run;
+        } finally {
+            if (refreshTokenInFlightPromise === run) {
+                refreshTokenInFlightPromise = null;
+            }
         }
     }
 
@@ -1811,6 +1856,7 @@
             });
         }
         await refreshTraktTokenIfNeeded(false);
+        const usedAccessToken = traktConfig.accessToken;
         let resp;
         try {
             resp = await fetch(`${TRAKT_API}${path}`, {
@@ -1832,7 +1878,11 @@
             throw netErr;
         }
         if (resp.status === 401 && !retried && traktConfig.refreshToken) {
-            const ok = await refreshTraktTokenIfNeeded(true);
+            // If another concurrent request already rotated the access token, retry immediately with it
+            const ok =
+                traktConfig.accessToken && traktConfig.accessToken !== usedAccessToken
+                    ? true
+                    : await refreshTraktTokenIfNeeded(true);
             if (ok) return traktFetchRaw(path, options, true, skipQueue);
         }
         if (resp.status === 429) {
@@ -3417,7 +3467,7 @@
             aired: totalAired,
             completed: true,
         });
-        void syncStremioWatchedState(imdb, "series", true, metaHint);
+        void syncStremioWatchedState(metaHint?.rawId || imdb, "series", true, metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
@@ -3630,7 +3680,7 @@
             aired: Number(showObj?.airedEpisodes || 0),
             completed: false,
         });
-        void syncStremioWatchedState(imdb, "series", false, metaHint);
+        void syncStremioWatchedState(metaHint?.rawId || imdb, "series", false, metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(8000);
@@ -3670,7 +3720,7 @@
             ts: Date.now(),
             movieWatched: Boolean(markWatched),
         });
-        void syncStremioWatchedState(imdb, "movie", Boolean(markWatched), metaHint);
+        void syncStremioWatchedState(metaHint?.rawId || imdb, "movie", Boolean(markWatched), metaHint);
         render();
         syncDetailStatusButton();
         scheduleSoftRefresh(2500);
@@ -4890,6 +4940,7 @@
 
     function disconnectTrakt() {
         clearPkceFlow();
+        refreshTokenInFlightPromise = null;
         traktConfig = {
             clientId: DEFAULT_TRAKT_CLIENT_ID,
             redirectUri: DEFAULT_REDIRECT_URI,
@@ -4903,10 +4954,22 @@
         };
         saveTrakt(false);
         void saveTraktToStremioCloud(true);
+        detailLiveStatusCache.clear();
+        showSeasonsPickerCache.clear();
+        state.watchlistSet.clear();
+        state.traktWatchedSet.clear();
+        state.watchedMoviesSet.clear();
+        state.movies = [];
+        offlineTraktQueue = [];
+        saveOfflineTraktQueue();
+        traktLikesSynced = false;
+        lastCloudSyncedUserId = "";
+        resetStrictScrobbleState();
         state.stats = null;
         state.lastStatsRawInputs = null;
         state.showTraktModal = false;
         updateLiveStreak(0, 0, "", "");
+        syncDetailStatusButton();
         loadCalendarData(true);
     }
 
@@ -11640,12 +11703,35 @@
             true
         );
 
-        window.addEventListener("keydown", (e) => {
-            if (e.key !== "Escape" || !shadowRoot) return;
+        onGlobal(window, "keydown", (e) => {
+            if (!alive || e.key !== "Escape" || !shadowRoot) return;
             const lb = shadowRoot.querySelector(".lightbox");
             if (lb) {
+                e.preventDefault();
+                e.stopPropagation();
                 state.lightboxUrl = "";
                 lb.remove();
+                return;
+            }
+            if (state.pickerModal) {
+                e.preventDefault();
+                e.stopPropagation();
+                state.pickerModal = null;
+                render();
+                return;
+            }
+            if (state.listModal) {
+                e.preventDefault();
+                e.stopPropagation();
+                state.listModal = null;
+                render();
+                return;
+            }
+            if (state.showTraktModal) {
+                e.preventDefault();
+                e.stopPropagation();
+                state.showTraktModal = false;
+                render();
                 return;
             }
             if (state.openCurtains.size > 0) {
@@ -11727,6 +11813,9 @@
                         render();
                     } else if (state.listModal) {
                         state.listModal = null;
+                        render();
+                    } else if (state.showTraktModal) {
+                        state.showTraktModal = false;
                         render();
                     }
                     e.stopPropagation();
@@ -13088,15 +13177,16 @@
             if (e.target instanceof Node && menu.contains(e.target)) return;
             closeFeedCtxMenu();
         });
-        document.addEventListener("mousedown", (e) => {
+        onGlobal(document, "mousedown", (e) => {
+            if (!alive) return;
             const menu = shadowRoot?.getElementById("tvtc-feed-ctx-menu");
             if (!menu) return;
             const path = typeof e.composedPath === "function" ? e.composedPath() : [];
             if (path.includes(menu)) return;
             closeFeedCtxMenu();
         });
-        window.addEventListener("keydown", (e) => {
-            if (e.key !== "Escape") return;
+        onGlobal(window, "keydown", (e) => {
+            if (!alive || e.key !== "Escape") return;
             const menu = shadowRoot?.getElementById("tvtc-feed-ctx-menu");
             if (menu) {
                 e.preventDefault();
@@ -13104,7 +13194,7 @@
                 menu.remove();
             }
         }, true);
-        window.addEventListener("hashchange", closeFeedCtxMenu);
+        onGlobal(window, "hashchange", closeFeedCtxMenu);
     }
 
     // -------------------- Detail Page Official Trakt Comments Button & Cinematic Modal --------------------
@@ -14940,26 +15030,29 @@
             tip.classList.add("is-active");
         };
         window.__imberioHideTooltip = hide;
-        window.__imberioRefreshTooltip = (el) => { if (activeEl && el === activeEl && activeEl.isConnected) show(activeEl); };
-        document.addEventListener("mouseover", (e) => {
+        window.__imberioRefreshTooltip = (el) => { if (alive && activeEl && el === activeEl && activeEl.isConnected) show(activeEl); };
+        onGlobal(document, "mouseover", (e) => {
+            if (!alive) return;
             const t = e.target instanceof Element ? e.target.closest("[data-imberio-tooltip]") : null;
             if (t) show(t);
         }, true);
-        document.addEventListener("mouseout", (e) => {
-            if (!activeEl) return;
+        onGlobal(document, "mouseout", (e) => {
+            if (!alive || !activeEl) return;
             const t = e.target instanceof Element ? e.target.closest("[data-imberio-tooltip]") : null;
             if (t !== activeEl) return;
             if (e.relatedTarget instanceof Node && activeEl.contains(e.relatedTarget)) return;
             hide();
         }, true);
-        document.addEventListener("mousedown", hide, true);
-        document.addEventListener("scroll", hide, true);
-        window.addEventListener("hashchange", hide);
+        onGlobal(document, "mousedown", hide, true);
+        onGlobal(document, "scroll", hide, true);
+        onGlobal(window, "hashchange", hide);
     }
 
     // -------------------- Detail Page Native Trakt Status Button & Popover --------------------
     let statusPopHost = null;
     let statusPopShadow = null;
+    const statusMutationsInFlight = new Map(); // mutKey -> actionLabel
+    const getStatusMutKey = (mediaType, imdb, rawId) => `${mediaType === "movie" ? "movie" : "series"}:${String(imdb || rawId || "").trim().toLowerCase()}`;
     const statusPopState = {
         open: false,
         route: null,
@@ -15041,24 +15134,24 @@
         statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
         document.body.appendChild(statusPopHost);
 
-        document.addEventListener("mousedown", (e) => {
-            if (!statusPopState.open) return;
+        onGlobal(document, "mousedown", (e) => {
+            if (!alive || !statusPopState.open) return;
             const path = typeof e.composedPath === "function" ? e.composedPath() : [];
             if (path.includes(statusPopHost)) return;
             if (statusPopState.anchorEl && path.includes(statusPopState.anchorEl)) return;
             closeDetailStatusPopover();
         }, true);
-        window.addEventListener("wheel", (e) => {
-            if (!statusPopState.open) return;
+        onGlobal(window, "wheel", (e) => {
+            if (!alive || !statusPopState.open) return;
             const path = typeof e.composedPath === "function" ? e.composedPath() : [];
             if (path.includes(statusPopHost)) return;
             closeDetailStatusPopover();
         }, { passive: true, capture: true });
-        window.addEventListener("resize", () => {
-            if (statusPopState.open) renderDetailStatusPopover();
+        onGlobal(window, "resize", () => {
+            if (alive && statusPopState.open) renderDetailStatusPopover();
         });
-        window.addEventListener("hashchange", () => {
-            if (statusPopState.open) closeDetailStatusPopover();
+        onGlobal(window, "hashchange", () => {
+            if (alive && statusPopState.open) closeDetailStatusPopover();
         });
 
         statusPopShadow.addEventListener("input", (e) => {
@@ -15215,13 +15308,17 @@
                 const mediaType = stepAction === "complete" || stepAction === "progress" ? "series" : "movie";
                 const metaHint = { ...(statusPopState.posterMeta || {}), rawId: rawId || imdb };
                 const titlePrefix = metaHint?.title ? `${metaHint.title} · ` : "";
+                const mutKey = getStatusMutKey(mediaType, imdb, rawId);
+                if (statusMutationsInFlight.has(mutKey)) {
+                    showGlobalTraktToast(`${titlePrefix}Sync already in progress…`, "info", 1800);
+                    return;
+                }
+                const busyTag = `log:${mode}`;
+                statusMutationsInFlight.set(mutKey, busyTag);
+                statusPopState.busy = busyTag;
 
                 // Close popup IMMEDIATELY so scrolling & browsing stay 100% responsive
                 closeDetailStatusPopover();
-                // Sync Stremio right away for full-watch actions so Eye icon & checkmarks respond instantaneously
-                if (stepAction !== "progress") {
-                    void syncStremioWatchedState(rawId || imdb, mediaType, true, metaHint);
-                }
                 showGlobalTraktToast(`${titlePrefix}Syncing to Trakt & Stremio (${suffix})…`, "info", 2200);
 
                 try {
@@ -15236,6 +15333,7 @@
                         }).catch(() => "");
                     }
                     if (!imdb) {
+                        void syncStremioWatchedState(rawId, mediaType, true, metaHint);
                         showGlobalTraktToast(`${titlePrefix}Marked in Stremio (not matched on Trakt)`, "info", 3200);
                         return;
                     }
@@ -15258,6 +15356,11 @@
                 } catch (err) {
                     showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3800);
                 } finally {
+                    statusMutationsInFlight.delete(mutKey);
+                    if (statusPopState.open && getStatusMutKey(statusPopState.route?.type || mediaType, statusPopState.imdb, statusPopState.rawId) === mutKey) {
+                        statusPopState.busy = "";
+                        renderDetailStatusPopover();
+                    }
                     syncDetailStatusButton();
                 }
                 return;
@@ -15268,6 +15371,7 @@
             e.stopPropagation();
             const action = actBtn.getAttribute("data-sp-action");
             const imdb = statusPopState.imdb;
+            const rawId = statusPopState.rawId || imdb;
             const mediaType = statusPopState.route?.type || "series";
             if (!imdb) return;
 
@@ -15282,6 +15386,14 @@
                 renderDetailStatusPopover();
                 return;
             }
+
+            const mutKey = getStatusMutKey(mediaType, imdb, rawId);
+            if (statusMutationsInFlight.has(mutKey)) {
+                showGlobalTraktToast("Trakt update already in progress…", "info", 1800);
+                return;
+            }
+            statusMutationsInFlight.set(mutKey, String(action || "busy"));
+            statusPopState.busy = String(action || "busy");
 
             // Close immediately on one-click status actions too so scrolling is never locked
             closeDetailStatusPopover();
@@ -15306,15 +15418,20 @@
                     await traktDropShow(imdb);
                     showGlobalTraktToast("Moved to Dropped Shows on Trakt", "info");
                 } else if (action === "unwatch") {
-                    await traktMarkShowUnwatched(imdb);
+                    await traktMarkShowUnwatched(imdb, { rawId });
                     showGlobalTraktToast("Removed from Trakt watch history", "info");
                 } else if (action === "movie-unwatch") {
-                    await traktToggleMovieWatched(imdb, false);
+                    await traktToggleMovieWatched(imdb, false, "now", { rawId });
                     showGlobalTraktToast("Removed movie from Trakt history", "info");
                 }
             } catch (err) {
                 showGlobalTraktToast(err?.message || "Trakt action failed", "error", 3600);
             } finally {
+                statusMutationsInFlight.delete(mutKey);
+                if (statusPopState.open && getStatusMutKey(statusPopState.route?.type || mediaType, statusPopState.imdb, statusPopState.rawId) === mutKey) {
+                    statusPopState.busy = "";
+                    renderDetailStatusPopover();
+                }
                 syncDetailStatusButton();
             }
         });
@@ -15670,7 +15787,7 @@
         statusPopState.rawId = route.rawId || route.imdb || "";
         statusPopState.anchorEl = anchorBtn;
         statusPopState.anchorRect = anchorBtn.getBoundingClientRect();
-        statusPopState.busy = "";
+        statusPopState.busy = statusMutationsInFlight.get(getStatusMutKey(route.type, statusPopState.imdb, statusPopState.rawId)) || "";
         statusPopState.message = "";
         statusPopState.error = "";
         statusPopState.dateStep = "";
@@ -15779,7 +15896,7 @@
             statusPopState.progressEpisode = 1;
             statusPopState.customDateOpen = false;
             statusPopState.customDateVal = toLocalYMD(new Date());
-            statusPopState.busy = "";
+            statusPopState.busy = statusMutationsInFlight.get(getStatusMutKey(mediaType, imdb, rawId)) || "";
             statusPopState.message = "";
             statusPopState.error = "";
             statusPopState.loading = false;
@@ -15796,25 +15913,34 @@
             const mediaType = opts.type === "movie" ? "movie" : "series";
             const rawId = String(opts.rawId || opts.imdb || "").trim();
             const metaHint = { title: String(opts.title || ""), poster: String(opts.poster || ""), rawId };
-            void syncStremioWatchedState(rawId, mediaType, false, metaHint);
             let imdb = String(opts.imdb || (/^tt\d+$/i.test(rawId) ? rawId : "")).trim();
-            if (!imdb) {
-                const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
-                imdb = await resolveDetailTraktId({
-                    type: mediaType,
-                    rawId,
-                    imdb: "",
-                    tmdbId: tmdbMatch ? tmdbMatch[1] : "",
-                    title: metaHint.title,
-                }).catch(() => "");
+            const mutKey = getStatusMutKey(mediaType, imdb, rawId);
+            if (statusMutationsInFlight.has(mutKey)) return false;
+            statusMutationsInFlight.set(mutKey, "unwatch");
+            try {
+                if (!imdb) {
+                    const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+                    imdb = await resolveDetailTraktId({
+                        type: mediaType,
+                        rawId,
+                        imdb: "",
+                        tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+                        title: metaHint.title,
+                    }).catch(() => "");
+                }
+                if (!imdb) {
+                    void syncStremioWatchedState(rawId, mediaType, false, metaHint);
+                    return true;
+                }
+                if (mediaType === "movie") {
+                    await traktToggleMovieWatched(imdb, false, "now", metaHint);
+                } else {
+                    await traktMarkShowUnwatched(imdb, metaHint);
+                }
+                return true;
+            } finally {
+                statusMutationsInFlight.delete(mutKey);
             }
-            if (!imdb) return true;
-            if (mediaType === "movie") {
-                await traktToggleMovieWatched(imdb, false, "now", metaHint);
-            } else {
-                await traktMarkShowUnwatched(imdb, metaHint);
-            }
-            return true;
         },
     };
 
@@ -16055,13 +16181,14 @@
         nativeWatchedInterceptBound = true;
 
         const trackCard = (e) => {
+            if (!alive) return;
             const el = toElement(e.target);
             const card = el ? el.closest('[class*="meta-item-container-"]') : null;
             if (card) lastTouchedMetaCard = card;
         };
-        document.addEventListener("mousedown", trackCard, true);
-        document.addEventListener("contextmenu", trackCard, true);
-        document.addEventListener("focusin", trackCard, true);
+        onGlobal(document, "mousedown", trackCard, true);
+        onGlobal(document, "contextmenu", trackCard, true);
+        onGlobal(document, "focusin", trackCard, true);
 
         const triggerUnwatchBoth = (info) => {
             closeDetailStatusPopover();
@@ -16085,7 +16212,7 @@
         };
 
         const handleTrigger = (e) => {
-            if (!isTraktConnected()) return;
+            if (!alive || !isTraktConnected()) return;
 
             // 1. Native Stremio 3-dot ActionMenu "Mark as watched" / "Mark as unwatched"
             const menuItem = findNativeActionMenuWatchedItem(e.target);
@@ -16169,11 +16296,12 @@
             triggerUnwatchBoth(info);
         };
 
-        document.addEventListener("click", handleTrigger, true);
-        document.addEventListener(
+        onGlobal(document, "click", handleTrigger, true);
+        onGlobal(
+            document,
             "keydown",
             (e) => {
-                if (e.key !== "Enter" && e.key !== " ") return;
+                if (!alive || (e.key !== "Enter" && e.key !== " ")) return;
                 handleTrigger(e);
             },
             true
@@ -16195,13 +16323,21 @@
         inFlight: false,
     };
 
+    function resetStrictScrobbleState() {
+        strictScrobble.key = "";
+        strictScrobble.imdb = "";
+        strictScrobble.type = "";
+        strictScrobble.season = 0;
+        strictScrobble.episode = 0;
+        strictScrobble.lastTime = -1;
+        strictScrobble.actualPlayedSec = 0;
+        strictScrobble.scrobbled = false;
+    }
+
     async function tickStrictTraktScrobbler() {
         const onPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
-        if (!onPlayer || !isTraktConnected()) {
-            strictScrobble.key = "";
-            strictScrobble.lastTime = -1;
-            strictScrobble.actualPlayedSec = 0;
-            strictScrobble.scrobbled = false;
+        if (!alive || !onPlayer || !isTraktConnected()) {
+            resetStrictScrobbleState();
             return;
         }
         if (strictScrobble.inFlight) return;
@@ -16215,6 +16351,9 @@
         let type = "";
         let season = 0;
         let episode = 0;
+        let mediaTitle = "";
+        let mediaYear = 0;
+        let corePlaybackRate = 0;
         try {
             const stremioCore = getStremioCoreTransport();
             if (stremioCore && typeof stremioCore.getState === "function") {
@@ -16224,6 +16363,10 @@
                 const rawId = String(meta?.id || req?.id || "");
                 if (/^tt\d+$/i.test(rawId)) imdb = rawId;
                 type = String(meta?.type || req?.type || "");
+                mediaTitle = String(meta?.name || p?.title || "").trim();
+                mediaYear = Number(String(meta?.releaseInfo || "").slice(0, 4)) || 0;
+                const speedVal = Number(p?.streamState?.playbackSpeed || 0);
+                if (Number.isFinite(speedVal) && speedVal > 0) corePlaybackRate = speedVal;
                 const vidId = String(p?.selected?.streamRequest?.path?.id || "");
                 const m = vidId.match(/^(tt\d+):(\d+):(\d+)$/i);
                 if (m) {
@@ -16252,8 +16395,11 @@
 
         if (!vid.paused && strictScrobble.lastTime >= 0) {
             const delta = cur - strictScrobble.lastTime;
-            // Count only genuine contiguous playback (ignore seeks/scrubs jumping > 4s)
-            if (delta > 0 && delta <= 4.5) {
+            const currentPlaybackRate = Math.max(corePlaybackRate, Number(vid.playbackRate || 0), 1);
+            const rate = Math.max(1, Math.min(4, currentPlaybackRate || 1));
+            const maxDelta = Math.max(6, rate * 2.8);
+            // Count genuine contiguous playback scaled for 1x..4x playback speed while rejecting big seeks
+            if (delta > 0 && delta <= maxDelta) {
                 strictScrobble.actualPlayedSec += delta;
             }
         }
@@ -16272,13 +16418,77 @@
                     ? { movie: { ids: { imdb } }, progress: Math.min(100, Math.round(progress)) }
                     : { show: { ids: { imdb } }, episode: { season, number: episode }, progress: Math.min(100, Math.round(progress)) };
             await traktFetch("/scrobble/stop", { method: "POST", body: JSON.stringify(payload) });
+            const nowIso = new Date().toISOString();
             if (type === "movie") {
                 state.watchedMoviesSet.add(imdb);
+                const mvObj = state.movies.find((m) => m.imdb === imdb);
+                if (mvObj) {
+                    mvObj.watched = true;
+                    mvObj.plays = Math.max(1, Number(mvObj.plays || 0));
+                    mvObj.lastWatchedAt = nowIso;
+                }
+                const prevCache = detailLiveStatusCache.get(imdb) || {};
+                detailLiveStatusCache.set(imdb, {
+                    ...prevCache,
+                    ts: Date.now(),
+                    movieWatched: true,
+                });
+                void appendLocalHistoryWatchEvent(
+                    { type: "movie", imdb, showName: mvObj?.name || mediaTitle || imdb, title: mvObj?.name || mediaTitle || imdb, year: mvObj?.year || mediaYear },
+                    true
+                );
                 void syncStremioWatchedState(imdb, "movie", true);
             } else {
-                state.traktWatchedSet.add(`${imdb}:${season}:${episode}`);
+                const epKey = `${imdb}:${season}:${episode}`;
+                const wasAlreadyWatched = state.traktWatchedSet.has(epKey);
+                state.traktWatchedSet.add(epKey);
+                localWatched.add(epKey);
+                saveLocalWatched();
+                let matchedEp = null;
+                for (let i = 0; i < state.episodes.length; i++) {
+                    const epItem = state.episodes[i];
+                    if (epItem && epItem.imdb === imdb && Number(epItem.season) === season && Number(epItem.episode) === episode) {
+                        epItem.watched = true;
+                        if (!matchedEp) matchedEp = epItem;
+                    }
+                }
+                const showObj = state.shows.find((x) => x.imdb === imdb);
+                if (showObj) {
+                    showObj.dropped = false;
+                    if (!wasAlreadyWatched) {
+                        const nextWatched = Number(showObj.watchedEpisodes || 0) + 1;
+                        const airedCount = Number(showObj.airedEpisodes || 0);
+                        showObj.watchedEpisodes = airedCount > 0 ? Math.min(airedCount, nextWatched) : nextWatched;
+                    }
+                }
+                const prevCache = detailLiveStatusCache.get(imdb) || {};
+                const baseWatched = Number(prevCache.watched ?? showObj?.watchedEpisodes ?? 0);
+                const nextCacheWatched = wasAlreadyWatched ? baseWatched : Math.max(Number(showObj?.watchedEpisodes || 0), baseWatched + 1);
+                const nextCacheAired = Math.max(Number(prevCache.aired || 0), Number(showObj?.airedEpisodes || 0), nextCacheWatched);
+                detailLiveStatusCache.set(imdb, {
+                    ...prevCache,
+                    ts: Date.now(),
+                    dropped: false,
+                    watched: nextCacheWatched,
+                    aired: nextCacheAired,
+                    completed: nextCacheAired > 0 && nextCacheWatched >= nextCacheAired,
+                });
+                void appendLocalHistoryWatchEvent(
+                    {
+                        type: "series",
+                        imdb,
+                        season,
+                        episode,
+                        showName: showObj?.name || matchedEp?.showName || mediaTitle || imdb,
+                        episodeTitle: matchedEp?.episodeTitle || "",
+                    },
+                    true
+                );
             }
-            setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+            notifySnapshotUpdated();
+            syncDetailStatusButton();
+            if (isCalendarRoute()) render();
+            addTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
         } catch (err) {
             strictScrobble.scrobbled = false;
             console.warn("[TVTimeCalendar] Strict Trakt scrobble failed:", err);
@@ -16458,8 +16668,8 @@
         }
     }
 
-    window.addEventListener("keydown", (e) => {
-        if (e.key !== "Escape") return;
+    onGlobal(window, "keydown", (e) => {
+        if (!alive || e.key !== "Escape") return;
         if (statusPopState.open) {
             closeDetailStatusPopover();
             return;
@@ -16507,6 +16717,14 @@
         const onCalendar = isCalendarRoute();
 
         if (!onCalendar) {
+            // Keep TVTimeCalendar live & intact behind PopupPanels (Settings/Addons/Plugins) so it never
+            // resets to Stremio's old native calendar or loses the active Stats/My Shows tab!
+            const popupModalOpen =
+                document.documentElement.classList.contains("imberio-route-modal-active") ||
+                document.documentElement.classList.contains("imberio-rm-finishing");
+            if (popupModalOpen && hostEl && hostEl.isConnected && currentContainer && currentContainer.classList.contains("tvtc-active")) {
+                return;
+            }
             state.friendView = null;
             state.heroInsightsExpanded = false;
             if (currentContainer) currentContainer.classList.remove("tvtc-active");
@@ -16569,11 +16787,23 @@
 
     const TOOLTIP_SUPPRESS_SELECTOR =
         'a[title], button[title], [role="button"][title], [class*="button-container"][title], [class*="nav-tab-button"][title], [class*="icon-"][title], .btn[title], .circle-btn[title], .icon-sq[title], .toggle-btn[title], .view-seg-btn[title]';
+    const TVTC_LIGHT_TOOLTIP_SCOPE_SELECTOR =
+        '#tvtc-host, #tvtc-status-popover-host, #tvtc-detail-modal-host, .tvtc-detail-pill-group, .tvtc-streak-badge, .tvtc-ep-comments-btn, [class*="tvtc-"]';
+
+    function isTvtcScopedTooltipTarget(el, inOwnShadow) {
+        if (inOwnShadow) return el.matches(TOOLTIP_SUPPRESS_SELECTOR);
+        if (el.hasAttribute("data-imberio-tooltip")) return true;
+        if (el.id && el.id.startsWith("tvtc-")) return true;
+        if (typeof el.className === "string" && /\btvtc-/.test(el.className)) return true;
+        return Boolean(el.closest(TVTC_LIGHT_TOOLTIP_SCOPE_SELECTOR));
+    }
 
     function stripHoverTooltipFromTarget(event) {
+        if (!alive) return;
+        const inOwnShadow = Boolean(shadowRoot && event.currentTarget === shadowRoot);
         let el = event.target instanceof Element ? event.target : null;
         for (let depth = 0; depth < 6 && el; depth++, el = el.parentElement) {
-            if (el.hasAttribute("title") && el.matches(TOOLTIP_SUPPRESS_SELECTOR)) {
+            if (el.hasAttribute("title") && isTvtcScopedTooltipTarget(el, inOwnShadow)) {
                 const t = el.getAttribute("title") || "";
                 if (t) {
                     el.setAttribute("data-orig-title", t);
@@ -16587,8 +16817,13 @@
     let globalTooltipSuppressBound = false;
     function bindTooltipSuppression(root) {
         if (!root) return;
-        root.addEventListener("pointerover", stripHoverTooltipFromTarget, { capture: true, passive: true });
-        root.addEventListener("mouseover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+        if (root === document) {
+            onGlobal(document, "pointerover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+            onGlobal(document, "mouseover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+        } else {
+            root.addEventListener("pointerover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+            root.addEventListener("mouseover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+        }
     }
 
     function syncNavbarStreakBadge() {
@@ -16680,9 +16915,10 @@
 
     let mountDebounce = null;
     function scheduleMountCheck() {
-        if (mountDebounce) return;
+        if (!alive || mountDebounce) return;
         mountDebounce = setTimeout(() => {
             mountDebounce = null;
+            if (!alive) return;
             syncCalendarMount();
             syncDetailCommentsButton();
             syncDetailStatusButton();
@@ -16692,20 +16928,54 @@
         }, 120);
     }
 
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+        if (!alive) return;
         if (!isCalendarRoute()) state.heroInsightsExpanded = false;
         const nowPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        if (!nowPlayer) {
+            resetStrictScrobbleState();
+        }
         if (wasOnPlayerRoute && !nowPlayer && isTraktConnected()) {
             clearTimeout(playerLeaveSyncTimer);
-            playerLeaveSyncTimer = setTimeout(() => void refreshBackgroundStreakFromTrakt(), 6000);
+            playerLeaveSyncTimer = setTimeout(() => {
+                playerLeaveSyncTimer = null;
+                if (alive) void refreshBackgroundStreakFromTrakt();
+            }, 6000);
         }
         wasOnPlayerRoute = nowPlayer;
         syncNavbarStreakBadge();
         queueImmediateStreakSync();
         scheduleMountCheck();
     });
-    const observer = new MutationObserver(() => {
-        if (liveStreakData.count >= 1 && !/^#\/player(\/|$)/i.test(location.hash || "")) {
+
+    let observerDebounceTimer = null;
+    let observerRafId = 0;
+
+    function isTvtcInternalMutationTarget(node) {
+        if (!(node instanceof Element)) return false;
+        if (
+            node.id === "tvtc-host" ||
+            node.id === "tvtc-status-popover-host" ||
+            node.id === "tvtc-detail-modal-host" ||
+            node.id === "tvtc-global-toast" ||
+            node.id === "imberio-native-tooltip" ||
+            node.id === GLOBAL_STYLE_ID
+        ) {
+            return true;
+        }
+        return Boolean(
+            node.closest(
+                "#tvtc-host, #tvtc-status-popover-host, #tvtc-detail-modal-host, #tvtc-global-toast, #imberio-native-tooltip, .tvtc-streak-badge, .tvtc-detail-pill-group, .tvtc-ep-comments-btn"
+            )
+        );
+    }
+
+    function runCoalescedMutationWork() {
+        if (!alive) return;
+        const hash = location.hash || "";
+        if (/^#\/player(\/|$)/i.test(hash)) return;
+
+        if (liveStreakData.count >= 1) {
             const targets = findAllFullscreenNavTargets();
             if (targets.some((t) => !t.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`))) {
                 queueImmediateStreakSync();
@@ -16714,22 +16984,181 @@
         if (isCalendarRoute()) {
             const container = findActiveCalendarContentContainer();
             if (container && (!hostEl || hostEl.parentElement !== container || !container.classList.contains("tvtc-active"))) {
-                scheduleMountCheck();
+                syncCalendarMount();
             }
         } else if (parseDetailRoute()) {
             const bar = findActiveDetailActionsBar();
             const pillGroup = bar && bar.container.querySelector(":scope > .tvtc-detail-pill-group");
-            const needsActionBtn = bar && (!pillGroup || !pillGroup.querySelector(".tvtc-detail-comments-btn") || !pillGroup.querySelector(".tvtc-detail-status-btn"));
+            const needsActionBtn =
+                bar &&
+                (!pillGroup ||
+                    !pillGroup.querySelector(".tvtc-detail-comments-btn") ||
+                    !pillGroup.querySelector(".tvtc-detail-status-btn"));
             const needsEpBtns = Boolean(
                 document.querySelector('div[class*="row-"] [class*="video-"]:not(:has(> .tvtc-ep-comments-btn))')
             );
             if (needsActionBtn || needsEpBtns) {
-                scheduleMountCheck();
+                syncDetailCommentsButton();
+                syncDetailStatusButton();
+                syncEpisodeRowCommentsButtons();
             }
+        }
+    }
+
+    const observer = new MutationObserver((mutations) => {
+        if (!alive) return;
+        const hash = location.hash || "";
+        if (/^#\/player(\/|$)/i.test(hash)) return;
+
+        const onCalendar = isCalendarRoute();
+        const onDetail = Boolean(parseDetailRoute());
+        const onBoardOrNav = hash === "" || hash === "#/" || /^#\/(board|discover|library|search|addons|settings)(\/|$|\?)/i.test(hash);
+        if (!onCalendar && !onDetail && !(onBoardOrNav && liveStreakData.count >= 1)) {
+            return;
+        }
+
+        let hasExternalChange = false;
+        for (let i = 0; i < mutations.length; i++) {
+            const m = mutations[i];
+            if (isTvtcInternalMutationTarget(m.target)) continue;
+            if (m.addedNodes && m.addedNodes.length > 0) {
+                for (let j = 0; j < m.addedNodes.length; j++) {
+                    const n = m.addedNodes[j];
+                    if (n instanceof Element && !isTvtcInternalMutationTarget(n)) {
+                        hasExternalChange = true;
+                        break;
+                    }
+                }
+            } else if (m.removedNodes && m.removedNodes.length > 0) {
+                hasExternalChange = true;
+            }
+            if (hasExternalChange) break;
+        }
+        if (!hasExternalChange) return;
+
+        if (observerDebounceTimer || observerRafId) return;
+        observerDebounceTimer = setTimeout(() => {
+            observerDebounceTimer = null;
+            if (!alive) return;
+            observerRafId = requestAnimationFrame(() => {
+                observerRafId = 0;
+                runCoalescedMutationWork();
+            });
+        }, 120);
+    });
+
+    function handleStremioProfileVaultRestore() {
+        if (!alive) return;
+        if (!getStremioAuthContext()) {
+            lastCloudSyncedUserId = "";
+            return;
+        }
+        void syncTraktCloudVault(false).then((restored) => {
+            if (!alive || !restored) return;
+            void refreshBackgroundStreakFromTrakt();
+            if (isCalendarRoute()) loadCalendarData(true);
+            syncDetailStatusButton();
+        });
+    }
+
+    function cleanup() {
+        if (!alive) return;
+        alive = false;
+        window.__tvTimeCalendarLoaded = false;
+
+        try { observer.disconnect(); } catch {}
+        if (observerDebounceTimer) {
+            clearTimeout(observerDebounceTimer);
+            observerDebounceTimer = null;
+        }
+        if (observerRafId) {
+            cancelAnimationFrame(observerRafId);
+            observerRafId = 0;
+        }
+        if (mountDebounce) {
+            clearTimeout(mountDebounce);
+            mountDebounce = null;
+        }
+        if (playerLeaveSyncTimer) {
+            clearTimeout(playerLeaveSyncTimer);
+            playerLeaveSyncTimer = null;
+        }
+        if (state.countdownTimer) {
+            clearInterval(state.countdownTimer);
+            state.countdownTimer = null;
+        }
+        if (state.toastTimer) {
+            clearTimeout(state.toastTimer);
+            state.toastTimer = null;
+        }
+        if (pickerSearchTimer) {
+            clearTimeout(pickerSearchTimer);
+            pickerSearchTimer = null;
+        }
+        if (softRefreshTimer) {
+            clearTimeout(softRefreshTimer);
+            softRefreshTimer = null;
+        }
+        if (globalToastTimer) {
+            clearTimeout(globalToastTimer);
+            globalToastTimer = null;
+        }
+        for (const id of _intervals) clearInterval(id);
+        _intervals.length = 0;
+        for (const id of _timeouts) clearTimeout(id);
+        _timeouts.clear();
+        clearPkceFlow();
+
+        for (const [target, type, fn, opts] of _globalListeners) {
+            try { target.removeEventListener(type, fn, opts); } catch {}
+        }
+        _globalListeners.length = 0;
+
+        closeDetailStatusPopover();
+        closeDetailCommentsModal();
+        resetStrictScrobbleState();
+        refreshTokenInFlightPromise = null;
+        statusMutationsInFlight.clear();
+        nativeWatchedInterceptBound = false;
+        globalTooltipSuppressBound = false;
+
+        if (currentContainer) {
+            currentContainer.classList.remove("tvtc-active");
+            currentContainer = null;
+        }
+        document.querySelectorAll(".tvtc-active").forEach((el) => el.classList.remove("tvtc-active"));
+        document.getElementById("tvtc-host")?.remove();
+        document.getElementById("tvtc-status-popover-host")?.remove();
+        document.getElementById("tvtc-detail-modal-host")?.remove();
+        document.getElementById(GLOBAL_STYLE_ID)?.remove();
+        document.getElementById("tvtc-global-toast")?.remove();
+        document.querySelectorAll(".tvtc-streak-badge, .tvtc-detail-pill-group, .tvtc-ep-comments-btn, .tvtc-detail-status-btn, .tvtc-detail-comments-btn").forEach((el) => el.remove());
+
+        hostEl = null;
+        shadowRoot = null;
+        statusPopHost = null;
+        statusPopShadow = null;
+        detailModalHost = null;
+        detailModalShadow = null;
+
+        delete window.TVTimeCalendarFriendBridge;
+        delete window.TVTimeCalendarTierBridge;
+        delete window.TVTimeCalendarTraktDatePicker;
+        if (window.__imberioTvTimeCalendarCleanup === cleanup) {
+            delete window.__imberioTvTimeCalendarCleanup;
+        }
+    }
+
+    window.__imberioTvTimeCalendarCleanup = cleanup;
+    onGlobal(window, "imberio:plugins-changed", (e) => {
+        const d = e && e.detail;
+        if (d && d.pluginName === PLUGIN_FILENAME && d.loaded === false) {
+            cleanup();
         }
     });
 
     function init() {
+        if (!alive) return;
         if (document.body) {
             if (!globalTooltipSuppressBound) {
                 globalTooltipSuppressBound = true;
@@ -16743,31 +17172,28 @@
             syncEpisodeRowCommentsButtons();
             syncNavbarStreakBadge();
             bindNativeWatchedButtonIntercept();
-            setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
-            setTimeout(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 4000);
-            setInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
-            setInterval(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 2 * 60 * 1000);
-            setInterval(() => { if (/^#\/player(\/|$)/i.test(location.hash || "")) void tickStrictTraktScrobbler(); }, 2000);
-            window.addEventListener("online", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
-            window.addEventListener("focus", () => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
-            void syncTraktCloudVault(false).then((restored) => {
-                if (restored) {
-                    void refreshBackgroundStreakFromTrakt();
-                    if (isCalendarRoute()) loadCalendarData(true);
+            addTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+            addTimeout(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 4000);
+            addInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
+            addInterval(() => { if (offlineTraktQueue.length) void flushOfflineTraktQueue(false); }, 2 * 60 * 1000);
+            addInterval(() => {
+                if (/^#\/player(\/|$)/i.test(location.hash || "") || strictScrobble.key) {
+                    void tickStrictTraktScrobbler();
+                }
+            }, 2000);
+            onGlobal(window, "online", () => { if (alive && offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
+            onGlobal(window, "focus", () => { if (alive && offlineTraktQueue.length) void flushOfflineTraktQueue(false); });
+            handleStremioProfileVaultRestore();
+            onGlobal(window, "storage", (e) => {
+                if (!e.key || e.key === "profile") {
+                    handleStremioProfileVaultRestore();
                 }
             });
-            window.addEventListener("storage", (e) => {
-                if (!e.key || e.key === "profile") {
-                    void syncTraktCloudVault(false).then((restored) => {
-                        if (restored) {
-                            void refreshBackgroundStreakFromTrakt();
-                            if (isCalendarRoute()) loadCalendarData(true);
-                        }
-                    });
-                }
+            onGlobal(window, "stremio-enhanced-profile-changed", () => {
+                handleStremioProfileVaultRestore();
             });
         } else {
-            document.addEventListener("DOMContentLoaded", init, { once: true });
+            onGlobal(document, "DOMContentLoaded", init, { once: true });
         }
     }
 

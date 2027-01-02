@@ -9,7 +9,6 @@ import { isSkipIntroEnabled, setSkipIntroEnabledState, syncSkipIntroSettingsUI }
 import {
     isShowUiOnPauseEnabled,
     setShowUiOnPauseEnabledState,
-    syncShowUiOnPauseSettingsUI,
 } from "../player/pauseUiControl";
 import {
     isCastXRayEnabled,
@@ -53,31 +52,30 @@ function formatBytes(bytes: number): string {
 }
 
 export function buildPlayerCategoryContent(category: HTMLElement): void {
+    category.appendChild(createSubsectionTitle("Playback & Overlay"));
+
+    // Show UI on Pause toggle (works in both embedded MPV and HTML5 <video>)
+    const pauseUiToggle = createToggleOption({
+        id: "showUiOnPauseToggle",
+        label: "Show UI on Pause",
+        description: "Keep the back button, title bar, and player controls visible when paused. Turn off to hide all UI on pause (hover over the player to reveal, move cursor away to hide).",
+        checked: isShowUiOnPauseEnabled(),
+        onChange: (next) => {
+            setShowUiOnPauseEnabledState(next);
+        },
+    });
+    pauseUiToggle.toggle.setAttribute("data-enhanced-pause-ui-toggle", "true");
+    category.appendChild(pauseUiToggle.row);
+
     if (!isEmbeddedMpvEnabled()) {
         category.appendChild(
             createOptionRow({
                 label: "Embedded MPV Unavailable",
-                description: "Thumbnail preview, chapter markers, Stats for Nerds, and GLSL shaders require the embedded libmpv player.",
+                description: "Thumbnail preview, chapter markers, Skip Intro, Cast X-Ray, Stats for Nerds, and GLSL shaders require the embedded libmpv player.",
             })
         );
         return;
     }
-
-    category.appendChild(createSubsectionTitle("Playback & Overlay"));
-
-    // Show UI on Pause toggle
-    category.appendChild(
-        createToggleOption({
-            id: "showUiOnPauseToggle",
-            label: "Show UI on Pause",
-            description: "Keep the back button, title bar, and player controls visible when paused. Turn off to hide all UI on pause (hover over the player to reveal, move cursor away to hide).",
-            checked: isShowUiOnPauseEnabled(),
-            onChange: (next) => {
-                setShowUiOnPauseEnabledState(next);
-            },
-        }).row
-    );
-    syncShowUiOnPauseSettingsUI();
 
     // Thumbnail Preview (ThumbFast) toggle
     category.appendChild(

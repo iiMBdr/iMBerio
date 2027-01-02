@@ -932,35 +932,50 @@ async function dispatchLibraryAction(
                 return;
             }
         }
-        if (status.existsInCtx || status.inLibrary) {
+        if (!nextWatched) {
+            // Delegate unwatching to TVTimeCalendarTraktDatePicker when available so it syncs
+            // Trakt + Stremio watched state once without redundant duplicate core dispatches.
+            const delegatedUnwatch = await evalMainWorld<boolean>(
+                `(async () => {
+                    const tp = window.TVTimeCalendarTraktDatePicker;
+                    if (tp && typeof tp.isConnected === 'function' && tp.isConnected() && typeof tp.unwatchTitle === 'function') {
+                        const res = await tp.unwatchTitle(${JSON.stringify({
+                            imdb: card.imdbId || "",
+                            rawId: card.id,
+                            type: card.type,
+                            title: card.title,
+                            poster: card.poster,
+                        })});
+                        return res !== false;
+                    }
+                    return false;
+                })()`
+            );
+            if (delegatedUnwatch !== true && (status.existsInCtx || status.inLibrary)) {
+                await Helpers._eval(
+                    `(() => {
+                        core.dispatch({ action: 'Ctx', args: { action: 'LibraryItemMarkAsWatched', args: { id: ${idJson}, is_watched: false } } });
+                        core.dispatch({ action: 'Ctx', args: { action: 'RewindLibraryItem', args: ${idJson} } });
+                        return true;
+                    })()`,
+                    3000
+                );
+            }
+        } else if (status.existsInCtx || status.inLibrary) {
             await Helpers._eval(
                 `(() => {
-                    core.dispatch({ action: 'Ctx', args: { action: 'LibraryItemMarkAsWatched', args: { id: ${idJson}, is_watched: ${nextWatched} } } });
-                    if (!${nextWatched}) {
-                        core.dispatch({ action: 'Ctx', args: { action: 'RewindLibraryItem', args: ${idJson} } });
-                    }
+                    core.dispatch({ action: 'Ctx', args: { action: 'LibraryItemMarkAsWatched', args: { id: ${idJson}, is_watched: true } } });
                     return true;
                 })()`,
                 3000
             );
-        } else if (nextWatched) {
+        } else {
             await Helpers._eval(
                 `(() => {
                     core.dispatch({ action: 'Ctx', args: { action: 'MetaItemMarkAsWatched', args: { meta_item: ${metaJson}, is_watched: true } } });
                     return true;
                 })()`,
                 3000
-            );
-        }
-        if (!nextWatched) {
-            await evalMainWorld<boolean>(
-                `(async () => {
-                    const tp = window.TVTimeCalendarTraktDatePicker;
-                    if (tp && typeof tp.isConnected === 'function' && tp.isConnected() && typeof tp.unwatchTitle === 'function') {
-                        await tp.unwatchTitle(${JSON.stringify({ imdb: card.imdbId || "", rawId: card.id, type: card.type, title: card.title })});
-                    }
-                    return true;
-                })()`
             );
         }
         void Helpers.createToast(

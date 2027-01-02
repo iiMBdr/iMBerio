@@ -48,26 +48,90 @@ function isPlayerRoute(): boolean {
     return document.querySelector('[class*="player-container"]') !== null;
 }
 
+function getDeepActiveElement(root: Document | ShadowRoot = document): Element | null {
+    let active: Element | null = root.activeElement;
+    const visited = new Set<Element>();
+    while (active && !visited.has(active)) {
+        visited.add(active);
+        const sr = (active as HTMLElement).shadowRoot;
+        if (!sr || !sr.activeElement) break;
+        active = sr.activeElement;
+    }
+    return active;
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
     const tag = target.tagName.toLowerCase();
     return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
 }
 
+function isInteractiveFocusedControl(el: Element | null): boolean {
+    if (!(el instanceof HTMLElement)) return false;
+    if (isEditableTarget(el)) return true;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "button" || tag === "a" || tag === "summary" || tag === "option") return true;
+    const role = (el.getAttribute("role") || "").toLowerCase();
+    if (
+        role === "button" ||
+        role === "slider" ||
+        role === "link" ||
+        role === "switch" ||
+        role === "checkbox" ||
+        role === "menuitem" ||
+        role === "menuitemcheckbox" ||
+        role === "menuitemradio" ||
+        role === "tab" ||
+        role === "combobox" ||
+        role === "listbox" ||
+        role === "option" ||
+        role === "spinbutton"
+    ) {
+        return true;
+    }
+    return Boolean(
+        el.closest(
+            'button, a[href], input, textarea, select, [role="button"], [role="slider"], [role="link"], [role="switch"], [role="checkbox"], [role="menuitem"], [role="tab"]'
+        )
+    );
+}
+
 function isVisibleEl(el: Element | null): boolean {
     if (!(el instanceof HTMLElement) || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
     const st = window.getComputedStyle(el);
     return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0";
 }
 
+function isStremioSyncOverlayOpen(): boolean {
+    const syncHost = document.getElementById("stremiosync-root");
+    if (!syncHost || !isVisibleEl(syncHost)) return false;
+    const sr = syncHost.shadowRoot;
+    if (!sr) return false;
+    const panel = sr.getElementById("panel");
+    if (panel && !panel.hidden && !panel.classList.contains("closing") && isVisibleEl(panel)) {
+        return true;
+    }
+    const cover = sr.getElementById("cover");
+    if (cover && !cover.hidden && isVisibleEl(cover)) {
+        return true;
+    }
+    return false;
+}
+
 function hasOpenPlayerOverlay(): boolean {
+    if (isStremioSyncOverlayOpen()) return true;
+
     const checks = [
         '[class*="player-container-"] [class*="menu-layer-"]',
         '[class*="player-container-"] [class*="side-drawer-layer-"]',
         "#imberio-xray-drawer",
         "#imberio-ambient-glow-popover",
         "#stremio-enhanced-shader-popover",
-        "#stremio-enhanced-subsync-modal",
+        "#stremio-enhanced-subsync-picker",
+        "#stremio-enhanced-subsync-backdrop",
+        "#stremio-enhanced-stats-hud",
         ".enhanced-modal-dialog",
         '[role="dialog"][aria-modal="true"]',
     ];
@@ -75,16 +139,51 @@ function hasOpenPlayerOverlay(): boolean {
         const el = document.querySelector(sel);
         if (isVisibleEl(el)) return true;
     }
+
+    // Keep HUD awake while the user is actively hovering or focusing floating player action bars
+    for (const sel of ["#imberio-skip-intro-overlay", "#imberio-xray-pause-strip"]) {
+        const el = document.querySelector(sel);
+        if (el && isVisibleEl(el)) {
+            const active = getDeepActiveElement();
+            if (el.matches(":hover") || (active && el.contains(active))) {
+                return true;
+            }
+        }
+    }
     return false;
 }
 
-function isPointerOverInteractiveHud(target: EventTarget | null): boolean {
-    if (!(target instanceof Element)) return false;
-    return Boolean(
-        target.closest(
-            '[class*="nav-bar-layer-"], [class*="control-bar-layer-"], [class*="side-drawer-button-layer-"], [class*="menu-layer-"], [class*="side-drawer-layer-"], #imberio-xray-drawer, #imberio-ambient-glow-popover, #stremio-enhanced-shader-popover, .title-bar'
-        )
-    );
+const INTERACTIVE_HUD_SELECTOR = [
+    '[class*="nav-bar-layer-"]',
+    '[class*="control-bar-layer-"]',
+    '[class*="side-drawer-button-layer-"]',
+    '[class*="menu-layer-"]',
+    '[class*="side-drawer-layer-"]',
+    "#stremiosync-root",
+    '[data-stremiosync-dock="1"]',
+    "#imberio-xray-drawer",
+    "#imberio-xray-pause-strip",
+    "#imberio-ambient-glow-popover",
+    "#stremio-enhanced-shader-popover",
+    "#stremio-enhanced-subsync-picker",
+    "#stremio-enhanced-subsync-backdrop",
+    "#imberio-skip-intro-overlay",
+    "#stremio-enhanced-stats-hud",
+    ".title-bar",
+].join(", ");
+
+function isPointerOverInteractiveHud(target: EventTarget | null, composedPath?: EventTarget[]): boolean {
+    if (target instanceof Element && target.closest(INTERACTIVE_HUD_SELECTOR)) {
+        return true;
+    }
+    if (Array.isArray(composedPath)) {
+        for (const node of composedPath) {
+            if (node instanceof Element && node.matches(INTERACTIVE_HUD_SELECTOR)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function ensureStyles(): void {
@@ -100,7 +199,7 @@ function ensureStyles(): void {
         html.${CLEAN_PAUSE_CLASS} [class*="player-container-"] [class*="side-drawer-button-layer-"],
         html.${CLEAN_PAUSE_CLASS} [class*="player-container-"] [class*="indicator-layer-"],
         html.${CLEAN_PAUSE_CLASS} #imberio-xray-pause-strip,
-        html.${CLEAN_PAUSE_CLASS} #imberio-skip-intro-btn,
+        html.${CLEAN_PAUSE_CLASS} #imberio-skip-intro-overlay,
         html.${CLEAN_PAUSE_CLASS} .title-bar {
             opacity: 0 !important;
             visibility: hidden !important;
@@ -241,12 +340,22 @@ export function setShowUiOnPauseEnabledState(enabled: boolean): void {
 
 export function syncShowUiOnPauseSettingsUI(): void {
     const checked = isShowUiOnPauseEnabled();
+    const toggles = new Set<HTMLElement>();
     for (const id of [TOGGLE_ID, "nativeShowUiOnPauseToggle"]) {
-        const toggle = document.getElementById(id);
-        if (!toggle) continue;
+        const el = document.getElementById(id);
+        if (el) toggles.add(el);
+    }
+    document
+        .querySelectorAll<HTMLElement>('[data-enhanced-pause-ui-toggle="true"]')
+        .forEach((el) => toggles.add(el));
+    for (const toggle of toggles) {
         toggle.classList.toggle("checked", checked);
         toggle.setAttribute("aria-checked", checked ? "true" : "false");
     }
+}
+
+function shouldHandleHtml5Video(): boolean {
+    return !isEmbeddedMpvEnabled() || !getMpvPlaybackState().path;
 }
 
 export function setupPauseUiControl(): void {
@@ -269,11 +378,11 @@ export function setupPauseUiControl(): void {
         });
     }
 
-    // HTML5 <video> fallback (also keeps paused state accurate if MPV is disabled)
+    // HTML5 <video> fallback (keeps paused state accurate whenever HTML5 video is active)
     document.addEventListener(
         "pause",
         (e) => {
-            if (e.target instanceof HTMLVideoElement && isPlayerRoute() && !isEmbeddedMpvEnabled()) {
+            if (e.target instanceof HTMLVideoElement && isPlayerRoute() && shouldHandleHtml5Video()) {
                 handlePlaybackPaused(true);
             }
         },
@@ -282,8 +391,41 @@ export function setupPauseUiControl(): void {
     document.addEventListener(
         "play",
         (e) => {
-            if (e.target instanceof HTMLVideoElement && !isEmbeddedMpvEnabled()) {
+            if (e.target instanceof HTMLVideoElement && shouldHandleHtml5Video()) {
                 handlePlaybackPaused(false);
+            }
+        },
+        true
+    );
+    document.addEventListener(
+        "ended",
+        (e) => {
+            if (e.target instanceof HTMLVideoElement && shouldHandleHtml5Video()) {
+                handlePlaybackPaused(false);
+            }
+        },
+        true
+    );
+    document.addEventListener(
+        "loadstart",
+        (e) => {
+            if (e.target instanceof HTMLVideoElement && shouldHandleHtml5Video()) {
+                handlePlaybackPaused(false);
+            }
+        },
+        true
+    );
+    document.addEventListener(
+        "seeked",
+        (e) => {
+            if (
+                e.target instanceof HTMLVideoElement &&
+                e.target.paused &&
+                !showUiOnPause &&
+                isPlayerRoute() &&
+                shouldHandleHtml5Video()
+            ) {
+                scheduleRehideWhilePaused();
             }
         },
         true
@@ -293,9 +435,20 @@ export function setupPauseUiControl(): void {
     window.addEventListener(
         "keydown",
         (e: KeyboardEvent) => {
-            if (showUiOnPause || !isPlayerRoute() || isEditableTarget(e.target)) return;
-            if (!isPaused && (e.code === "Space" || e.key === " " || e.code === "MediaPlayPause" || (!e.ctrlKey && !e.altKey && !e.metaKey && e.code === "KeyK"))) {
-                prearmCleanPause();
+            const activeEl = getDeepActiveElement();
+            if (showUiOnPause || !isPlayerRoute() || isEditableTarget(e.target) || isEditableTarget(activeEl)) return;
+            const noMods = !e.ctrlKey && !e.altKey && !e.metaKey;
+            const isSpace = noMods && (e.code === "Space" || e.key === " ");
+            const isKeyK = noMods && e.code === "KeyK";
+            const isMediaPlayPause = e.code === "MediaPlayPause";
+            if (!isPaused && !e.repeat) {
+                if (
+                    isMediaPlayPause ||
+                    isKeyK ||
+                    (isSpace && !isInteractiveFocusedControl(activeEl) && !isInteractiveFocusedControl(e.target instanceof Element ? e.target : null))
+                ) {
+                    prearmCleanPause();
+                }
             } else if (isPaused && e.key === "Tab" && cleanPauseHidden) {
                 applyCleanPauseHidden(false);
                 scheduleRehideWhilePaused();
@@ -311,7 +464,16 @@ export function setupPauseUiControl(): void {
             lastMouseX = e.clientX;
             lastMouseY = e.clientY;
             if (showUiOnPause || e.button !== 0 || !isPlayerRoute()) return;
-            if (!isPaused && !isPointerOverInteractiveHud(e.target) && !hasOpenPlayerOverlay()) {
+            // Ignore double-click fullscreen toggles and cancel any pending pre-arm from click #1
+            if (e.detail >= 2) {
+                clearPrearmTimer();
+                if (!isPaused && cleanPauseHidden) {
+                    exitCleanPauseMode();
+                }
+                return;
+            }
+            const path = typeof e.composedPath === "function" ? e.composedPath() : undefined;
+            if (!isPaused && !isPointerOverInteractiveHud(e.target, path) && !hasOpenPlayerOverlay()) {
                 const targetEl = e.target instanceof Element ? e.target : null;
                 if (targetEl?.closest('[class*="player-container-"]')) {
                     prearmCleanPause();

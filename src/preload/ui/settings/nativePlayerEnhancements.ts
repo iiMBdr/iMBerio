@@ -1,18 +1,29 @@
 import { SELECTORS } from "../../../constants";
-import { isShowUiOnPauseEnabled, setShowUiOnPauseEnabledState } from "../player/pauseUiControl";
+import {
+    isShowUiOnPauseEnabled,
+    setShowUiOnPauseEnabledState,
+    syncShowUiOnPauseSettingsUI,
+} from "../player/pauseUiControl";
 
 const ROW_ATTR = "data-enhanced-pause-ui-row";
+const TOGGLE_ATTR = "data-enhanced-pause-ui-toggle";
 const SWITCH_ID = "nativeShowUiOnPauseToggle";
+const PAUSE_UI_TOOLTIP =
+    "Keep the back button, title bar, and player controls visible when paused. Turn off to hide all UI on pause (hover over the player to reveal, move cursor away to hide).";
 
 let syncTimer: number | null = null;
 
 function findPlayerControlsAnchor(): HTMLElement | null {
-    const page = document.querySelector<HTMLElement>(SELECTORS.SETTINGS_PAGE);
-    if (!page) return null;
-    return (
-        page.querySelector<HTMLElement>('[data-row="loadingStats"]') ??
-        page.querySelector<HTMLElement>('[data-row="clock"]')
-    );
+    const pages = Array.from(document.querySelectorAll<HTMLElement>(SELECTORS.SETTINGS_PAGE));
+    // Prefer the active/topmost stacked route container
+    for (let i = pages.length - 1; i >= 0; i--) {
+        const page = pages[i];
+        const hit =
+            page.querySelector<HTMLElement>('[data-row="loadingStats"]') ??
+            page.querySelector<HTMLElement>('[data-row="clock"]');
+        if (hit) return hit;
+    }
+    return null;
 }
 
 function classListWithout(el: Element | null | undefined, prefixes: readonly string[]): string {
@@ -35,12 +46,28 @@ function runSyncNativePlayerPauseUiRow(): void {
     const anchor = findPlayerControlsAnchor();
     if (!anchor || !anchor.parentElement) return;
 
-    const existing = anchor.parentElement.querySelector<HTMLElement>(`[${ROW_ATTR}]`);
+    // Remove any duplicate or orphaned rows outside the active anchor container
+    const allRows = Array.from(document.querySelectorAll<HTMLElement>(`[${ROW_ATTR}]`));
+    let existing: HTMLElement | null = null;
+    for (const row of allRows) {
+        if (row.parentElement === anchor.parentElement && !existing) {
+            existing = row;
+        } else {
+            row.remove();
+        }
+    }
+
     if (existing) {
         if (existing.previousElementSibling !== anchor) {
             anchor.after(existing);
         }
-        applySwitchVisual(existing.querySelector<HTMLElement>('[role="switch"]'));
+        const sw = existing.querySelector<HTMLElement>('[role="switch"]');
+        if (sw) {
+            sw.id = SWITCH_ID;
+            sw.setAttribute(TOGGLE_ATTR, "true");
+            applySwitchVisual(sw);
+        }
+        syncShowUiOnPauseSettingsUI();
         return;
     }
 
@@ -54,6 +81,7 @@ function runSyncNativePlayerPauseUiRow(): void {
     const row = document.createElement("div");
     row.setAttribute(ROW_ATTR, "true");
     row.setAttribute("data-row", "show-ui-on-pause");
+    row.title = PAUSE_UI_TOOLTIP;
     row.className = classListWithout(anchor, ["hit-"]);
 
     const heading = document.createElement("div");
@@ -73,9 +101,11 @@ function runSyncNativePlayerPauseUiRow(): void {
 
     const switchEl = document.createElement("div");
     switchEl.id = SWITCH_ID;
+    switchEl.setAttribute(TOGGLE_ATTR, "true");
     switchEl.setAttribute("tabindex", "0");
     switchEl.setAttribute("role", "switch");
     switchEl.setAttribute("aria-label", "Show UI on Pause");
+    switchEl.title = PAUSE_UI_TOOLTIP;
     switchEl.className = sampleSwitch
         ? Array.from(sampleSwitch.classList).filter((c) => c !== "checked").join(" ")
         : "enhanced-toggle";
@@ -88,7 +118,6 @@ function runSyncNativePlayerPauseUiRow(): void {
         e.preventDefault();
         e.stopPropagation();
         setShowUiOnPauseEnabledState(!isShowUiOnPauseEnabled());
-        applySwitchVisual(switchEl);
     };
 
     switchEl.addEventListener("click", toggleNow);
@@ -103,6 +132,7 @@ function runSyncNativePlayerPauseUiRow(): void {
     row.appendChild(heading);
     row.appendChild(control);
     anchor.after(row);
+    syncShowUiOnPauseSettingsUI();
 }
 
 export function syncNativePlayerPauseUiRow(): void {

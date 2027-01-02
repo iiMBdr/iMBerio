@@ -1,10 +1,10 @@
 /**
  * @name Ambient Glow
  * @description Replaces top and bottom aspect-ratio and letterboxed black bars with a clear, real-time GPU ambient extension flowing seamlessly from the active video frame.
- * @version 1.4.0
+ * @version 1.4.1
  * @author iiMBdr
  * @default false
- * @changelog Updated default balance to Intensity 100%, Blur 0%, Vibrance 100%, Smoothness 0%, and added a zero-blink symmetric top/bottom hardcoded-matte detector so 16:9 letterboxed releases (like 2.39:1 shows encoded inside 1920x1080) glow reliably without blinking on dark scenes or touching side bars.
+ * @changelog Fixed Subtitle-safe blend mode, eliminated 60fps paused GPU stalls, synced paused aspect/HTML5 state, fixed slider drag leaks and custom preset persistence.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js
  */
 
@@ -79,9 +79,13 @@
     let lastStatsSyncAt = 0;
     let statsInFlight = false;
     let snapNextFrame = true;
+    let hasSampledFrame = false;
     let popoverOpen = false;
     let isDraggingSlider = false;
+    let activeDragCleanup = null;
     let suppressOnSavedUntil = 0;
+    let lastBridgePreset = prefs.preset;
+    let settingsSavedUnsub = null;
     let sliderPreviewRaf = 0;
     let osdTimer = null;
     let domObserver = null;
@@ -100,6 +104,7 @@
     let lastMediaPath = "";
     const mpvUnsubs = [];
     const playerUnsubs = [];
+    let boundHtml5Video = null;
 
     // Smooth top/bottom letterbox fraction [0..0.34] — left/right are ALWAYS 0
     let curBarTB = 0;
@@ -110,6 +115,8 @@
 
     // Zero-blink hardcoded-matte detector state (used ONLY when container aspect ratio is 16:9 / mathBarTB === 0)
     let lastMatteProbeAt = 0;
+    let pausedProbeNonce = 0;
+    let lastProbedPausedKey = "";
     let matteLockedBar = 0;
     let matteCandidateBar = 0;
     let matteCandidateHits = 0;
@@ -251,6 +258,17 @@
         } catch {}
     }
 
+    function savePresetToBridge() {
+        try {
+            const bridge = getScopedSettingsBridge();
+            if (bridge && (prefs.preset === "custom" || PRESETS[prefs.preset])) {
+                suppressOnSavedUntil = Date.now() + 900;
+                lastBridgePreset = prefs.preset;
+                Promise.resolve(bridge.save("preset", prefs.preset)).catch(() => {});
+            }
+        } catch {}
+    }
+
     function savePrefs(syncSettingsBridge = false) {
         savePrefsLocalOnly();
         if (!syncSettingsBridge) return;
@@ -258,7 +276,8 @@
             const bridge = getScopedSettingsBridge();
             if (bridge) {
                 suppressOnSavedUntil = Date.now() + 900;
-                if (prefs.preset && PRESETS[prefs.preset]) {
+                if (prefs.preset === "custom" || (prefs.preset && PRESETS[prefs.preset])) {
+                    lastBridgePreset = prefs.preset;
                     Promise.resolve(bridge.save("preset", prefs.preset)).catch(() => {});
                 }
                 Promise.resolve(bridge.save("subtitleSafe", Boolean(prefs.subtitleSafe))).catch(() => {});
@@ -283,6 +302,8 @@
 
     function resetMatteDetectorState() {
         lastMatteProbeAt = 0;
+        pausedProbeNonce++;
+        lastProbedPausedKey = "";
         matteLockedBar = 0;
         matteCandidateBar = 0;
         matteCandidateHits = 0;
@@ -301,6 +322,7 @@
         mpvOutH = 0;
         lastStatsSyncAt = 0;
         snapNextFrame = true;
+        hasSampledFrame = false;
         resetMatteDetectorState();
     }
 
@@ -608,8 +630,8 @@
 
     function applyBlendStyle(canvas) {
         const mode = prefs.subtitleSafe
-            ? prefs.blendMode === "screen" ? "screen" : "lighten"
-            : prefs.blendMode || "normal";
+            ? (prefs.blendMode === "screen" ? "screen" : "lighten")
+            : "normal";
         if (canvas.style.mixBlendMode !== mode) {
             canvas.style.mixBlendMode = mode;
         }
@@ -695,6 +717,7 @@
 
         statsInFlight = true;
         lastStatsSyncAt = now;
+        let shouldTriggerRender = false;
         try {
             const stats = await api.shell.getPlaybackStats();
             if (!alive || !stats || typeof stats !== "object") return;
@@ -702,17 +725,25 @@
             if (p && lastMediaPath && p !== lastMediaPath) {
                 resetMatteDetectorState();
                 snapNextFrame = true;
+                shouldTriggerRender = true;
             }
             if (p) lastMediaPath = p;
 
             const dw = Number(stats.dwidth || stats.width || 0);
             const dh = Number(stats.dheight || stats.height || 0);
             if (dw > 0 && dh > 0) {
-                mpvVidAspect = dw / dh;
+                const nextAspect = dw / dh;
+                if (Math.abs(nextAspect - mpvVidAspect) > 0.001) {
+                    shouldTriggerRender = true;
+                }
+                mpvVidAspect = nextAspect;
             }
             const ow = Number(stats.outputWidth || 0);
             const oh = Number(stats.outputHeight || 0);
             if (ow > 0 && oh > 0) {
+                if (ow !== mpvOutW || oh !== mpvOutH) {
+                    shouldTriggerRender = true;
+                }
                 mpvOutW = ow;
                 mpvOutH = oh;
             }
@@ -720,6 +751,12 @@
             // Ignore transient IPC errors
         } finally {
             statsInFlight = false;
+        }
+
+        if (alive && prefs.enabled && isPlayerRoute() && shouldTriggerRender) {
+            snapNextFrame = true;
+            renderSingleSnapshot();
+            if (!isPaused) ensureLoopRunning();
         }
     }
 
@@ -803,16 +840,33 @@
         return { peak, activeCols };
     }
 
+    function getPausedFrameKey(source) {
+        if (source.kind === "html5") {
+            const t = Number.isFinite(source.el.currentTime) ? Math.round(source.el.currentTime * 100) : 0;
+            return `html5:${source.w}x${source.h}:${t}:${pausedProbeNonce}`;
+        }
+        return `mpv:${source.w}x${source.h}:${lastMediaPath}:${pausedProbeNonce}`;
+    }
+
     function probeHardcodedTopBottomMatte(source, now, forceImmediate) {
         if (!probeCtx) return matteLockedBar;
-        const interval =
-            matteShrinkHits > 0
-                ? 110
-                : matteLockedBar > 0 || seenFullFrameProof
-                    ? MATTE_PROBE_LOCKED_MS
-                    : MATTE_PROBE_FAST_MS;
-        if (!forceImmediate && lastMatteProbeAt > 0 && now - lastMatteProbeAt < interval) {
-            return matteLockedBar;
+        if (isPaused) {
+            const pausedKey = getPausedFrameKey(source);
+            if (pausedKey === lastProbedPausedKey) {
+                return matteLockedBar;
+            }
+            lastProbedPausedKey = pausedKey;
+        } else {
+            lastProbedPausedKey = "";
+            const interval =
+                matteShrinkHits > 0
+                    ? 110
+                    : matteLockedBar > 0 || seenFullFrameProof
+                        ? MATTE_PROBE_LOCKED_MS
+                        : MATTE_PROBE_FAST_MS;
+            if (!forceImmediate && lastMatteProbeAt > 0 && now - lastMatteProbeAt < interval) {
+                return matteLockedBar;
+            }
         }
         lastMatteProbeAt = now;
 
@@ -961,7 +1015,7 @@
         // 6. Lock or smoothly refine without ever blinking
         if (matteLockedBar === 0) {
             const razorSharpPaused =
-                forceImmediate &&
+                (forceImmediate || isPaused) &&
                 !seenFullFrameProof &&
                 symDiff <= 0.015 &&
                 topMatteMax <= 5 &&
@@ -975,6 +1029,11 @@
                 matteLockedBar = symFrac;
                 matteCandidateHits = 0;
                 snapNextFrame = true;
+                return matteLockedBar;
+            }
+
+            // Never accumulate multi-frame candidate hits on a frozen paused frame
+            if (isPaused) {
                 return matteLockedBar;
             }
 
@@ -993,7 +1052,7 @@
         } else if (Math.abs(symFrac - matteLockedBar) <= 0.015) {
             matteLockedBar = matteLockedBar * 0.85 + symFrac * 0.15;
             matteGrowHits = 0;
-        } else if (symFrac > matteLockedBar + 0.015) {
+        } else if (!isPaused && symFrac > matteLockedBar + 0.015) {
             if (matteGrowHits > 0 && Math.abs(symFrac - matteGrowCandidate) <= 0.015) {
                 matteGrowHits++;
             } else {
@@ -1028,16 +1087,23 @@
         }
     }
 
-    function renderAmbientFrame(now, forceSnap) {
+    function renderAmbientFrame(now, forceSnap, options) {
         if (!alive || !prefs.enabled || !isPlayerRoute()) {
             hideDisplayCanvas();
             return;
         }
 
+        const recompositeOnly = Boolean(options && options.recompositeOnly);
         const source = resolveVideoSource();
         if (!source) {
             hideDisplayCanvas();
             return;
+        }
+
+        if (source.kind === "html5") {
+            attachHtml5VideoListeners(source.el);
+        } else if (boundHtml5Video) {
+            detachHtml5VideoListeners();
         }
 
         if (activeSourceKind !== source.kind) {
@@ -1045,20 +1111,22 @@
             resetBarState();
         }
 
-        if (source.kind === "mpv" && (mpvVidAspect <= 0.2 || now - lastStatsSyncAt >= STATS_SYNC_INTERVAL_MS)) {
-            void syncMpvPlaybackAspect(mpvVidAspect <= 0.2);
-        }
+        if (!recompositeOnly) {
+            if (source.kind === "mpv" && (mpvVidAspect <= 0.2 || now - lastStatsSyncAt >= STATS_SYNC_INTERVAL_MS)) {
+                void syncMpvPlaybackAspect(mpvVidAspect <= 0.2);
+            }
 
-        const mathBarTB = computeExactTopBottomBar(source);
-        let targetBarTB = mathBarTB;
-        if (mathBarTB > 0.006) {
-            if (matteLockedBar > 0) resetMatteDetectorState();
-        } else {
-            targetBarTB = probeHardcodedTopBottomMatte(source, now, forceSnap || isPaused);
-        }
+            const mathBarTB = computeExactTopBottomBar(source);
+            let targetBarTB = mathBarTB;
+            if (mathBarTB > 0.006) {
+                if (matteLockedBar > 0) resetMatteDetectorState();
+            } else {
+                targetBarTB = probeHardcodedTopBottomMatte(source, now, forceSnap);
+            }
 
-        const barLerp = forceSnap || snapNextFrame ? 1 : 0.22;
-        curBarTB += (targetBarTB - curBarTB) * barLerp;
+            const barLerp = forceSnap || snapNextFrame ? 1 : 0.22;
+            curBarTB += (targetBarTB - curBarTB) * barLerp;
+        }
 
         const hasLetterbox = curBarTB > 0.006;
         const shouldShow = hasLetterbox || prefs.edgeAuraOnFullFrame;
@@ -1070,8 +1138,11 @@
             return;
         }
 
-        const okSample = sampleSourceIntoBuffer(source, curBarTB);
-        if (!okSample) return;
+        if (!recompositeOnly || !hasSampledFrame) {
+            const okSample = sampleSourceIntoBuffer(source, curBarTB);
+            if (!okSample) return;
+            hasSampledFrame = true;
+        }
 
         const canvas = ensureDisplayCanvas(source);
         if (!canvas || !displayCtx || !rawGlowCtx || !smoothCtx || !padCtx || !nearBlurCtx || !farBlurCtx || !farMaskCtx) {
@@ -1243,9 +1314,9 @@
         }
     }
 
-    function renderSingleSnapshot() {
+    function renderSingleSnapshot(options) {
         if (!alive || !prefs.enabled || !isPlayerRoute()) return;
-        renderAmbientFrame(performance.now(), true);
+        renderAmbientFrame(performance.now(), true, options);
     }
 
     function tick(now) {
@@ -1262,7 +1333,6 @@
 
         if (
             isPaused &&
-            matteCandidateHits === 0 &&
             Math.abs(visibilityAlpha - (visibilityAlpha > 0.5 ? 1 : 0)) < 0.02
         ) {
             return;
@@ -1294,17 +1364,27 @@
         }
     }
 
+    function abortActiveSliderDrag() {
+        if (typeof activeDragCleanup === "function") {
+            const fn = activeDragCleanup;
+            activeDragCleanup = null;
+            try { fn(); } catch {}
+        }
+        isDraggingSlider = false;
+    }
+
     function scheduleSliderPreview() {
         if (!alive || sliderPreviewRaf) return;
         sliderPreviewRaf = requestAnimationFrame(() => {
             sliderPreviewRaf = 0;
             if (prefs.enabled && isPlayerRoute()) {
-                renderSingleSnapshot();
+                renderSingleSnapshot({ recompositeOnly: true });
             }
         });
     }
 
     function closePopover() {
+        abortActiveSliderDrag();
         popoverOpen = false;
         const pop = document.getElementById(POPOVER_ID);
         if (pop) pop.style.display = "none";
@@ -1347,6 +1427,7 @@
     }
 
     function renderPopover() {
+        abortActiveSliderDrag();
         let pop = document.getElementById(POPOVER_ID);
         if (!pop) {
             ensureStyles();
@@ -1464,14 +1545,7 @@
             let activePointerId = null;
             let dragging = false;
 
-            const onWindowMove = (ev) => {
-                if (!dragging) return;
-                ev.preventDefault();
-                ev.stopPropagation();
-                updateFromClientX(ev.clientX);
-            };
-            const onWindowUp = (ev) => {
-                if (!dragging) return;
+            const detachDragListeners = () => {
                 dragging = false;
                 isDraggingSlider = false;
                 sliderEl.classList.remove("is-dragging");
@@ -1480,22 +1554,38 @@
                     activePointerId = null;
                 }
                 window.removeEventListener("pointermove", onWindowMove, true);
-                window.removeEventListener("mousemove", onWindowMove, true);
                 window.removeEventListener("pointerup", onWindowUp, true);
-                window.removeEventListener("mouseup", onWindowUp, true);
                 window.removeEventListener("pointercancel", onWindowUp, true);
                 window.removeEventListener("blur", onWindowUp);
+                if (activeDragCleanup === detachDragListeners) {
+                    activeDragCleanup = null;
+                }
+            };
+
+            const onWindowMove = (ev) => {
+                if (!dragging) return;
+                if (activePointerId !== null && typeof ev.pointerId === "number" && ev.pointerId !== activePointerId) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                updateFromClientX(ev.clientX);
+            };
+            const onWindowUp = (ev) => {
+                if (!dragging) return;
+                if (ev && activePointerId !== null && typeof ev.pointerId === "number" && ev.pointerId !== activePointerId) return;
+                detachDragListeners();
                 if (ev && typeof ev.clientX === "number") updateFromClientX(ev.clientX);
                 savePrefsLocalOnly();
+                savePresetToBridge();
             };
 
             const startDrag = (ev) => {
                 if (ev.button !== undefined && ev.button !== 0) return;
                 ev.preventDefault();
                 ev.stopPropagation();
-                if (dragging) return;
+                abortActiveSliderDrag();
                 dragging = true;
                 isDraggingSlider = true;
+                activeDragCleanup = detachDragListeners;
                 sliderEl.classList.add("is-dragging");
                 if (typeof ev.pointerId === "number") {
                     activePointerId = ev.pointerId;
@@ -1503,25 +1593,24 @@
                 }
                 updateFromClientX(ev.clientX);
                 window.addEventListener("pointermove", onWindowMove, true);
-                window.addEventListener("mousemove", onWindowMove, true);
                 window.addEventListener("pointerup", onWindowUp, true);
-                window.addEventListener("mouseup", onWindowUp, true);
                 window.addEventListener("pointercancel", onWindowUp, true);
                 window.addEventListener("blur", onWindowUp);
             };
 
             sliderEl.addEventListener("pointerdown", startDrag);
-            sliderEl.addEventListener("mousedown", startDrag);
             sliderEl.addEventListener("keydown", (e) => {
                 const cur = Math.round((prefs[key] || 0) * 100);
                 if (e.key === "ArrowRight" || e.key === "ArrowUp") {
                     e.preventDefault();
                     applySliderVal(cur + step);
                     savePrefsLocalOnly();
+                    savePresetToBridge();
                 } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
                     e.preventDefault();
                     applySliderVal(cur - step);
                     savePrefsLocalOnly();
+                    savePresetToBridge();
                 }
             });
         });
@@ -1572,6 +1661,7 @@
                 children.find(
                     (el) =>
                         el.id !== "stremiosync-dock" &&
+                        !el.hasAttribute("data-stremiosync-dock") &&
                         typeof el.className === "string" &&
                         el.className.includes("control-bar-button-") &&
                         !/disabled/i.test(el.className)
@@ -1579,6 +1669,7 @@
                 children.find(
                     (el) =>
                         el.id !== "stremiosync-dock" &&
+                        !el.hasAttribute("data-stremiosync-dock") &&
                         typeof el.className === "string" &&
                         el.className.includes("control-bar-button-")
                 );
@@ -1632,13 +1723,19 @@
     function scheduleButtonSync() {
         if (!alive || btnSyncRaf) return;
         const existingBtn = document.getElementById(BTN_ID);
-        if (existingBtn && existingBtn.isConnected && (!prefs.enabled || rafId || isPaused)) {
+        if (existingBtn && existingBtn.isConnected && (!prefs.enabled || rafId || (isPaused && hasSampledFrame))) {
             return;
         }
         btnSyncRaf = requestAnimationFrame(() => {
             btnSyncRaf = 0;
             ensurePlayerButton();
-            if (isPlayerRoute() && prefs.enabled && !isPaused) ensureLoopRunning();
+            if (isPlayerRoute() && prefs.enabled) {
+                if (isPaused) {
+                    if (!hasSampledFrame) renderSingleSnapshot();
+                } else {
+                    ensureLoopRunning();
+                }
+            }
         });
     }
 
@@ -1654,12 +1751,13 @@
                         type: "select",
                         label: "Glow Style Preset",
                         description: "Controls clarity vs softness of the top & bottom aspect-ratio glow.",
-                        defaultValue: prefs.preset === "custom" ? "clear" : prefs.preset,
+                        defaultValue: prefs.preset === "custom" ? "custom" : prefs.preset,
                         options: [
                             { label: "Clear (100% / 0% / 100% / 0% Default)", value: "clear" },
                             { label: "Cinema (Balanced Extension)", value: "cinema" },
                             { label: "Vivid (Rich Extension)", value: "vivid" },
                             { label: "Dreamy (Soft Diffused Glow)", value: "dreamy" },
+                            { label: "Custom (Slider Values)", value: "custom" },
                         ],
                     },
                     {
@@ -1691,13 +1789,29 @@
                         defaultValue: prefs.shortcutEnabled,
                     },
                 ])
-            ).catch(() => {});
+            ).then(async () => {
+                if (!alive) return;
+                try {
+                    const currentBridgePreset = await bridge.get("preset");
+                    if (typeof currentBridgePreset === "string") {
+                        lastBridgePreset = currentBridgePreset;
+                    }
+                    if (prefs.preset === "custom" && currentBridgePreset !== "custom") {
+                        savePresetToBridge();
+                    }
+                } catch {}
+            }).catch(() => {});
 
-            bridge.onSaved(async () => {
+            const unsubSaved = bridge.onSaved(async () => {
                 if (!alive || isDraggingSlider || Date.now() < suppressOnSavedUntil) return;
                 try {
                     const presetVal = await bridge.get("preset");
-                    if (typeof presetVal === "string" && PRESETS[presetVal] && presetVal !== prefs.preset) {
+                    if (
+                        typeof presetVal === "string" &&
+                        PRESETS[presetVal] &&
+                        presetVal !== prefs.preset &&
+                        presetVal !== lastBridgePreset
+                    ) {
                         const p = PRESETS[presetVal];
                         prefs.preset = presetVal;
                         prefs.intensity = p.intensity;
@@ -1705,6 +1819,9 @@
                         prefs.vibrance = p.vibrance;
                         prefs.smoothness = p.smoothness;
                         prefs.falloff = p.falloff;
+                    }
+                    if (typeof presetVal === "string") {
+                        lastBridgePreset = presetVal;
                     }
                     for (const key of ["subtitleSafe", "edgeAuraOnFullFrame", "showPlayerButton", "shortcutEnabled"]) {
                         const val = await bridge.get(key);
@@ -1718,7 +1835,93 @@
                     if (prefs.enabled) renderSingleSnapshot();
                 } catch {}
             });
+            if (typeof unsubSaved === "function") {
+                settingsSavedUnsub = unsubSaved;
+            }
         } catch {}
+    }
+
+    // -------------------- HTML5 Fallback Video Event Hooks --------------------
+    function onHtml5Play() {
+        if (!alive) return;
+        isPaused = false;
+        lastProbedPausedKey = "";
+        ensureLoopRunning();
+    }
+
+    function onHtml5Pause() {
+        if (!alive) return;
+        isPaused = true;
+        pausedProbeNonce++;
+        lastProbedPausedKey = "";
+        renderSingleSnapshot();
+    }
+
+    function onHtml5Seeked() {
+        if (!alive) return;
+        pausedProbeNonce++;
+        lastProbedPausedKey = "";
+        snapNextFrame = true;
+        renderSingleSnapshot();
+        if (!isPaused) ensureLoopRunning();
+    }
+
+    function onHtml5LoadedData() {
+        if (!alive) return;
+        if (boundHtml5Video) isPaused = Boolean(boundHtml5Video.paused);
+        pausedProbeNonce++;
+        lastProbedPausedKey = "";
+        snapNextFrame = true;
+        renderSingleSnapshot();
+        if (!isPaused) ensureLoopRunning();
+    }
+
+    function onHtml5Ended() {
+        if (!alive) return;
+        isPaused = true;
+        subActive = false;
+        resetBarState();
+        hideDisplayCanvas();
+        stopLoop();
+    }
+
+    function detachHtml5VideoListeners() {
+        if (!boundHtml5Video) return;
+        boundHtml5Video.removeEventListener("play", onHtml5Play);
+        boundHtml5Video.removeEventListener("pause", onHtml5Pause);
+        boundHtml5Video.removeEventListener("seeked", onHtml5Seeked);
+        boundHtml5Video.removeEventListener("loadeddata", onHtml5LoadedData);
+        boundHtml5Video.removeEventListener("ended", onHtml5Ended);
+        boundHtml5Video = null;
+    }
+
+    function attachHtml5VideoListeners(videoEl) {
+        if (boundHtml5Video === videoEl) return;
+        detachHtml5VideoListeners();
+        if (!(videoEl instanceof HTMLVideoElement)) return;
+        boundHtml5Video = videoEl;
+        isPaused = Boolean(videoEl.paused);
+        videoEl.addEventListener("play", onHtml5Play);
+        videoEl.addEventListener("pause", onHtml5Pause);
+        videoEl.addEventListener("seeked", onHtml5Seeked);
+        videoEl.addEventListener("loadeddata", onHtml5LoadedData);
+        videoEl.addEventListener("ended", onHtml5Ended);
+    }
+
+    function syncInitialPausedState() {
+        try {
+            const api = typeof StremioEnhancedAPI !== "undefined" ? StremioEnhancedAPI : window.StremioEnhancedAPI;
+            const st = api?.player?.getState?.();
+            if (st && typeof st.paused === "boolean") {
+                isPaused = st.paused;
+                return;
+            }
+        } catch {}
+        const src = resolveVideoSource();
+        if (src && src.kind === "html5") {
+            attachHtml5VideoListeners(src.el);
+            isPaused = Boolean(src.el.paused);
+        }
     }
 
     // -------------------- MPV & Player Event Hooks --------------------
@@ -1781,19 +1984,26 @@
                 playerUnsubs.push(
                     api.player.on("play", () => {
                         isPaused = false;
+                        lastProbedPausedKey = "";
                         void syncMpvPlaybackAspect(true);
                         ensureLoopRunning();
                     }),
                     api.player.on("pause", () => {
                         isPaused = true;
+                        pausedProbeNonce++;
+                        lastProbedPausedKey = "";
                         renderSingleSnapshot();
                     }),
                     api.player.on("seeked", () => {
+                        pausedProbeNonce++;
+                        lastProbedPausedKey = "";
                         snapNextFrame = true;
                         renderSingleSnapshot();
-                        ensureLoopRunning();
+                        if (!isPaused) ensureLoopRunning();
                     }),
                     api.player.on("trackchange", () => {
+                        pausedProbeNonce++;
+                        lastProbedPausedKey = "";
                         void syncMpvPlaybackAspect(true);
                     }),
                     api.player.on("ended", () => {
@@ -1814,13 +2024,19 @@
         if (!isPlayerRoute()) {
             stopLoop();
             hideDisplayCanvas();
+            detachHtml5VideoListeners();
             resetBarState();
             document.getElementById(BTN_ID)?.remove();
         } else {
             resetBarState();
+            syncInitialPausedState();
             ensurePlayerButton();
             void syncMpvPlaybackAspect(true);
-            ensureLoopRunning();
+            if (isPaused) {
+                renderSingleSnapshot();
+            } else {
+                ensureLoopRunning();
+            }
         }
     }
 
@@ -1884,7 +2100,14 @@
     function cleanup() {
         if (!alive) return;
         alive = false;
+        abortActiveSliderDrag();
         stopLoop();
+        detachHtml5VideoListeners();
+        document.removeEventListener("DOMContentLoaded", init);
+        if (typeof settingsSavedUnsub === "function") {
+            try { settingsSavedUnsub(); } catch {}
+            settingsSavedUnsub = null;
+        }
         if (btnSyncRaf) {
             cancelAnimationFrame(btnSyncRaf);
             btnSyncRaf = 0;
@@ -1924,9 +2147,11 @@
         document.getElementById(STYLE_ID)?.remove();
         displayCanvas = null;
         displayCtx = null;
+        hasSampledFrame = false;
     }
 
     function init() {
+        if (!alive) return;
         if (!document.body) {
             document.addEventListener("DOMContentLoaded", init, { once: true });
             return;
@@ -1949,9 +2174,14 @@
         document.addEventListener("keydown", onDocumentKeyDown, true);
 
         if (isPlayerRoute()) {
+            syncInitialPausedState();
             ensurePlayerButton();
             void syncMpvPlaybackAspect(true);
-            ensureLoopRunning();
+            if (isPaused) {
+                renderSingleSnapshot();
+            } else {
+                ensureLoopRunning();
+            }
         }
     }
 

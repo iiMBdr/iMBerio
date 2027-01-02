@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "fs";
 import { basename, join } from "path";
-import { BUILD_META, CHANNEL, FILE_EXTENSIONS } from "../../../constants";
+import { BUILD_META, CHANNEL, FILE_EXTENSIONS, STORAGE_KEYS } from "../../../constants";
 import Properties from "../../../core/Properties";
 import Updater from "../../../core/Updater";
 import ExtractMetaData from "../../../utils/ExtractMetaData";
@@ -202,6 +202,14 @@ function upsertNotif(item: NotifItem): boolean {
     return true;
 }
 
+function isAutoUpdateCheckEnabled(): boolean {
+    try {
+        return localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) !== "false";
+    } catch {
+        return true;
+    }
+}
+
 function getUnreadCount(): number {
     return feed.reduce((acc, item) => acc + (item.unread ? 1 : 0), 0);
 }
@@ -211,7 +219,8 @@ function injectBellStyles(): void {
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-        #${BELL_WRAP_ID} {
+        .imberio-bell-wrap,
+        [data-imberio-bell-wrap="1"] {
             position: relative;
             display: inline-flex;
             align-items: center;
@@ -278,7 +287,7 @@ function findStreakNode(anchor: HTMLElement): HTMLElement | null {
     if (byId && byId.parentElement === anchor) return byId;
     for (let i = 0; i < anchor.children.length; i++) {
         const child = anchor.children[i] as HTMLElement;
-        if (child.id === BELL_WRAP_ID) continue;
+        if (child.getAttribute("data-imberio-bell-wrap") === "1" || child.id === BELL_WRAP_ID) continue;
         if (child.querySelector('[id*="streak" i], [class*="streak" i], [data-tvt-streak]')) {
             return child;
         }
@@ -287,7 +296,13 @@ function findStreakNode(anchor: HTMLElement): HTMLElement | null {
 }
 
 function hasActiveNotifications(): boolean {
-    return feed.length > 0 && getUnreadCount() > 0;
+    return feed.length > 0;
+}
+
+function forceDismissPopover(): void {
+    popoverOpen = false;
+    removeEscLayer("notifications-popover");
+    document.getElementById(POPOVER_HOST_ID)?.remove();
 }
 
 function removeAllBellWraps(): void {
@@ -296,10 +311,7 @@ function removeAllBellWraps(): void {
 
 function mountBellButton(): void {
     if (!hasActiveNotifications()) {
-        if (popoverOpen) {
-            popoverOpen = false;
-            document.getElementById(POPOVER_HOST_ID)?.remove();
-        }
+        forceDismissPopover();
         removeAllBellWraps();
         return;
     }
@@ -308,16 +320,19 @@ function mountBellButton(): void {
     const anchors = findAllNavbarAnchors();
     if (anchors.length === 0) return;
 
+    const visibleAnchor = findVisibleNavbarAnchor() || anchors[0];
+
     for (const anchor of anchors) {
         let wrap = anchor.querySelector<HTMLElement>(`:scope > [data-imberio-bell-wrap="1"]`);
         if (!wrap) {
             wrap = document.createElement("div");
-            wrap.id = BELL_WRAP_ID;
+            wrap.className = "imberio-bell-wrap";
             wrap.setAttribute("data-imberio-bell-wrap", "1");
+            wrap.setAttribute("data-imberio-bell", "wrap");
             wrap.innerHTML = `
-                <button type="button" class="imberio-bell-btn" id="imberio-bell-btn" aria-label="Notifications">
+                <button type="button" class="imberio-bell-btn" data-imberio-bell="btn" aria-label="Notifications">
                     ${ICON_BELL}
-                    <span class="imberio-bell-dot" id="imberio-bell-dot"></span>
+                    <span class="imberio-bell-dot" data-imberio-bell="dot"></span>
                 </button>
             `;
             const btn = wrap.querySelector<HTMLButtonElement>(".imberio-bell-btn");
@@ -343,6 +358,12 @@ function mountBellButton(): void {
                 anchor.insertBefore(wrap, streakEl);
             }
         }
+        // Keep a single unique global ID only on the active visible navbar wrap (no duplicate IDs across stacked routes)
+        if (anchor === visibleAnchor) {
+            wrap.id = BELL_WRAP_ID;
+        } else if (wrap.id === BELL_WRAP_ID) {
+            wrap.removeAttribute("id");
+        }
     }
 
     syncBellBadge();
@@ -350,10 +371,7 @@ function mountBellButton(): void {
 
 function syncBellBadge(): void {
     if (!hasActiveNotifications()) {
-        if (popoverOpen) {
-            popoverOpen = false;
-            document.getElementById(POPOVER_HOST_ID)?.remove();
-        }
+        forceDismissPopover();
         removeAllBellWraps();
         return;
     }
@@ -378,11 +396,9 @@ function syncBellBadge(): void {
 }
 
 function closePopover(): void {
-    if (!popoverOpen) return;
-    popoverOpen = false;
-    removeEscLayer("notifications-popover");
-    document.getElementById(POPOVER_HOST_ID)?.remove();
-    syncBellBadge();
+    const wasOpen = popoverOpen;
+    forceDismissPopover();
+    if (wasOpen) syncBellBadge();
 }
 
 function togglePopover(): void {
@@ -398,20 +414,32 @@ function togglePopover(): void {
         });
         renderPopover();
         syncBellBadge();
-        void pollRealtimeNotifications(false);
+        if (isAutoUpdateCheckEnabled()) {
+            void pollRealtimeNotifications(false);
+        }
     }
 }
 
-function markAllRead(): void {
+function markAllReadOrClear(): void {
     if (!feed.length) return;
+    if (getUnreadCount() > 0) {
+        for (const item of feed) {
+            item.unread = false;
+        }
+        saveFeed();
+        syncBellBadge();
+        if (popoverOpen) renderPopover();
+        return;
+    }
+    // Everything is already read: clear history & dismiss bell cleanly
     for (const item of feed) {
         dismissedIds.add(item.id);
     }
     feed = [];
     saveDismissed();
     saveFeed();
+    closePopover();
     syncBellBadge();
-    if (popoverOpen) renderPopover();
 }
 
 function openPluginFromNotif(itemId: string): void {
@@ -420,23 +448,47 @@ function openPluginFromNotif(itemId: string): void {
     saveDismissed();
     saveFeed();
     closePopover();
+    syncBellBadge();
     location.hash = "#/settings/enhanced/plugins";
+}
+
+function openUpdateFromNotif(itemId: string): void {
+    const item = feed.find((x): x is UpdateNotifItem => x.tab === "updates" && x.id === itemId);
+    if (!item) return;
+    item.unread = false;
+    saveFeed();
+    closePopover();
+    syncBellBadge();
+    location.hash = item.kind === "app" ? "#/settings/enhanced/updates" : "#/settings/enhanced/plugins";
+}
+
+function isUsableAnchorRect(rect: DOMRect): boolean {
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0;
 }
 
 function positionPopover(panelEl: HTMLElement): void {
     const visibleAnchor = findVisibleNavbarAnchor();
-    const btn =
-        visibleAnchor?.querySelector<HTMLElement>(".imberio-bell-btn") ||
-        document.querySelector<HTMLElement>(".imberio-bell-btn");
+    let btn: HTMLElement | null = visibleAnchor?.querySelector<HTMLElement>(".imberio-bell-btn") || null;
+    if (btn && !isUsableAnchorRect(btn.getBoundingClientRect())) {
+        btn = null;
+    }
+    if (!btn) {
+        const allBtns = Array.from(document.querySelectorAll<HTMLElement>(".imberio-bell-btn"));
+        btn = allBtns.find((el) => isUsableAnchorRect(el.getBoundingClientRect())) || null;
+    }
+
     const width = 360;
     let top = 56;
     let left = Math.max(12, window.innerWidth - width - 20);
     if (btn) {
         const rect = btn.getBoundingClientRect();
-        top = Math.round(rect.bottom + 10);
-        left = Math.round(rect.right - width + 24);
-        left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
+        if (isUsableAnchorRect(rect)) {
+            top = Math.round(rect.bottom + 10);
+            left = Math.round(rect.right - width + 24);
+        }
     }
+    top = Math.max(12, Math.min(top, Math.max(12, window.innerHeight - 120)));
+    left = Math.max(12, Math.min(left, Math.max(12, window.innerWidth - width - 12)));
     panelEl.style.top = `${top}px`;
     panelEl.style.left = `${left}px`;
 }
@@ -464,7 +516,7 @@ function renderPopover(): void {
                 ? pluginItems
                       .map(
                           (p) => `
-                        <button type="button" class="item clickable" data-open-plugin="${escapeHtml(p.id)}">
+                        <button type="button" class="item clickable${p.unread ? "" : " is-read"}" data-open-plugin="${escapeHtml(p.id)}">
                             <div class="ico plugin">${ICON_PUZZLE}</div>
                             <div class="meta">
                                 <div class="row-top">
@@ -483,7 +535,7 @@ function renderPopover(): void {
                   .map((u) => {
                       const isApp = u.kind === "app";
                       return `
-                        <div class="item info-only">
+                        <button type="button" class="item clickable${u.unread ? "" : " is-read"}" data-open-update="${escapeHtml(u.id)}">
                             <div class="ico ${isApp ? "app" : "upd"}">${isApp ? "⬆" : "↻"}</div>
                             <div class="meta">
                                 <div class="row-top">
@@ -496,8 +548,9 @@ function renderPopover(): void {
                                 </div>
                                 <div class="ver">v${escapeHtml(u.fromVersion)} → v${escapeHtml(u.toVersion)}</div>
                                 ${u.note ? `<div class="desc">${escapeHtml(u.note)}</div>` : ""}
+                                <div class="cta">${isApp ? "Open Client Updates →" : "Open in Plugins →"}</div>
                             </div>
-                        </div>`;
+                        </button>`;
                   })
                   .join("")
             : `<div class="empty">Everything is up to date.<br><span>App &amp; plugin update alerts appear here in real time.</span></div>`;
@@ -650,6 +703,12 @@ function renderPopover(): void {
             .item.clickable {
                 cursor: pointer;
             }
+            .item.is-read {
+                opacity: 0.76;
+            }
+            .item.is-read:hover {
+                opacity: 1;
+            }
             .item.clickable:hover {
                 background: rgba(255, 255, 255, 0.065);
                 border-color: rgba(167, 139, 250, 0.28);
@@ -777,7 +836,7 @@ function renderPopover(): void {
                     <span class="hd-title">Notifications</span>
                     ${totalUnread > 0 ? `<span class="unread-pill">${totalUnread}</span>` : ""}
                 </div>
-                <button type="button" class="read-all" id="nb-read-all">Read all</button>
+                <button type="button" class="read-all" id="nb-read-all">${totalUnread > 0 ? "Read all" : "Clear"}</button>
             </div>
             <div class="tabs">
                 <button type="button" class="tab ${activeTab === "plugins" ? "active" : ""}" data-tab="plugins">
@@ -799,7 +858,7 @@ function renderPopover(): void {
     shadow.getElementById("nb-read-all")?.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        markAllRead();
+        markAllReadOrClear();
     });
 
     shadow.querySelectorAll<HTMLButtonElement>(".tab").forEach((tabBtn) => {
@@ -822,9 +881,19 @@ function renderPopover(): void {
             if (id) openPluginFromNotif(id);
         });
     });
+
+    shadow.querySelectorAll<HTMLButtonElement>("[data-open-update]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const id = btn.dataset.openUpdate;
+            if (id) openUpdateFromNotif(id);
+        });
+    });
 }
 
 async function pollRealtimeNotifications(respectThrottle: boolean): Promise<void> {
+    if (!isAutoUpdateCheckEnabled()) return;
     if (pollInFlight) return;
     if (respectThrottle && Date.now() - lastPollAt < 25_000) return;
 
@@ -1037,16 +1106,22 @@ export function setupNotificationsBell(): void {
     });
 
     window.addEventListener("focus", () => {
-        void pollRealtimeNotifications(true);
+        if (isAutoUpdateCheckEnabled()) {
+            void pollRealtimeNotifications(true);
+        }
     });
 
     setInterval(() => {
-        void pollRealtimeNotifications(false);
+        if (isAutoUpdateCheckEnabled()) {
+            void pollRealtimeNotifications(false);
+        }
     }, POLL_INTERVAL_MS);
 
     mountBellButton();
     setTimeout(() => {
         mountBellButton();
-        void pollRealtimeNotifications(false);
+        if (isAutoUpdateCheckEnabled()) {
+            void pollRealtimeNotifications(false);
+        }
     }, 1800);
 }

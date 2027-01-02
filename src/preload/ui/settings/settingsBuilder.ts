@@ -20,6 +20,7 @@ import { settingsSearch } from "./settingsSearch";
 import { syncAccountPage } from "./accountEnhancements";
 import { syncInterfaceWindowControls } from "./interfaceEnhancements";
 import { syncNativePlayerPauseUiRow } from "./nativePlayerEnhancements";
+import { syncShowUiOnPauseSettingsUI } from "../player/pauseUiControl";
 
 const logger = getLogger("SettingsBuilder");
 
@@ -585,6 +586,9 @@ export const settingsBuilder = {
             syncAccountPage();
             syncInterfaceWindowControls();
             syncNativePlayerPauseUiRow();
+            if (currentEnhanced === "player" || location.hash.startsWith("#/settings/player")) {
+                syncShowUiOnPauseSettingsUI();
+            }
             return !!match || isContentRoute || isShortcutsRoute || location.hash.startsWith("#/settings/account") || location.hash === "#/settings" || location.hash.startsWith("#/settings/interface") || location.hash.startsWith("#/settings/player");
         };
 
@@ -603,11 +607,22 @@ export const settingsBuilder = {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     addCategory: (title: string, sectionId: string, _icon: string, categoryKey?: string): void => {
         Helpers.waitForElm(`#${sectionId}`).then(() => {
-            logger.info(`Adding category: ${title} to section: ${sectionId}`);
             const section = document.getElementById(sectionId);
             if (!section) return;
-            const sample = document.querySelector(SELECTORS.SETTINGS_GROUP);
             const key = (categoryKey || title).toLowerCase();
+            // Guard against duplicate categories (e.g., repeated settings injections or PopupPanels re-mounts)
+            const existingCategory = Array.from(section.children).find(
+                (el) => el.classList.contains("enhanced-category") && el.getAttribute("data-category") === key
+            );
+            if (existingCategory) {
+                syncListLayoutUI();
+                if (key === "player") {
+                    syncShowUiOnPauseSettingsUI();
+                }
+                return;
+            }
+            logger.info(`Adding category: ${title} to section: ${sectionId}`);
+            const sample = document.querySelector(SELECTORS.SETTINGS_GROUP);
 
             const category = document.createElement("div");
             category.className = joinClasses(classOf(sample), "enhanced-category");
@@ -651,6 +666,9 @@ export const settingsBuilder = {
             }
 
             section.appendChild(category);
+            if (key === "player") {
+                syncShowUiOnPauseSettingsUI();
+            }
             syncListLayoutUI();
         }).catch(err => logger.error(`Failed to add category: ${err}`));
     },

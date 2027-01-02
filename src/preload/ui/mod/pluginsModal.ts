@@ -8,6 +8,8 @@ import { FILE_EXTENSIONS, STORAGE_KEYS } from "../../../constants";
 import { modController } from "./modController";
 import { pushEscLayer, removeEscLayer } from "../escKeyManager";
 import { reloadAppClean, setPendingPluginUpdates } from "./pluginUpdateBadge";
+import { settingsAPI } from "../../api/settings";
+import { openPluginSettingsModal } from "../../../components/plugin-settings-modal/pluginSettingsModal";
 import { getLogger } from "../../../utils/logger";
 import type { ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
 import type { MetaData } from "../../../interfaces/MetaData";
@@ -16,6 +18,7 @@ const logger = getLogger("PluginsModal");
 
 const HOST_ID = "imberio-plugins-modal-host";
 const EMBEDDED_HOST_ID = "imberio-plugins-embedded-host";
+const CONFIRM_HOST_ID = "imberio-plugins-confirm-host";
 
 interface InstalledPluginEntry {
     fileName: string;
@@ -25,6 +28,7 @@ interface InstalledPluginEntry {
     author: string;
     icon?: string;
     enabled: boolean;
+    hasSettings?: boolean;
     update?: {
         newVersion: string;
         newContent: string;
@@ -40,10 +44,14 @@ interface AvailablePluginEntry {
     mod: ModMetaData;
 }
 
+type StatusTone = "neutral" | "accent" | "success" | "error";
+
 interface ModalState {
     open: boolean;
     loading: boolean;
     statusText: string;
+    statusTone: StatusTone;
+    statusShowReload: boolean;
     hasUpdates: boolean;
     query: string;
     filter: "all" | "installed" | "available";
@@ -55,6 +63,8 @@ const modalState: ModalState = {
     open: false,
     loading: false,
     statusText: "",
+    statusTone: "neutral",
+    statusShowReload: false,
     hasUpdates: false,
     query: "",
     filter: "all",
@@ -63,11 +73,13 @@ const modalState: ModalState = {
 };
 
 let backdropDownOnBackdrop = false;
+let deleteConfirmOpen = false;
 
 const ICON_SEARCH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
 const ICON_REFRESH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
 const ICON_FOLDER = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>`;
 const ICON_TRASH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`;
+const ICON_SETTINGS = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`;
 const ICON_DOWNLOAD = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>`;
 
 function escapeHtml(text: string): string {
@@ -342,12 +354,103 @@ function getShadowStyles(): string {
             border-radius: 10px;
             background: transparent;
             border-color: transparent;
-            color: rgba(255, 255, 255, 0.42);
+            color: rgba(255, 255, 255, 0.46);
         }
-        .btn.icon-only:hover:not(:disabled) {
+        .btn.icon-only.danger:hover:not(:disabled) {
             background: rgba(239, 68, 68, 0.14);
             border-color: rgba(239, 68, 68, 0.32);
             color: #fca5a5;
+        }
+        .btn.icon-only.settings {
+            color: rgba(196, 181, 253, 0.78);
+            background: rgba(123, 91, 245, 0.09);
+            border-color: rgba(123, 91, 245, 0.22);
+        }
+        .btn.icon-only.settings:hover:not(:disabled) {
+            background: rgba(123, 91, 245, 0.24);
+            border-color: rgba(167, 139, 250, 0.55);
+            color: #ede9fe;
+        }
+        /* Inline status pill */
+        .status-strip {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 10px 26px 0;
+        }
+        .status-strip[hidden] {
+            display: none;
+        }
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            max-width: 100%;
+            min-height: 28px;
+            padding: 4px 12px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.045);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            color: rgba(255, 255, 255, 0.78);
+            font-size: 12px;
+            font-weight: 500;
+            line-height: 1.3;
+            transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+        }
+        .status-pill.tone-accent {
+            background: rgba(245, 158, 11, 0.13);
+            border-color: rgba(251, 191, 36, 0.34);
+            color: #fde68a;
+        }
+        .status-pill.tone-success {
+            background: rgba(34, 197, 94, 0.13);
+            border-color: rgba(52, 211, 153, 0.32);
+            color: #a7f3d0;
+        }
+        .status-pill.tone-error {
+            background: rgba(239, 68, 68, 0.14);
+            border-color: rgba(248, 113, 113, 0.36);
+            color: #fecaca;
+        }
+        .status-dot-ind {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: rgba(196, 181, 253, 0.85);
+            flex: 0 0 auto;
+        }
+        .status-pill.tone-accent .status-dot-ind {
+            background: #fbbf24;
+        }
+        .status-pill.tone-success .status-dot-ind {
+            background: #34d399;
+        }
+        .status-pill.tone-error .status-dot-ind {
+            background: #f87171;
+        }
+        .status-text {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .status-action {
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            background: rgba(255, 255, 255, 0.1);
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 9px;
+            border-radius: 999px;
+            cursor: pointer;
+            flex: 0 0 auto;
+            transition: background 0.14s ease, border-color 0.14s ease;
+        }
+        .status-action:hover {
+            background: rgba(255, 255, 255, 0.2);
+            border-color: rgba(255, 255, 255, 0.38);
         }
         .close-btn {
             width: 36px;
@@ -484,8 +587,6 @@ function getShadowStyles(): string {
             display: none;
             width: 0;
             height: 0;
-        }
-            background-clip: content-box;
         }
         .section {
             display: flex;
@@ -686,9 +787,305 @@ function getShadowStyles(): string {
     `;
 }
 
+function getPluginBaseName(fileName: string): string {
+    return fileName.split(FILE_EXTENSIONS.PLUGIN)[0];
+}
+
+function setStatusFeedback(
+    text: string,
+    opts?: { tone?: StatusTone; showReload?: boolean }
+): void {
+    modalState.statusText = text;
+    modalState.statusTone = opts?.tone ?? "neutral";
+    modalState.statusShowReload = Boolean(opts?.showReload);
+    syncStatusInAllShadows();
+}
+
+function getActiveShadows(): ShadowRoot[] {
+    const shadows: ShadowRoot[] = [];
+    const embeddedHost = document.getElementById(EMBEDDED_HOST_ID);
+    if (embeddedHost?.isConnected && embeddedHost.shadowRoot) {
+        shadows.push(embeddedHost.shadowRoot);
+    }
+    const modalHost = document.getElementById(HOST_ID);
+    if (modalState.open && modalHost?.isConnected && modalHost.shadowRoot) {
+        shadows.push(modalHost.shadowRoot);
+    }
+    return shadows;
+}
+
+function syncStatusInShadow(shadow: ShadowRoot): void {
+    const strip = shadow.getElementById("pm-status-strip");
+    const pill = shadow.getElementById("pm-status-pill");
+    const subEl = shadow.getElementById("pm-sub");
+    const reloadBtn = shadow.getElementById("pm-status-reload");
+    if (!strip || !pill || !subEl) return;
+
+    const text = modalState.statusText.trim();
+    if (!text) {
+        strip.hidden = true;
+        return;
+    }
+    strip.hidden = false;
+    subEl.textContent = text;
+    pill.className = `status-pill${modalState.statusTone !== "neutral" ? ` tone-${modalState.statusTone}` : ""}`;
+    if (reloadBtn) {
+        reloadBtn.hidden = !modalState.statusShowReload;
+    }
+}
+
+function syncStatusInAllShadows(): void {
+    for (const shadow of getActiveShadows()) {
+        syncStatusInShadow(shadow);
+    }
+}
+
+async function checkPluginHasSettings(fileName: string): Promise<boolean> {
+    try {
+        const schema = await settingsAPI.getRegisteredSettings(getPluginBaseName(fileName));
+        return Array.isArray(schema) && schema.length > 0;
+    } catch {
+        return false;
+    }
+}
+
+async function openInstalledPluginSettings(entry: InstalledPluginEntry): Promise<void> {
+    const pluginBaseName = getPluginBaseName(entry.fileName);
+    try {
+        const schema = await settingsAPI.getRegisteredSettings(pluginBaseName);
+        if (!Array.isArray(schema) || schema.length === 0) {
+            entry.hasSettings = false;
+            setStatusFeedback(`No settings registered for ${entry.name}`, { tone: "neutral" });
+            updateModalUI(false);
+            return;
+        }
+
+        const currentValues: Record<string, unknown> = {};
+        for (const setting of schema) {
+            let userValue = await settingsAPI.getSetting(pluginBaseName, setting.key);
+            if (userValue === undefined || userValue === null) userValue = setting.defaultValue;
+            currentValues[setting.key] = userValue;
+        }
+
+        openPluginSettingsModal(entry.fileName, schema, currentValues, async (pendingValues) => {
+            let savedAny = false;
+            for (const { key, value } of pendingValues) {
+                try {
+                    const currentValue = await settingsAPI.getSetting(pluginBaseName, key);
+                    if (currentValue !== value) {
+                        await settingsAPI.saveSetting(pluginBaseName, key, value);
+                        savedAny = true;
+                    }
+                } catch (err) {
+                    logger.error(`Failed to save setting '${key}' for ${pluginBaseName}: ${err}`);
+                }
+            }
+            if (savedAny) {
+                setStatusFeedback(`Saved settings for ${entry.name}`, { tone: "success" });
+            }
+        });
+
+        // Elevate settings modal above the Plugins Modal shadow host (z-index 2147482900)
+        const modalId = `${entry.fileName.replace(/[^a-zA-Z0-9]/g, "")}-settings-modal`;
+        const modalBackdrop = document.getElementById(modalId);
+        if (modalBackdrop) {
+            modalBackdrop.style.zIndex = "2147482950";
+        }
+    } catch (err) {
+        logger.error(`Failed to open settings for ${entry.fileName}: ${(err as Error).message}`);
+        setStatusFeedback(`Could not open settings for ${entry.name}`, { tone: "error" });
+    }
+}
+
+function closeDeleteConfirmDialog(): void {
+    deleteConfirmOpen = false;
+    removeEscLayer("plugins-delete-confirm");
+    document.getElementById(CONFIRM_HOST_ID)?.remove();
+}
+
+function openDeleteConfirmDialog(entry: InstalledPluginEntry, onConfirm: () => void): void {
+    closeDeleteConfirmDialog();
+    deleteConfirmOpen = true;
+
+    const host = document.createElement("div");
+    host.id = CONFIRM_HOST_ID;
+    document.body.appendChild(host);
+    const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+
+    shadow.innerHTML = `
+        <style>
+            :host {
+                all: initial;
+                position: fixed;
+                inset: 0;
+                z-index: 2147482960;
+                font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+                color: #f4f4f8;
+                -webkit-font-smoothing: antialiased;
+            }
+            *, *::before, *::after { box-sizing: border-box; }
+            @keyframes pmConfirmFade {
+                from { opacity: 0; }
+                to { opacity: 1; }
+            }
+            @keyframes pmConfirmCard {
+                from { opacity: 0; transform: translateY(10px) scale(0.97); }
+                to { opacity: 1; transform: translateY(0) scale(1); }
+            }
+            .overlay {
+                position: fixed;
+                inset: 0;
+                background: rgba(5, 4, 12, 0.72);
+                backdrop-filter: blur(8px);
+                -webkit-backdrop-filter: blur(8px);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 20px;
+                animation: pmConfirmFade 150ms ease;
+            }
+            .dialog {
+                width: min(420px, 100%);
+                border-radius: 18px;
+                background:
+                    radial-gradient(360px 150px at 50% 0%, rgba(239, 68, 68, 0.16), transparent 72%),
+                    #131124;
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                box-shadow: 0 28px 72px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+                padding: 22px 22px 18px;
+                display: flex;
+                flex-direction: column;
+                gap: 14px;
+                animation: pmConfirmCard 180ms cubic-bezier(0.16, 1, 0.3, 1);
+            }
+            .head {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+            }
+            .icon {
+                width: 38px;
+                height: 38px;
+                border-radius: 11px;
+                background: rgba(239, 68, 68, 0.16);
+                border: 1px solid rgba(248, 113, 113, 0.35);
+                color: #fca5a5;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex: 0 0 auto;
+            }
+            .title {
+                font-size: 16px;
+                font-weight: 700;
+                color: #ffffff;
+                line-height: 1.25;
+            }
+            .sub {
+                font-size: 12px;
+                color: rgba(255, 255, 255, 0.48);
+                margin-top: 2px;
+                font-family: ui-monospace, Consolas, monospace;
+            }
+            .msg {
+                font-size: 13px;
+                line-height: 1.5;
+                color: rgba(255, 255, 255, 0.74);
+            }
+            .msg strong {
+                color: #ffffff;
+            }
+            .acts {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                gap: 10px;
+                margin-top: 4px;
+            }
+            .btn {
+                height: 36px;
+                padding: 0 16px;
+                border-radius: 999px;
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                background: rgba(255, 255, 255, 0.06);
+                color: rgba(255, 255, 255, 0.88);
+                font-size: 13px;
+                font-weight: 600;
+                font-family: inherit;
+                cursor: pointer;
+                outline: none;
+                transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+            }
+            .btn:hover {
+                background: rgba(255, 255, 255, 0.12);
+                border-color: rgba(255, 255, 255, 0.22);
+                color: #ffffff;
+            }
+            .btn.danger {
+                background: #dc2626;
+                border-color: rgba(248, 113, 113, 0.55);
+                color: #ffffff;
+                box-shadow: 0 6px 18px rgba(220, 38, 38, 0.34);
+            }
+            .btn.danger:hover {
+                background: #ef4444;
+                border-color: rgba(252, 165, 165, 0.75);
+            }
+        </style>
+        <div class="overlay" id="pm-confirm-overlay">
+            <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="pm-confirm-title">
+                <div class="head">
+                    <div class="icon">${ICON_TRASH}</div>
+                    <div>
+                        <div class="title" id="pm-confirm-title">Delete Plugin?</div>
+                        <div class="sub">${escapeHtml(entry.fileName)}</div>
+                    </div>
+                </div>
+                <div class="msg">
+                    Permanently remove <strong>${escapeHtml(entry.name)}</strong> from your plugins folder? You can reinstall it later from the Hub.
+                </div>
+                <div class="acts">
+                    <button type="button" class="btn" id="pm-confirm-cancel">Cancel</button>
+                    <button type="button" class="btn danger" id="pm-confirm-delete">Delete Plugin</button>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const overlay = shadow.getElementById("pm-confirm-overlay");
+    let downOnOverlay = false;
+    overlay?.addEventListener("mousedown", (e) => {
+        downOnOverlay = e.target === overlay;
+    });
+    overlay?.addEventListener("click", (e) => {
+        if (e.target === overlay && downOnOverlay) {
+            closeDeleteConfirmDialog();
+        }
+        downOnOverlay = false;
+    });
+
+    shadow.getElementById("pm-confirm-cancel")?.addEventListener("click", () => {
+        closeDeleteConfirmDialog();
+    });
+    const confirmBtn = shadow.getElementById("pm-confirm-delete") as HTMLButtonElement | null;
+    confirmBtn?.addEventListener("click", () => {
+        closeDeleteConfirmDialog();
+        onConfirm();
+    });
+
+    pushEscLayer({
+        id: "plugins-delete-confirm",
+        tier: "modal",
+        isOpen: () => deleteConfirmOpen,
+        close: () => closeDeleteConfirmDialog(),
+    });
+}
+
 async function refreshModalData(checkUpdates: boolean): Promise<void> {
     modalState.loading = true;
     modalState.statusText = checkUpdates ? "Checking for updates..." : "Loading plugins...";
+    modalState.statusTone = "neutral";
+    modalState.statusShowReload = false;
     modalState.hasUpdates = false;
     updateModalUI(false);
 
@@ -707,13 +1104,15 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
                 description: meta.description,
                 author: meta.author,
                 enabled: enabledSet.has(fileName),
+                hasSettings: false,
                 update: null,
             });
         }
 
-        const [modsData, batchUpdates] = await Promise.all([
+        const [modsData, batchUpdates, settingsFlags] = await Promise.all([
             ModManager.fetchMods().catch(() => ({ plugins: [], themes: [] })),
             ModManager.checkAllInstalledPluginUpdates(checkUpdates).catch(() => []),
+            Promise.all(installedEntries.map((item) => checkPluginHasSettings(item.fileName))),
         ]);
 
         const iconByFile = new Map<string, string>();
@@ -725,7 +1124,8 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
 
         const updateByFile = new Map(batchUpdates.map((u) => [u.fileName, u]));
         let updateCount = 0;
-        installedEntries.forEach((item) => {
+        installedEntries.forEach((item, idx) => {
+            item.hasSettings = Boolean(settingsFlags[idx]);
             const hubIcon = iconByFile.get(item.fileName);
             if (hubIcon) item.icon = hubIcon;
             const u = updateByFile.get(item.fileName);
@@ -773,9 +1173,13 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
             : checkUpdates
               ? `All plugins up to date · ${installedEntries.length} installed`
               : `${installedEntries.length} installed · ${availableEntries.length} available`;
+        modalState.statusTone = updateCount > 0 ? "accent" : checkUpdates ? "success" : "neutral";
+        modalState.statusShowReload = false;
     } catch (err) {
         logger.error(`Plugins modal refresh failed: ${(err as Error).message}`);
         modalState.statusText = "Could not load plugin catalog";
+        modalState.statusTone = "error";
+        modalState.statusShowReload = false;
     } finally {
         modalState.loading = false;
         updateModalUI(false);
@@ -823,6 +1227,7 @@ if (typeof document !== "undefined" && document.documentElement) {
 }
 
 export function closePluginsModal(instant = false): void {
+    closeDeleteConfirmDialog();
     if (!modalState.open) return;
     modalState.open = false;
     removeEscLayer("plugins-modal");
@@ -906,8 +1311,11 @@ export function mountEmbeddedPluginsUI(container: HTMLElement): void {
                     background: transparent;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
                 }
+                .embed-shell .status-strip {
+                    padding: 12px 0 0;
+                }
                 .embed-shell .body {
-                    padding: 20px 0 32px;
+                    padding: 16px 0 32px;
                     overflow: visible;
                 }
             </style>
@@ -925,6 +1333,13 @@ export function mountEmbeddedPluginsUI(container: HTMLElement): void {
                     <div class="hd-acts">
                         <button type="button" class="btn primary" id="pm-refresh-btn" data-pm-refresh="1">${ICON_REFRESH} Refresh</button>
                         <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
+                    </div>
+                </div>
+                <div class="status-strip" id="pm-status-strip" hidden>
+                    <div class="status-pill" id="pm-status-pill" role="status" aria-live="polite">
+                        <span class="status-dot-ind" aria-hidden="true"></span>
+                        <span class="status-text" id="pm-sub"></span>
+                        <button type="button" class="status-action" id="pm-status-reload" data-pm-reload="1" hidden>Reload</button>
                     </div>
                 </div>
                 <div class="body" id="pm-body"></div>
@@ -979,6 +1394,20 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
             ModManager.openFolder(Properties.pluginsPath);
             return;
         }
+        if (target.closest("[data-pm-reload]")) {
+            closePluginsModal();
+            void reloadAppClean();
+            return;
+        }
+
+        const settingsBtn = target.closest<HTMLElement>("[data-pm-settings]");
+        if (settingsBtn) {
+            const fileName = settingsBtn.dataset.pmSettings;
+            const entry = modalState.installed.find((p) => p.fileName === fileName);
+            if (!fileName || !entry) return;
+            await openInstalledPluginSettings(entry);
+            return;
+        }
 
         const filterBtn = target.closest<HTMLElement>("[data-pm-filter]");
         if (filterBtn) {
@@ -997,23 +1426,39 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
             const fileName = toggleBtn.dataset.pmToggle;
             const entry = modalState.installed.find((p) => p.fileName === fileName);
             if (!fileName || !entry) return;
+            const pluginBaseName = getPluginBaseName(fileName);
             if (entry.enabled) {
                 modController.unloadPlugin(fileName);
+                void settingsAPI.clearRegisteredSettings(pluginBaseName).catch(() => {});
                 entry.enabled = false;
-                modalState.statusText = `Disabled ${entry.name} (reload to fully unload)`;
+                entry.hasSettings = false;
+                setStatusFeedback(`Disabled ${entry.name} — reload to fully unload`, {
+                    tone: "accent",
+                    showReload: true,
+                });
+                updateModalUI(false);
             } else {
                 modController.loadPlugin(fileName);
                 entry.enabled = true;
-                modalState.statusText = `Enabled ${entry.name}`;
+                setStatusFeedback(`Enabled ${entry.name}`, { tone: "success", showReload: false });
+                toggleBtn.classList.toggle("on", true);
+                toggleBtn.title = "Disable plugin";
+                const card = toggleBtn.closest(".card");
+                if (card) card.classList.toggle("is-off", false);
+                const dot = card?.querySelector(".status-dot");
+                if (dot) dot.classList.toggle("on", true);
+                for (const delay of [120, 450]) {
+                    window.setTimeout(() => {
+                        if (!entry.enabled || entry.hasSettings) return;
+                        void checkPluginHasSettings(fileName).then((has) => {
+                            if (has && entry.enabled && !entry.hasSettings) {
+                                entry.hasSettings = true;
+                                updateModalUI(false);
+                            }
+                        });
+                    }, delay);
+                }
             }
-            toggleBtn.classList.toggle("on", entry.enabled);
-            toggleBtn.title = entry.enabled ? "Disable plugin" : "Enable plugin";
-            const card = toggleBtn.closest(".card");
-            if (card) card.classList.toggle("is-off", !entry.enabled);
-            const dot = card?.querySelector(".status-dot");
-            if (dot) dot.classList.toggle("on", entry.enabled);
-            const subEl = shadow.getElementById("pm-sub");
-            if (subEl) subEl.textContent = modalState.statusText;
             return;
         }
 
@@ -1040,6 +1485,7 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
                 buttons
             );
             if (choice === 0) {
+                setStatusFeedback(`Updating ${entry.name} to v${u.newVersion}...`, { tone: "accent" });
                 ModManager.saveModFile(fileName, "plugin", u.newContent);
                 closePluginsModal();
                 void reloadAppClean();
@@ -1052,11 +1498,17 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
         const deleteBtn = target.closest<HTMLElement>("[data-pm-delete]");
         if (deleteBtn) {
             const fileName = deleteBtn.dataset.pmDelete;
-            if (!fileName) return;
-            setDefaultDismissed(fileName, true);
-            modController.unloadPlugin(fileName);
-            modController.removeModUI(fileName, "plugin");
-            void refreshModalData(false);
+            const entry = modalState.installed.find((p) => p.fileName === fileName);
+            if (!fileName || !entry) return;
+            openDeleteConfirmDialog(entry, () => {
+                const pluginBaseName = getPluginBaseName(fileName);
+                setDefaultDismissed(fileName, true);
+                modController.unloadPlugin(fileName);
+                void settingsAPI.clearRegisteredSettings(pluginBaseName).catch(() => {});
+                modController.removeModUI(fileName, "plugin");
+                setStatusFeedback(`Deleted ${entry.name}`, { tone: "neutral" });
+                void refreshModalData(false);
+            });
             return;
         }
 
@@ -1067,14 +1519,17 @@ function bindSheetInteractions(shadow: ShadowRoot): void {
             if (!item) return;
             installBtn.disabled = true;
             installBtn.textContent = "Installing...";
+            setStatusFeedback(`Installing ${item.mod.name || fileName}...`, { tone: "neutral" });
             try {
                 const savedPath = await ModManager.downloadMod(item.mod.download, "plugin", item.mod.sha256);
                 const savedName = basename(savedPath);
                 setDefaultDismissed(savedName, false);
                 modController.loadPlugin(savedName);
+                setStatusFeedback(`Installed ${item.mod.name || savedName}`, { tone: "success" });
                 void refreshModalData(false);
             } catch (err) {
                 logger.error(`Install failed: ${(err as Error).message}`);
+                setStatusFeedback(`Install failed for ${item.mod.name || fileName}`, { tone: "error" });
                 installBtn.disabled = false;
                 installBtn.innerHTML = `${ICON_DOWNLOAD} Install`;
             }
@@ -1121,6 +1576,13 @@ function ensureShell(): ShadowRoot {
                         <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
                     </div>
                 </div>
+                <div class="status-strip" id="pm-status-strip" hidden>
+                    <div class="status-pill" id="pm-status-pill" role="status" aria-live="polite">
+                        <span class="status-dot-ind" aria-hidden="true"></span>
+                        <span class="status-text" id="pm-sub"></span>
+                        <button type="button" class="status-action" id="pm-status-reload" data-pm-reload="1" hidden>Reload</button>
+                    </div>
+                </div>
                 <div class="body" id="pm-body"></div>
             </div>
         </div>
@@ -1163,12 +1625,8 @@ function updateModalUI(animateSwap: boolean): void {
 
 function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
 
-    // Update subtitle
-    const subEl = shadow.getElementById("pm-sub");
-    if (subEl) {
-        subEl.textContent = modalState.statusText || `${modalState.installed.length} installed`;
-        subEl.classList.toggle("accent", modalState.hasUpdates);
-    }
+    // Update inline status pill
+    syncStatusInShadow(shadow);
 
     // Update refresh button
     const refreshBtn = shadow.getElementById("pm-refresh-btn") as HTMLButtonElement | null;
@@ -1228,7 +1686,12 @@ function renderIntoShadow(shadow: ShadowRoot, animateSwap: boolean): void {
                                             ? `<button type="button" class="btn update" data-pm-update="${escapeHtml(p.fileName)}">v${escapeHtml(p.update.newVersion)}</button>`
                                             : ""
                                     }
-                                    <button type="button" class="btn icon-only" data-pm-delete="${escapeHtml(p.fileName)}" title="Delete plugin">${ICON_TRASH}</button>
+                                    ${
+                                        p.hasSettings
+                                            ? `<button type="button" class="btn icon-only settings" data-pm-settings="${escapeHtml(p.fileName)}" title="Plugin settings" aria-label="Configure ${escapeHtml(p.name)}">${ICON_SETTINGS}</button>`
+                                            : ""
+                                    }
+                                    <button type="button" class="btn icon-only danger" data-pm-delete="${escapeHtml(p.fileName)}" title="Delete plugin" aria-label="Delete ${escapeHtml(p.name)}">${ICON_TRASH}</button>
                                 </div>
                             </div>
                         </div>`

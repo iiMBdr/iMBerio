@@ -433,6 +433,8 @@ export const SETTINGS_STYLES = `
 #enhanced[data-show="general"] > .enhanced-category:not([data-category="general"]),
 #enhanced[data-show="server"] > .enhanced-category:not([data-category="server"]),
 #enhanced[data-show="updates"] > .enhanced-category:not([data-category="updates"]) { display: none; }
+#enhanced[data-show="ui"] > .enhanced-category:not([data-category="ui"]) { display: none !important; }
+#enhanced:not([data-show="ui"]) > .enhanced-category[data-category="ui"] { display: none !important; }
 
 .enhanced-subsection-title {
     color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.6));

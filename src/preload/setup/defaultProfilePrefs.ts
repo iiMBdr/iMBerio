@@ -1,8 +1,10 @@
 import { STORAGE_KEYS } from "../../constants";
 import Helpers from "../../utils/Helpers";
 import { getLogger } from "../../utils/logger";
+import { installProfileStorageSyncBridge } from "../ui/profileSyncBridge";
 
 const logger = getLogger("DefaultProfilePrefs");
+const PROFILE_CHANGED_EVENT = "stremio-enhanced-profile-changed";
 
 export interface ProfileSettingsLike {
     subtitlesLanguage?: string | null;
@@ -21,8 +23,11 @@ export type DefaultProfilePrefsSeedMap = Record<string, DefaultProfilePrefsSeedR
 interface ProfileContextSnapshot {
     ready: boolean;
     scopeKey: string;
+    userId: string;
+    persistedUserId: string;
     isLoggedIn: boolean;
     settings: ProfileSettingsLike | null;
+    settingsSig: string;
 }
 
 export const IMBERIO_DEFAULT_PROFILE_PREFS = {
@@ -77,8 +82,9 @@ export function computeDefaultProfileSettingsPatch(
 
 let listenerBound = false;
 let syncInFlight = false;
+let pendingRecheck = false;
+let profileChangedSeq = 0;
 let recheckTimer: ReturnType<typeof setTimeout> | null = null;
-let lastCheckedScope = "";
 
 function loadSeededMap(): DefaultProfilePrefsSeedMap {
     try {
@@ -103,12 +109,49 @@ function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function readPersistedProfileUserId(): string {
+    try {
+        const raw = localStorage.getItem("profile");
+        if (!raw) return "";
+        const parsed = JSON.parse(raw) as { auth?: { user?: { _id?: unknown } } };
+        return parsed?.auth?.user?._id ? String(parsed.auth.user._id) : "";
+    } catch {
+        return "";
+    }
+}
+
+function buildSettingsSignature(settings: ProfileSettingsLike | null): string {
+    if (!settings) return "";
+    try {
+        return JSON.stringify({
+            subtitlesLanguage: settings.subtitlesLanguage,
+            subtitlesHideOtherLangs: settings.subtitlesHideOtherLangs,
+            hideSpoilers: settings.hideSpoilers,
+            interfaceLanguage: settings.interfaceLanguage,
+            audioLanguage: settings.audioLanguage,
+            secondarySubtitlesLanguage: settings.secondarySubtitlesLanguage,
+            subtitlesSize: settings.subtitlesSize,
+        });
+    } catch {
+        return "";
+    }
+}
+
 async function readProfileContextSnapshot(): Promise<ProfileContextSnapshot> {
+    const empty: ProfileContextSnapshot = {
+        ready: false,
+        scopeKey: "guest",
+        userId: "",
+        persistedUserId: readPersistedProfileUserId(),
+        isLoggedIn: false,
+        settings: null,
+        settingsSig: "",
+    };
     try {
         const snap = await Helpers._eval(
             `(async () => {
                 if (!core || typeof core.getState !== "function") {
-                    return { ready: false, scopeKey: "guest", isLoggedIn: false, settings: null };
+                    return { ready: false, scopeKey: "guest", userId: "", isLoggedIn: false, settings: null };
                 }
                 const ctx = await core.getState("ctx");
                 const profile = ctx && ctx.profile;
@@ -116,7 +159,7 @@ async function readProfileContextSnapshot(): Promise<ProfileContextSnapshot> {
                     ? profile.settings
                     : null;
                 if (!settings) {
-                    return { ready: false, scopeKey: "guest", isLoggedIn: false, settings: null };
+                    return { ready: false, scopeKey: "guest", userId: "", isLoggedIn: false, settings: null };
                 }
                 const userId = profile && profile.auth && profile.auth.user && profile.auth.user._id
                     ? String(profile.auth.user._id)
@@ -124,6 +167,7 @@ async function readProfileContextSnapshot(): Promise<ProfileContextSnapshot> {
                 return {
                     ready: true,
                     scopeKey: userId ? "user:" + userId : "guest",
+                    userId,
                     isLoggedIn: Boolean(userId),
                     settings,
                 };
@@ -131,12 +175,23 @@ async function readProfileContextSnapshot(): Promise<ProfileContextSnapshot> {
             10000
         );
         if (snap && typeof snap === "object" && !("error" in (snap as Record<string, unknown>))) {
-            return snap as ProfileContextSnapshot;
+            const raw = snap as {
+                ready: boolean;
+                scopeKey: string;
+                userId: string;
+                isLoggedIn: boolean;
+                settings: ProfileSettingsLike | null;
+            };
+            return {
+                ...raw,
+                persistedUserId: readPersistedProfileUserId(),
+                settingsSig: buildSettingsSignature(raw.settings),
+            };
         }
     } catch {
         // Stremio Web core not yet mounted
     }
-    return { ready: false, scopeKey: "guest", isLoggedIn: false, settings: null };
+    return empty;
 }
 
 async function applySettingsUpdateToCore(nextSettings: ProfileSettingsLike): Promise<boolean> {
@@ -162,34 +217,97 @@ async function applySettingsUpdateToCore(nextSettings: ProfileSettingsLike): Pro
     }
 }
 
+async function waitForHydratedLoggedInProfile(initialSnap: ProfileContextSnapshot): Promise<ProfileContextSnapshot | null> {
+    let current = initialSnap;
+    let lastSig = current.settingsSig;
+    let lastSeq = profileChangedSeq;
+    let stableChecks = 0;
+
+    // Poll up to ~6s until persisted localStorage["profile"] matches the authenticated user
+    // and both core settings and profile storage have stabilized after cloud PullUser sync.
+    for (let attempt = 0; attempt < 15; attempt++) {
+        await sleep(400);
+        const next = await readProfileContextSnapshot();
+        if (!next.ready || !next.settings) continue;
+
+        // If the user switched accounts or logged out mid-sync, abort and let the next cycle handle it
+        if (next.scopeKey !== current.scopeKey) {
+            current = next;
+            lastSig = next.settingsSig;
+            lastSeq = profileChangedSeq;
+            stableChecks = 0;
+            if (!next.isLoggedIn) return next;
+            continue;
+        }
+
+        const persistedMatches = Boolean(next.userId) && next.persistedUserId === next.userId;
+        const unchanged = next.settingsSig === lastSig && profileChangedSeq === lastSeq;
+
+        if (persistedMatches && unchanged) {
+            stableChecks++;
+            current = next;
+            if (stableChecks >= 2) {
+                return current;
+            }
+        } else {
+            current = next;
+            lastSig = next.settingsSig;
+            lastSeq = profileChangedSeq;
+            stableChecks = 0;
+        }
+    }
+
+    // Only accept if persisted profile actually hydrated for this user and settings stopped changing
+    if (
+        current.ready &&
+        current.settings &&
+        current.userId &&
+        current.persistedUserId === current.userId &&
+        stableChecks >= 1
+    ) {
+        return current;
+    }
+    return null;
+}
+
 async function runDefaultProfilePrefsSeed(): Promise<void> {
-    if (syncInFlight) return;
+    if (syncInFlight) {
+        pendingRecheck = true;
+        return;
+    }
     syncInFlight = true;
     try {
-        let snap: ProfileContextSnapshot = { ready: false, scopeKey: "guest", isLoggedIn: false, settings: null };
-        for (let attempt = 0; attempt < 30; attempt++) {
-            snap = await readProfileContextSnapshot();
-            if (snap.ready && snap.settings) break;
+        let snap = await readProfileContextSnapshot();
+        for (let attempt = 0; attempt < 30 && (!snap.ready || !snap.settings); attempt++) {
             await sleep(500);
+            snap = await readProfileContextSnapshot();
         }
         if (!snap.ready || !snap.settings) return;
 
-        // Allow cloud PullUser sync to settle on logged-in startup before reading existing preferences
-        if (snap.isLoggedIn && lastCheckedScope !== snap.scopeKey) {
-            await sleep(1200);
-            const settled = await readProfileContextSnapshot();
-            if (settled.ready && settled.settings) {
-                snap = settled;
+        // Fast-path: if this user/guest scope was already seeded, never wait or overwrite
+        if (loadSeededMap()[snap.scopeKey]?.v1) return;
+
+        // For logged-in accounts, wait for actual cloud PullUser hydration + stability instead of a blind timer
+        if (snap.isLoggedIn) {
+            const hydrated = await waitForHydratedLoggedInProfile(snap);
+            if (!hydrated || !hydrated.ready || !hydrated.settings) {
+                logger.info(`Deferred default profile prefs seed for ${snap.scopeKey}: waiting for cloud profile hydration`);
+                return;
             }
+            snap = hydrated;
         }
 
-        lastCheckedScope = snap.scopeKey;
         const seededMap = loadSeededMap();
-        const alreadySeeded = Boolean(seededMap[snap.scopeKey]?.v1);
-        if (alreadySeeded) return;
+        if (seededMap[snap.scopeKey]?.v1) return;
 
+        const seqBeforePatch = profileChangedSeq;
         const patch = computeDefaultProfileSettingsPatch(snap.settings, false);
         if (patch && Object.keys(patch).length > 0) {
+            // Re-verify profile didn't change right before dispatching so we never clobber freshly synced cloud settings
+            if (profileChangedSeq !== seqBeforePatch) {
+                pendingRecheck = true;
+                return;
+            }
             const nextSettings: ProfileSettingsLike = {
                 ...snap.settings,
                 ...patch,
@@ -205,10 +323,14 @@ async function runDefaultProfilePrefsSeed(): Promise<void> {
         logger.warn(`Failed to seed default profile preferences: ${(err as Error).message}`);
     } finally {
         syncInFlight = false;
+        if (pendingRecheck) {
+            pendingRecheck = false;
+            scheduleRecheck(600);
+        }
     }
 }
 
-function scheduleRecheck(delayMs = 1500): void {
+function scheduleRecheck(delayMs = 1000): void {
     if (recheckTimer !== null) clearTimeout(recheckTimer);
     recheckTimer = setTimeout(() => {
         recheckTimer = null;
@@ -217,17 +339,23 @@ function scheduleRecheck(delayMs = 1500): void {
 }
 
 export function setupDefaultProfilePrefs(): void {
+    installProfileStorageSyncBridge();
     void runDefaultProfilePrefsSeed();
 
     if (listenerBound) return;
     listenerBound = true;
 
+    window.addEventListener(PROFILE_CHANGED_EVENT, () => {
+        profileChangedSeq++;
+        scheduleRecheck(800);
+    });
     window.addEventListener("hashchange", () => {
-        scheduleRecheck(1200);
+        scheduleRecheck(1000);
     });
     window.addEventListener("storage", (e: StorageEvent) => {
-        if (e.key === "profile") {
-            scheduleRecheck(1400);
+        if (!e.key || e.key === "profile") {
+            profileChangedSeq++;
+            scheduleRecheck(1000);
         }
     });
 }
