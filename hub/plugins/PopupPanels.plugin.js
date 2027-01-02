@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.6.2
+ * @version 2.7.0
  * @author iiMBdr
  * @default false
- * @changelog Fixed Cinema Iris Reveal open/close animation being cancelled on rapid sub-route redirects (e.g. #/settings -> #/settings/interface) and removed conflicting closing wrapper fade so both open and close iris animations play cleanly every time.
+ * @changelog Redesigned Addons tab inside PopupPanels into Concept 1 (Unified 2-Column Hub matching Plugins tab): full-width 2-column card grid, compact 46px icons, click-to-expand 2-line descriptions, compact action controls, and seamless AddonToggle support.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -1323,12 +1323,208 @@
                 padding: 0.35rem 0 1rem !important;
             }
 
+            /* ================================================================
+               CONCEPT 1: UNIFIED 2-COLUMN ADDONS HUB (MATCHES PLUGINS TAB 1:1!)
+               ================================================================ */
             html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-content"],
             html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="installed-addons"],
             html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="remote-addons"] {
-                max-width: 1120px !important;
+                width: 100% !important;
+                max-width: 1240px !important;
                 margin-left: auto !important;
                 margin-right: auto !important;
+                padding-left: 2.25rem !important;
+                padding-right: 2.25rem !important;
+                box-sizing: border-box !important;
+            }
+
+            /* Sleek full-width toolbar aligned to the 2-column grid */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="selectable-inputs-container-"] {
+                width: 100% !important;
+                max-width: 100% !important;
+                padding: 0.65rem 0 0.85rem !important;
+                gap: 10px !important;
+                align-items: center !important;
+                flex-wrap: wrap !important;
+            }
+
+            /* 2-Column Responsive Card Grid (both active Stremio addons & AddonToggle disabled cards) */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-list-container-"] {
+                display: grid !important;
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                gap: 12px !important;
+                align-items: start !important;
+                padding: 4px 0 28px !important;
+                width: 100% !important;
+                box-sizing: border-box !important;
+            }
+            @media (max-width: 860px) {
+                html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-list-container-"] {
+                    grid-template-columns: 1fr !important;
+                }
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-list-container-"] > [class*="message-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addons-list-container-"] > [class*="loader-"] {
+                grid-column: 1 / -1 !important;
+            }
+
+            /* Unified Compact Card Shell */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-disabled-card {
+                display: grid !important;
+                grid-template-columns: 46px minmax(0, 1fr) auto !important;
+                align-items: start !important;
+                gap: 12px 13px !important;
+                width: 100% !important;
+                min-height: 112px !important;
+                height: 100% !important;
+                margin: 0 !important;
+                padding: 14px 15px !important;
+                border-radius: 16px !important;
+                background: rgba(255, 255, 255, 0.038) !important;
+                border: 1px solid rgba(255, 255, 255, 0.075) !important;
+                box-sizing: border-box !important;
+                transition: border-color 160ms ease, background-color 160ms ease, opacity 160ms ease !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"]:hover,
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-disabled-card:hover {
+                background: rgba(255, 255, 255, 0.062) !important;
+                border-color: rgba(167, 139, 250, 0.36) !important;
+            }
+
+            /* Compact 46x46 Rounded App Icon */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="logo-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-ico {
+                width: 46px !important;
+                height: 46px !important;
+                min-width: 46px !important;
+                min-height: 46px !important;
+                padding: 5px !important;
+                margin: 0 !important;
+                border-radius: 12px !important;
+                background: rgba(255, 255, 255, 0.06) !important;
+                border: 1px solid rgba(255, 255, 255, 0.09) !important;
+                display: flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                overflow: hidden !important;
+                box-sizing: border-box !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="logo-container-"] img {
+                width: 100% !important;
+                height: 100% !important;
+                max-width: 34px !important;
+                max-height: 34px !important;
+                object-fit: contain !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="logo-container-"] svg {
+                width: 24px !important;
+                height: 24px !important;
+                min-width: 24px !important;
+                min-height: 24px !important;
+            }
+
+            /* Disabled AddonToggle Card Inner Alignment to Match Grid */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-disabled-card .imberio-at-left {
+                display: contents !important;
+            }
+
+            /* Info Column + Click-to-Expand 2-Line Clamped Description */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="info-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-info {
+                min-width: 0 !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                display: flex !important;
+                flex-direction: column !important;
+                gap: 4px !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="name-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-name {
+                font-size: 14px !important;
+                font-weight: 700 !important;
+                line-height: 1.25 !important;
+                display: flex !important;
+                align-items: baseline !important;
+                flex-wrap: wrap !important;
+                gap: 6px !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="types-container-"] {
+                font-size: 11px !important;
+                opacity: 0.62 !important;
+                line-height: 1.25 !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="description-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-desc {
+                font-size: 12px !important;
+                line-height: 1.48 !important;
+                color: rgba(255, 255, 255, 0.62) !important;
+                margin-top: 2px !important;
+                display: -webkit-box !important;
+                -webkit-line-clamp: 2 !important;
+                -webkit-box-orient: vertical !important;
+                overflow: hidden !important;
+                cursor: pointer !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="description-container-"].imberio-rm-desc-expanded,
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-desc.imberio-rm-desc-expanded {
+                display: block !important;
+                -webkit-line-clamp: unset !important;
+                overflow: visible !important;
+            }
+
+            /* Compact Right Action Stack (Toggle + Configure + Uninstall + Share) */
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="buttons-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-actions {
+                display: flex !important;
+                flex-direction: column !important;
+                align-items: flex-end !important;
+                justify-content: flex-start !important;
+                gap: 7px !important;
+                min-width: 0 !important;
+                flex: none !important;
+                margin: 0 !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="action-buttons-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="buttons-container-"] > div:first-child {
+                display: flex !important;
+                flex-direction: row !important;
+                align-items: center !important;
+                justify-content: flex-end !important;
+                flex-wrap: nowrap !important;
+                gap: 6px !important;
+                width: auto !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="install-button-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="uninstall-button-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content .imberio-at-del {
+                height: 30px !important;
+                min-height: 30px !important;
+                min-width: 0 !important;
+                width: auto !important;
+                padding: 0 13px !important;
+                border-radius: 999px !important;
+                font-size: 11.5px !important;
+                font-weight: 700 !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="configure-button-"] {
+                width: 30px !important;
+                height: 30px !important;
+                min-width: 30px !important;
+                min-height: 30px !important;
+                padding: 0 !important;
+                border-radius: 999px !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="share-button-"] {
+                height: 24px !important;
+                min-height: 24px !important;
+                padding: 0 6px !important;
+                font-size: 11px !important;
+                opacity: 0.68 !important;
+                transition: opacity 140ms ease !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="addons"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="addon-container-"] [class*="share-button-"]:hover {
+                opacity: 1 !important;
             }
         `;
         document.head.appendChild(style);
@@ -1770,6 +1966,17 @@
         }
 
         if (finishingClose || !document.documentElement.classList.contains("imberio-route-modal-active")) return;
+        // Concept 1 Addons Hub: click any 2-line clamped addon description to expand/collapse cleanly
+        if (document.documentElement.dataset.imberioRouteModal === "addons") {
+            const descEl = e.target && e.target.closest
+                ? e.target.closest('[class*="addon-container-"] [class*="description-container-"], .imberio-at-disabled-card .imberio-at-desc')
+                : null;
+            if (descEl && !e.target.closest("a, button")) {
+                descEl.classList.toggle("imberio-rm-desc-expanded");
+                e.stopPropagation();
+                return;
+            }
+        }
         // Track in-modal anchor clicks so forward navigation isn't mistaken for browser Back
         const modalLink = e.target && e.target.closest ? e.target.closest('a[href^="#/"]') : null;
         if (modalLink) {
