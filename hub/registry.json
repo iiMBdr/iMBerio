@@ -47,10 +47,10 @@
       "name": "Discover Series Filters",
       "author": "iiMBdr",
       "description": "Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/beta/hub/plugins/DiscoverSeriesFilters.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/DiscoverSeriesFilters.plugin.js",
-      "sha256": "7202a818eb028df9c92eb5990fee08c5132a66be7799634cd963bf2982d762ee",
+      "sha256": "3ee2676cf26c1d04ad9d205354e8b1235260f384bd21df7813ee70a95e447089",
       "default": true
     },
     {
@@ -68,11 +68,11 @@
       "name": "Popup Panels",
       "author": "iiMBdr",
       "description": "Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.",
-      "version": "2.6.1",
+      "version": "2.6.2",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/popup-panels.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/beta/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/PopupPanels.plugin.js",
-      "sha256": "ca8c853183ec2896c0886c8702012d69683382ae597310df8462cc6c394d7ee8",
+      "sha256": "d94952d8335ed3ca108976bb65fa4c7888b93fa72c8bfe5285ab4ee51d8ad243",
       "default": false
     },
     {
