@@ -4,7 +4,6 @@
  * @version 1.0.4
  * @author iiMBdr
  * @default true
- * @changelog Fixed duplicate side-by-side preview panel & squished grid when selecting Ended/Ongoing/Seasons filters by hiding re-mounted native previews instantly via CSS :has() + multi-node sync.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js
  */
 

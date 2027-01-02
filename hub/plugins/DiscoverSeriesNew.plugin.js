@@ -5,7 +5,6 @@
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/discover-series-new.png
  * @default true
- * @changelog Added clean unload on disable, Cinemeta priority, modified-click guard, and DiscoverSeriesFilters reset coordination.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesNew.plugin.js
  */
 

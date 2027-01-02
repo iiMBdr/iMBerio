@@ -5,7 +5,6 @@
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/profile-hub.png
  * @default false
- * @changelog Clean plugin unload, player Escape/dock safety, scrollable Settings/Room views with sticky Cinema Command Dock, visible Account Menu launcher, keyboard activation, throttled MutationObserver, and zero-jump open placement.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/ProfileHub.plugin.js
  */
 

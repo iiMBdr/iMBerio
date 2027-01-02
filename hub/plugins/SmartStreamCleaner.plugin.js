@@ -5,7 +5,6 @@
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/smart-stream-cleaner.png
  * @default false
- * @changelog Refined Cinema Episode Art preset: larger 16:9 episode thumbnail (130x74), stacked Audio-over-Subtitles flag column pinned to the far right, adaptive balanced middle layout, and sleek corner frosted-glass micro play badge.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/SmartStreamCleaner.plugin.js
  */
 

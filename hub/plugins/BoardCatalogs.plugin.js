@@ -5,7 +5,6 @@
  * @author iiMBdr
  * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/board-catalogs.png
  * @default false
- * @changelog Preserved third-party Discover-only catalogs on Apply & Sync, fixed Ctrl+R Spotlight inversion via boot CSS, improved drag-and-drop with edge auto-scroll & keyboard support, live updates behind PopupPanels, and clean unload on disable.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/BoardCatalogs.plugin.js
  */
 

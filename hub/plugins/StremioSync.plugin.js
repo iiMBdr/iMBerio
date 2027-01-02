@@ -5,7 +5,6 @@
  * @version 2.3.8
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Added clean plugin unload teardown & panel-close bridge, restored the Friends Now Watching card with smart watch-state polling, fixed duplicate dock IDs, and hardened Nostr relay CLOSE handling & exponential reconnect backoff.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later

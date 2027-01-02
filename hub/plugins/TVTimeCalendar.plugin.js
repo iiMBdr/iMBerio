@@ -4,7 +4,6 @@
  * @version 3.4.6
  * @author iiMBdr
  * @default true
- * @changelog Preserved live TVTimeCalendar behind PopupPanels, fixed Trakt Scrobbler exit reset and >2x speed, added Trakt token refresh mutex, scoped tooltip suppression, throttled observer, and clean unload.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 

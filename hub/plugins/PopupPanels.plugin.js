@@ -4,7 +4,6 @@
  * @version 2.7.0
  * @author iiMBdr
  * @default false
- * @changelog Redesigned Addons tab inside PopupPanels into Concept 1 (Unified 2-Column Hub matching Plugins tab): full-width 2-column card grid, compact 46px icons, click-to-expand 2-line descriptions, compact action controls, and seamless AddonToggle support.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/PopupPanels.plugin.js
  */
 

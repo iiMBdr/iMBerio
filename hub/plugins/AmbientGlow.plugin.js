@@ -4,7 +4,6 @@
  * @version 1.4.1
  * @author iiMBdr
  * @default false
- * @changelog Fixed Subtitle-safe blend mode, eliminated 60fps paused GPU stalls, synced paused aspect/HTML5 state, fixed slider drag leaks and custom preset persistence.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js
  */
 

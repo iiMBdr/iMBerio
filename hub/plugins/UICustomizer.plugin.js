@@ -4,7 +4,6 @@
  * @version 1.1.0
  * @author iiMBdr
  * @default false
- * @changelog Fix det-track pill collapse, cooperate with SmartStreamCleaner in Settings -> UI, fix Home layout shift when hiding Spotlight + ContinueWatchingSpotlight sync, Settings lockout guard, live PopupPanels/ProfileHub status badges, route-scoped MutationObserver, dynamic sidebar active state, and full keyboard accessibility.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/UICustomizer.plugin.js
  */
 

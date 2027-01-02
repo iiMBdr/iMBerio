@@ -8,7 +8,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/addon-toggle.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/AddonToggle.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AddonToggle.plugin.js",
-      "sha256": "b0ae5992e08ab23deadc4806cc9a6770466da5bf2a13ff9bf5958437cf9ca34f",
+      "sha256": "f59b40e67b2dca5cb1e22174286e67b63b68114ac11b5778f7b2c642e17691fe",
       "default": true
     },
     {
@@ -19,7 +19,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/ambient-glow.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/AmbientGlow.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AmbientGlow.plugin.js",
-      "sha256": "446a8ab7d3d522b89379868e70a279302ec9fc102dacc0e02d4c3364f9a89200",
+      "sha256": "3d431fb3fe5b81ab81f8ded0632e4cbe96d971cc4735b3fd6e1de2e04ff883b2",
       "default": false
     },
     {
@@ -30,7 +30,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/board-catalogs.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/BoardCatalogs.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/BoardCatalogs.plugin.js",
-      "sha256": "b8000ef5daf847889d9fec9622dc694fb54847ae744bae112fd0307ba61d538e",
+      "sha256": "f7eef3f9299ec1f2c99aacac1c65cebe70a6e15b8fd23252a591743f2cf04267",
       "default": false
     },
     {
@@ -41,7 +41,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/continue-watching-spotlight.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
-      "sha256": "528a8481aac9616d6bba1b0a765225199749eaf1de8c75e90abc3114d406a5bb",
+      "sha256": "908479041df0e57bc45f6547884c513fed1f64f9ace73cbe23bbd4a186a633f8",
       "default": false
     },
     {
@@ -52,7 +52,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/discover-series-filters.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
-      "sha256": "e38749326db28f26edf3bacccf9644698571e2dcce1c583897fac48372eca224",
+      "sha256": "5a28e1b7e2bed9e8be5e6887cfe53602286a9498a2c734e02ea99ea8225b464c",
       "default": true
     },
     {
@@ -63,7 +63,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/icons/discover-series-new.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/DiscoverSeriesNew.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesNew.plugin.js",
-      "sha256": "5b539fa2b58d5992d7d87037c3ba20cef93656273940864d44674b1f46ef8125",
+      "sha256": "11cde404129965427ee44b50d87d560b299ce9eb6889968380f7f78dda0ad33b",
       "default": true
     },
     {
@@ -74,7 +74,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/popup-panels.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/PopupPanels.plugin.js",
-      "sha256": "cf75b2de94ea18a6d3e1eac83bf5a34d3329641a1b232c7644dcd2ec661fdffd",
+      "sha256": "006e7bdb9753e3442e0004d91e6e8aff134b822f5a63dc7d5dce5a964f2c2a95",
       "default": false
     },
     {
@@ -85,7 +85,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/profile-hub.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/ProfileHub.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/ProfileHub.plugin.js",
-      "sha256": "47529e4e49877952a3d260feb86ace49236999fed44c3a8c69d19a83495364ee",
+      "sha256": "0c17f18493cf45b799bba533294cde9e16ebf35e031ef6390af268e328ce823c",
       "default": false
     },
     {
@@ -96,7 +96,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/smart-stream-cleaner.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/SmartStreamCleaner.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/SmartStreamCleaner.plugin.js",
-      "sha256": "6c17bf13b56ae5b90146ef861090575c1602cece6959b4c202ee472eac6fe37a",
+      "sha256": "e75ea31dcf4a39f8335d2648513d350ac8590cf4fa273020e5f28de20cf35b2c",
       "default": false
     },
     {
@@ -107,7 +107,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/stremio-sync.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js",
-      "sha256": "ff33b780fa51af8288e85d071b6fd9b17337592700c2dc36af12ee8095f4d096",
+      "sha256": "dfa1415657c4addf5b1cb1228fcf40bcc744dfe1ad69d2077393ac3b2fc985b2",
       "default": true
     },
     {
@@ -118,7 +118,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/tvtime-calendar.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js",
-      "sha256": "272ed961f5a3203016dec3135ccd190d98fc48ac84f705e80a6d5c6a721f4051",
+      "sha256": "553140840307c835e5a2f5fc3f31407549795890d1a20883ff98c32bfb98dcb2",
       "default": true
     },
     {
@@ -129,7 +129,7 @@
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/ui-customizer.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/UICustomizer.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/UICustomizer.plugin.js",
-      "sha256": "260c590338c2768d1d48654fa63bcd505d65bb1f74df31cf2cac6355f0b78d96",
+      "sha256": "e0797943dde54bfe1732d0c17b9687610fbaa96a187699e8433576b936ee96d1",
       "default": false
     }
   ],

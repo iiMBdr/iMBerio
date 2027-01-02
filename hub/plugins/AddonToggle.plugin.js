@@ -4,7 +4,6 @@
  * @version 1.1.0
  * @author iiMBdr
  * @default true
- * @changelog Full multi-language locale-agnostic DOM detection, per-account scoped storage (zero API-key bleed), safe enable/disable confirmation protecting Debrid keys, duplicate-name addon matching, search & type filtering on empty states, 2-step delete confirmation, CSP-safe logo fallback, and async re-entrancy protection.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/AddonToggle.plugin.js
  */
 

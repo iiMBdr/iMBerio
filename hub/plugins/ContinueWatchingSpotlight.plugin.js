@@ -4,7 +4,6 @@
  * @version 1.1.9
  * @author iiMBdr
  * @default false
- * @changelog Restored native Spotlight when Continue Watching is empty, fixed Watch/Resume Next Up episode link, added multi-language detection, eliminated preload flash, and improved sync.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
