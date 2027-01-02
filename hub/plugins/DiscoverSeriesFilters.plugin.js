@@ -1,10 +1,10 @@
 /**
  * @name Discover Series Filters
  * @description Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.
- * @version 1.0.3
+ * @version 1.0.4
  * @author iiMBdr
  * @default true
- * @changelog Fixed disable cleanup, dynamic on-* toggle highlight, Year filter with Seasons, BoardCatalogs required-genre cooperation, Kitsu/Anime support, Load More fallback, and AbortController.
+ * @changelog Fixed duplicate side-by-side preview panel & squished grid when selecting Ended/Ongoing/Seasons filters by hiding re-mounted native previews instantly via CSS :has() + multi-node sync.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js
  */
 
@@ -590,7 +590,9 @@
                     display: none !important;
                 }
             }
-            [data-imberio-dsf-hidden="1"] {
+            [data-imberio-dsf-hidden="1"],
+            [class*="discover-content-"]:has([data-imberio-dsf-preview="1"]) > [class*="meta-preview-"]:not([data-imberio-dsf-preview="1"]),
+            [class*="discover-content-"]:has([data-imberio-dsf-grid="1"]) [class*="meta-items-container-"]:not([data-imberio-dsf-grid="1"]) {
                 display: none !important;
             }
             [data-imberio-dsf-status-bar="1"] {
@@ -2215,12 +2217,15 @@
 
     function renderFilteredPreview(routeRoot, force) {
         if (!routeRoot || !hasActiveFilter()) return;
-        const nativePreview = routeRoot.querySelector('[class*="meta-preview-"]:not([data-imberio-dsf-preview])');
+        const nativePreviews = Array.from(routeRoot.querySelectorAll('[class*="meta-preview-"]:not([data-imberio-dsf-preview])'));
+        const nativePreview = nativePreviews[nativePreviews.length - 1] || null;
         const contentHost = nativePreview?.parentElement || routeRoot.querySelector('[class*="discover-content-"]');
         if (!contentHost) return;
 
-        if (nativePreview && nativePreview.getAttribute("data-imberio-dsf-hidden") !== "1") {
-            nativePreview.setAttribute("data-imberio-dsf-hidden", "1");
+        for (const np of nativePreviews) {
+            if (np.getAttribute("data-imberio-dsf-hidden") !== "1") {
+                np.setAttribute("data-imberio-dsf-hidden", "1");
+            }
         }
 
         const item = state.items[state.selectedIndex] || state.items[0] || null;
@@ -2533,7 +2538,8 @@
                 void loadFilteredBatch(true);
             } else {
                 const nativeGrid = routeRoot.querySelector('[class*="meta-items-container-"]:not([data-imberio-dsf-grid])');
-                if (nativeGrid && nativeGrid.getAttribute("data-imberio-dsf-hidden") !== "1") {
+                const unhiddenNativePreview = routeRoot.querySelector('[class*="meta-preview-"]:not([data-imberio-dsf-preview]):not([data-imberio-dsf-hidden="1"])');
+                if ((nativeGrid && nativeGrid.getAttribute("data-imberio-dsf-hidden") !== "1") || unhiddenNativePreview) {
                     syncFilteredGridIncremental(routeRoot, false);
                 }
             }

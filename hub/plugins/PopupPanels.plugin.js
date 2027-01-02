@@ -1,10 +1,10 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.6.1
+ * @version 2.6.2
  * @author iiMBdr
  * @default false
- * @changelog Added Cinema Iris Reveal clip-path animation, static 1:1 live backdrop on all routes (Discover, Calendar, Detail, Home) with zero zoom-out, neutralized seasonal decorations in modal, responsive split-screen height, stack-safe Back/replaceState history, deep Shadow DOM Escape handling, safe #enhanced deduplication, and single-write CSS.
+ * @changelog Fixed Cinema Iris Reveal open/close animation being cancelled on rapid sub-route redirects (e.g. #/settings -> #/settings/interface) and removed conflicting closing wrapper fade so both open and close iris animations play cleanly every time.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/PopupPanels.plugin.js
  */
 
@@ -814,12 +814,12 @@
                 to { opacity: 1; }
             }
             @keyframes imberioRmSheetIn {
-                from { opacity: 0.25; clip-path: inset(11% 8% 11% 8% round 32px); }
+                from { opacity: 0.15; clip-path: inset(14% 11% 14% 11% round 38px); }
                 to { opacity: 1; clip-path: inset(0% 0% 0% 0% round 24px); }
             }
             @keyframes imberioRmSheetOut {
                 from { opacity: 1; clip-path: inset(0% 0% 0% 0% round 24px); }
-                to { opacity: 0; clip-path: inset(9% 7% 9% 7% round 30px); }
+                to { opacity: 0; clip-path: inset(12% 10% 12% 10% round 36px); }
             }
 
             /* Keep Stremio's update/status toast stack neatly tucked in the bottom-right corner without blocking actions */
@@ -979,10 +979,10 @@
                 will-change: clip-path, opacity !important;
             }
             html.imberio-route-modal-active.imberio-rm-entering #${SHELL_HOST_ID} .imberio-rm-shell-card {
-                animation: imberioRmSheetIn 310ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                animation: imberioRmSheetIn 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
             }
             html.imberio-route-modal-active.imberio-route-modal-closing #${SHELL_HOST_ID} .imberio-rm-shell-card {
-                animation: imberioRmSheetOut 185ms cubic-bezier(0.4, 0, 1, 1) forwards;
+                animation: imberioRmSheetOut 210ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
             }
 
             /* Persistent Top Switcher Pill anchored cleanly to the exact top edge of the sheet */
@@ -1067,7 +1067,6 @@
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child:not([${BG_ATTR}="1"]) {
-                opacity: 0 !important;
                 pointer-events: none !important;
             }
 
@@ -1145,11 +1144,11 @@
             }
 
             html.imberio-route-modal-active.imberio-rm-entering:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
-                animation: imberioRmSheetIn 310ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                animation: imberioRmSheetIn 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
             }
 
             html.imberio-route-modal-active.imberio-route-modal-closing .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content {
-                animation: imberioRmSheetOut 185ms cubic-bezier(0.4, 0, 1, 1) forwards;
+                animation: imberioRmSheetOut 210ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
             }
 
             /* Eliminate Stremio's slow 350ms opacity-0 reload fade on cards INSIDE the popup sheet only */
@@ -1610,9 +1609,7 @@
                 enterTimer = setTimeout(() => {
                     enterTimer = null;
                     document.documentElement.classList.remove("imberio-rm-entering");
-                }, 310);
-            } else {
-                document.documentElement.classList.remove("imberio-rm-entering");
+                }, 360);
             }
 
             ensurePersistentShell();
