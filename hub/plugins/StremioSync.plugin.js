@@ -2,10 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.7
+ * @version 2.3.8
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Clicking a sent streaming/debrid/magnet embed in chat now plays that exact stream directly inside iMBerio's player (with full Cinemeta metadata & subtitles), while regular show/movie shares still open the details page.
+ * @changelog Added clean plugin unload teardown & panel-close bridge, restored the Friends Now Watching card with smart watch-state polling, fixed duplicate dock IDs, and hardened Nostr relay CLOSE handling & exponential reconnect backoff.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -3455,8 +3455,35 @@
   // plugin.js
   (function() {
     "use strict";
+    const PLUGIN_FILENAME = "StremioSync.plugin.js";
+    if (typeof window.__imberioStremioSyncCleanup === "function") {
+      try { window.__imberioStremioSyncCleanup(); } catch (e) {}
+    }
     if (window.__stremioSync) return;
     window.__stremioSync = true;
+    let alive = true;
+    const _intervals = [];
+    const _observers = [];
+    const _globalListeners = [];
+    const _wrappedProtos = [];
+    const _wrappedShellChannels = [];
+    let gapTrapSetter = null;
+    let syncIdleTimerRef = null;
+    let manageProfilesTimerRef = 0;
+    let settingsSavedUnsub = null;
+    const addInterval = (fn, ms) => {
+      const id = setInterval(() => { if (alive) fn(); }, ms);
+      _intervals.push(id);
+      return id;
+    };
+    const trackObserver = (obs) => {
+      _observers.push(obs);
+      return obs;
+    };
+    const onGlobal = (target, type, fn, opts) => {
+      target.addEventListener(type, fn, opts);
+      _globalListeners.push([target, type, fn, opts]);
+    };
     const STORE_KEY = "stremiosync:v1";
     const PROTO = 5;
     const DEFAULT_DELAY = 60;
@@ -5512,7 +5539,7 @@
           h.fatal(msg);
         }
         const clockOff = (s, way) => "Your clock is " + Math.max(1, Math.round(s / 60)) + " minutes " + way + " the host's. Set it to update automatically, then join again.";
-        function close() {
+        function close(immediate) {
           if (closed) return;
           closed = true;
           clearInterval(timer);
@@ -5523,7 +5550,11 @@
             } else publish({ k: "c", m: { t: "bye" } });
           }
           const p = pl;
-          setTimeout(() => p && p.close(), 1500);
+          if (immediate) {
+            if (p) p.close();
+          } else {
+            setTimeout(() => p && p.close(), 1500);
+          }
         }
         const timer = setInterval(tick2, T.tick);
         (async () => {
@@ -5679,15 +5710,16 @@
       retries = 0;
       scheduleReconnect();
     }
-    setInterval(() => {
+    addInterval(() => {
       if (ws && ws.readyState === 1 && S.conn === "connected" && Clock.mono() - lastFromServer > 3e3) reconnectNow("nothing from the server for 3 s");
     }, 500);
     function onNetworkChange() {
+      if (!alive) return;
       if (nl && nl.kick) nl.kick();
       if (ws) reconnectNow("the network changed");
     }
-    window.addEventListener("online", onNetworkChange);
-    function closeLinks() {
+    onGlobal(window, "online", onNetworkChange);
+    function closeLinks(immediate) {
       clearInterval(burstT);
       clearTimeout(retryT);
       if (ws) {
@@ -5701,7 +5733,7 @@
       if (nl) {
         const l = nl;
         nl = null;
-        l.close();
+        l.close(immediate);
       }
     }
     function startSession(sess) {
@@ -5717,6 +5749,7 @@
       S.conn = "connecting";
       S.connMsg = "";
       retries = 0;
+      if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
       connect();
       render();
       setTimeout(render, BUSY_AFTER + 20);
@@ -5910,6 +5943,7 @@
       S.rtt = -1;
       closeLinks();
       sentKey = null;
+      if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
       if (!silent) render();
     }
     function send(m) {
@@ -6118,7 +6152,16 @@
         this._seekAt = 0;
         this._seekSeen = false;
         this._seekTo = null;
-        ipc.addEventListener("message", (evt) => this._onMessage(evt && evt.data));
+        this._ipc = ipc;
+        this._boundOnMessage = (evt) => { if (alive) this._onMessage(evt && evt.data); };
+        ipc.addEventListener("message", this._boundOnMessage);
+      }
+      destroy() {
+        try {
+          if (this._ipc && this._boundOnMessage) this._ipc.removeEventListener("message", this._boundOnMessage);
+        } catch (e) {}
+        this._ipc = null;
+        this._boundOnMessage = null;
       }
       _send(action, payload) {
         sendShell(action, payload);
@@ -6433,7 +6476,8 @@
     }
     let pick = null;
     let navs = 0;
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+      if (!alive) return;
       navs++;
       if (pick && pick.played && isPlayer()) pick.played.reached = true;
     });
@@ -6761,7 +6805,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
     }
     let scanning = false;
-    setInterval(() => {
+    addInterval(() => {
       if (scanning || (!inRoom() && !hostBtn && !pick)) return;
       scanning = true;
       scanSources().finally(() => {
@@ -6867,18 +6911,34 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       };
     }
 
+    let watchPollTimer = null;
+    const hasAcceptedFriendsNow = () => Array.isArray(settings.friends) && settings.friends.some((f) => f && f.status === "friend");
+    const shouldPollWatchState = () => alive && isPlayer() && (inRoom() || (settings.shareWatching !== false && hasAcceptedFriendsNow()));
+    const syncWatchPollTimer = () => {
+      const need = shouldPollWatchState();
+      if (need && !watchPollTimer) {
+        watchPollTimer = setInterval(() => { void pollPlayerWatchState(); }, 1500);
+      } else if (!need && watchPollTimer) {
+        clearInterval(watchPollTimer);
+        watchPollTimer = null;
+      }
+    };
     const pollPlayerWatchState = async () => {
-      if (!isPlayer()) {
-        if (!playerTitle && !playerKeyNow) return;
+      if (!alive) return;
+      syncWatchPollTimer();
+      if (!isPlayer() || (!inRoom() && (settings.shareWatching === false || !hasAcceptedFriendsNow()))) {
+        if (!playerTitle && !playerKeyNow && !playerSeriesInfo) return;
         playerTitle = "";
         playerKeyNow = "";
         playerSeriesInfo = null;
+        lastWatchSig = "";
         if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
           Friends.notifyWatchingChanged();
         }
         return;
       }
       const p = await coreState("player");
+      if (!alive) return;
       playerTitle = p && typeof p.title === "string" ? p.title.replace(/\s+/g, " ").trim() : "";
       playerKeyNow = mediaKey() || "";
       playerSeriesInfo = (p && p.seriesInfo && typeof p.seriesInfo === "object") ? p.seriesInfo : null;
@@ -6891,8 +6951,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         }
       }
     };
-    window.addEventListener("hashchange", () => { void pollPlayerWatchState(); });
-    setInterval(pollPlayerWatchState, 1500);
+    onGlobal(window, "hashchange", () => { syncWatchPollTimer(); void pollPlayerWatchState(); });
+    syncWatchPollTimer();
     const mediaTitle = () => playerTitle.slice(0, 120);
     const NOTICE_VIDEOS = /* @__PURE__ */ new Map();
     for (const [bytes, dur] of [[10125, 30], [15357, 120], [14363, 30], [19935, 120], [11975, 30], [17965, 120], [14816, 30], [20125, 120], [16440, 30], [21982, 120], [17692, 30], [23322, 120], [14302, 30], [19856, 120], [20550, 30], [29947, 120], [13755, 30], [19276, 120], [25028, 30], [31449, 120], [14879, 30], [20308, 120], [22680, 30], [28282, 120], [406089, 8], [429636, 10], [417188, 8], [436829, 10], [406404, 8], [431187, 10], [406636, 8], [430778, 10], [410052, 8], [431405, 10], [409851, 8], [434631, 10], [407336, 8], [431680, 10], [422926, 8], [437552, 10], [417231, 8], [432813, 10], [411630, 8], [429427, 10], [416584, 8], [437210, 10], [420256, 8], [439631, 10], [416056, 8], [432944, 10], [429881, 8], [447519, 10], [425199, 8], [438738, 10], [410511, 8], [435090, 10], [409719, 8], [434002, 10], [414378, 8], [436973, 10], [416002, 8], [431172, 10], [400976, 8], [423363, 10], [416182, 8], [435078, 10], [412188, 8], [429961, 10], [407389, 8], [431785, 10], [137472, 10], [405654, 8], [427005, 10], [414436, 8], [431578, 10], [414298, 8], [431657, 10], [433923, 8], [456547, 10], [415943, 8], [437865, 10], [408922, 8], [432012, 10], [416228, 8], [438974, 10], [413778, 8], [434794, 10], [402648, 8], [426254, 10], [403784, 8], [428818, 10], [434596, 8], [455676, 10], [55838, 10], [415159, 8], [433313, 10], [415250, 8], [432035, 10], [419446, 8], [434857, 10], [409183, 8], [433754, 10], [413419, 8], [431406, 10], [419051, 8], [437162, 10], [411119, 8], [431514, 10], [408125, 8], [431808, 10], [302671, 10], [421667, 8], [436264, 10], [416961, 8], [434055, 10], [416790, 8], [436485, 10], [92557, 30], [126277, 30], [155660, 30], [114476, 30], [120032, 30], [44168, 20], [100260, 30], [75761, 30], [111921, 30], [136997, 30], [103926, 30], [119005, 30], [52477, 20], [71602, 30], [119053, 30], [110583, 30], [72786, 30], [68203, 30], [101310, 30], [66340, 20], [101139, 30], [103694, 30], [61751, 30], [108177, 30], [72563, 30], [52312, 20], [71592, 30], [105436, 30], [154751, 30], [49408, 20], [109148, 30], [99802, 30], [74934, 30], [113779, 30], [87705, 30], [107701, 30], [47684, 20], [81867, 30], [73615, 30], [64080, 30], [98862, 30], [68828, 30], [92203, 30], [63669, 20], [73819, 30], [103398, 30], [11992, 30], [18911, 30], [14766, 30], [18677, 30], [23172, 30], [20404, 30], [22722, 30], [18408, 30], [18847, 30], [17361, 30], [27966, 30], [19987, 30], [1302411, 30], [150996, 30], [46250, 6], [1599648, 30.058], [133138, 30], [32080, 4], [1184727, 30.058], [118743, 30], [56139, 7], [2044281, 30.058], [149660, 30], [2119075, 30], [148959, 30], [2850807, 30.058], [174313, 30], [44614, 5], [1996230, 30.058], [148989, 30], [2952485, 30], [134544, 30], [143452, 30], [36189, 4], [1543594, 30.058], [136909, 30], [1328447, 30], [149707, 30]]) NOTICE_VIDEOS.set(bytes, (NOTICE_VIDEOS.get(bytes) || []).concat(dur));
@@ -6989,6 +7049,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         enumerable: rawTime.enumerable,
         get: rawTime.get,
         set(t) {
+          if (!alive) {
+            rawTime.set.call(this, t);
+            return;
+          }
           if (preload(this)) {
           } else if (inPlayerFix) {
             if (this === getVideo()) note("the player moved itself", fmt(rawTime.get.call(this)), "→", fmt(Number(t)), "to get past a stall: not a skip");
@@ -7003,6 +7067,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       if (!proto || typeof proto.poll !== "function" || proto.poll.__stremiosync) return false;
       const poll = proto.poll;
       const wrapped = function() {
+        if (!alive) return poll.apply(this, arguments);
         inPlayerFix++;
         try {
           return poll.apply(this, arguments);
@@ -7012,14 +7077,13 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       };
       wrapped.__stremiosync = true;
       proto.poll = wrapped;
+      _wrappedProtos.push([proto, "poll", poll, wrapped]);
       return true;
     }
     (function armGapTrap() {
       const P = Object.prototype;
       if (Object.getOwnPropertyDescriptor(P, "gapController")) return;
-      Object.defineProperty(P, "gapController", { configurable: true, enumerable: false, get() {
-        return void 0;
-      }, set(first) {
+      gapTrapSetter = function(first) {
         let cur = first;
         Object.defineProperty(this, "gapController", {
           configurable: true,
@@ -7029,11 +7093,14 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           },
           set(x) {
             cur = x;
-            if (wrapGapController(x)) delete P.gapController;
+            if (alive && wrapGapController(x)) delete P.gapController;
           }
         });
-        if (wrapGapController(first)) delete P.gapController;
-      } });
+        if (alive && wrapGapController(first)) delete P.gapController;
+      };
+      Object.defineProperty(P, "gapController", { configurable: true, enumerable: false, get() {
+        return void 0;
+      }, set: gapTrapSetter });
     })();
     let ourShellMessage = false;
     function noteShellOut(data) {
@@ -7177,6 +7244,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       ctl = obj;
       ctlDispatch = fn;
       const wrapped = function(action, options) {
+        if (!alive) return fn.call(this, action, options);
         return gateCommand(this, action, options, fn);
       };
       wrapped.__stremiosyncOrig = fn;
@@ -7236,7 +7304,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         adoptController(c, c.dispatch);
       }
     }
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+      if (!alive) return;
       ctl = null;
       ctlDispatch = null;
       if (!isPlayer()) {
@@ -7247,7 +7316,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       if (c && c.dispatch && c.dispatch.__stremiosyncOrig) adoptController(c, c.dispatch);
       armControllerTrap();
     });
-    if (isPlayer()) setTimeout(syncController, 0);
+    if (isPlayer()) setTimeout(() => { if (alive) syncController(); }, 0);
     function stremioCommand(propName, propValue) {
       if (!ctlActive() || !ctlDispatch) return false;
       ourCommand = true;
@@ -7438,10 +7507,12 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
     }
     function wrapShellChannel() {
+      if (!alive) return;
       [[window.ipc, "postMessage"], [window.qt && window.qt.webChannelTransport, "send"], [window.chrome && window.chrome.webview, "postMessage"]].forEach(([obj, name]) => {
         if (!obj || typeof obj[name] !== "function" || obj[name].__stremiosync) return;
         const orig = obj[name];
         const wrapped = function(data) {
+          if (!alive) return orig.call(this, data);
           if (!ourShellMessage) noteShellOut(data);
           const out = ourShellMessage ? data : rewriteShellMessage(data);
           if (out === null) return void 0;
@@ -7450,13 +7521,14 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         wrapped.__stremiosync = true;
         try {
           obj[name] = wrapped;
+          _wrappedShellChannels.push([obj, name, orig, wrapped]);
         } catch (e) {
         }
       });
     }
     wrapShellChannel();
-    window.addEventListener("hashchange", wrapShellChannel);
-    setInterval(() => {
+    onGlobal(window, "hashchange", wrapShellChannel);
+    addInterval(() => {
       if (isPlayer() || inRoom()) wrapShellChannel();
     }, 15e3);
     let lastSeekFix = 0, last = null;
@@ -7586,7 +7658,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         return hideCover("add-ons too slow");
       }
     }
-    window.addEventListener("keydown", (e) => {
+    onGlobal(window, "keydown", (e) => {
+      if (!alive) return;
       if (cover && e.key === "Escape" && e.isTrusted) {
         e.stopImmediatePropagation();
         e.preventDefault();
@@ -7635,7 +7708,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       setTimeout(wait, 100);
     }
     let bootKey = null, opened = { key: null, at: 0 };
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
       bootKey = null;
     });
     function currentVisit() {
@@ -7781,8 +7854,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       const kick = () => setTimeout(tick, 0);
       ["play", "pause", "seeked"].forEach((e) => v.addEventListener(e, kick));
     }
-    new MutationObserver((records) => {
-      if (!isPlayer()) return;
+    trackObserver(new MutationObserver((records) => {
+      if (!alive || !isPlayer()) return;
       for (const r of records) for (const n of r.addedNodes) {
         const vids = n.nodeName === "VIDEO" ? [n] : n.querySelectorAll ? n.querySelectorAll("video") : [];
         for (const v of vids) {
@@ -7796,11 +7869,11 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           }
           holdPaused(v);
           setTimeout(() => {
-            if (v.isConnected && v.id !== "stremio-shell-bridge-video") hook(v);
+            if (alive && v.isConnected && v.id !== "stremio-shell-bridge-video") hook(v);
           }, 0);
         }
       }
-    }).observe(document.documentElement, { childList: true, subtree: true });
+    })).observe(document.documentElement, { childList: true, subtree: true });
     function applyPlay(v, shouldPause) {
       pending.paused = !!shouldPause;
       pending.pausedAt = Date.now();
@@ -8520,7 +8593,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
       render();
     }
-    setInterval(checkDrop, 1e3);
+    addInterval(checkDrop, 1e3);
     function awayInfo() {
       if (!S.session) return null;
       if (viaNostr()) return nostrAway && { ...nostrAway, locked: !nostrAway.dropped };
@@ -8896,10 +8969,12 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     let tickTimer = null;
     function scheduleNextTick() {
       if (tickTimer) clearTimeout(tickTimer);
+      if (!alive) return;
       const active = inRoom() || !!S.session || isPlayer() || !!pick || !!opening || !!following;
       const delay = active ? 250 : 2500;
       tickTimer = setTimeout(() => {
         tickTimer = null;
+        if (!alive) return;
         if (!document.hidden || inRoom() || !!S.session || isPlayer()) {
           tick();
         }
@@ -8908,9 +8983,11 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     }
     scheduleNextTick();
     const pageName = () => location.hash.split("?")[0].split("/")[1] || "home";
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+      if (!alive) return;
       note("page:", pageName(), mediaKey() || "");
       setTimeout(() => {
+        if (!alive) return;
         tick();
         scheduleNextTick();
       }, 50);
@@ -9107,7 +9184,7 @@ ${SERVERS_CSS}
 .fr-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
 .fr-row{display:flex;flex-direction:column;gap:8px;padding:8px 10px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid var(--ss-line)}
 .fr-row-top{display:flex;align-items:center;gap:10px;width:100%}
-.fr-watch-card{display:flex;align-items:center;gap:9px;width:100%;padding:6px 8px;border-radius:calc(var(--ss-radius) - 2px);background:rgba(123,91,245,.1);border:1px solid rgba(123,91,245,.28);color:inherit;text-align:left;cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s,transform .12s}
+.fr-watch-card{display:flex;align-items:center;gap:9px;width:100%;box-sizing:border-box;margin-top:2px;padding:6px 8px;border-radius:calc(var(--ss-radius) - 2px);background:rgba(123,91,245,.1);border:1px solid rgba(123,91,245,.28);color:inherit;text-align:left;cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s,transform .12s}
 .fr-watch-card:hover{background:rgba(123,91,245,.18);border-color:rgba(167,139,250,.55)}
 .fr-watch-card.room{background:rgba(34,197,94,.08);border-color:rgba(34,197,94,.28)}
 .fr-watch-card.room:hover{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.52)}
@@ -10062,6 +10139,7 @@ ${SERVERS_CSS}
           if (patch.status) f.status = patch.status;
         }
         save();
+        if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
         return f;
       }
 
@@ -10073,6 +10151,7 @@ ${SERVERS_CSS}
           if (inv.pub === pub) incomingInvites.delete(id);
         }
         save();
+        if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
       }
 
       function relaysList() {
@@ -10418,6 +10497,10 @@ ${SERVERS_CSS}
           if (oldJob.pub === pub) {
             clearTimeout(oldJob.timer);
             pendingStoredCal.delete(oldSub);
+            const closeFrame = JSON.stringify(["CLOSE", oldSub]);
+            for (const ws2 of openSockets) {
+              try { ws2.send(closeFrame); } catch (e) {}
+            }
           }
         }
         const subId = "ssc-" + Math.random().toString(36).slice(2, 8);
@@ -11126,23 +11209,70 @@ ${SERVERS_CSS}
         } catch (e) {}
       }
 
+      const RELAY_BACKOFF_MIN_MS = 6e3;
+      const RELAY_BACKOFF_MAX_MS = 60e3;
+      const relayBackoffMs = new Map();
+      const relayReconnectTimers = new Map();
+      let calPrefetchTimer1 = null;
+      let calPrefetchTimer2 = null;
+      let calPrefetchInterval = null;
+      let onlinePruneInterval = null;
+      let presenceInterval = null;
+      let inboxRefreshInterval = null;
+
+      function scheduleRelayReconnect(url) {
+        if (!started || !alive) return;
+        if (relayReconnectTimers.has(url)) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        const delay = relayBackoffMs.get(url) || RELAY_BACKOFF_MIN_MS;
+        relayBackoffMs.set(url, Math.min(RELAY_BACKOFF_MAX_MS, delay * 2));
+        const tid = setTimeout(() => {
+          relayReconnectTimers.delete(url);
+          if (!started || !alive) return;
+          if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+          connectRelay(url);
+        }, delay);
+        relayReconnectTimers.set(url, tid);
+      }
+
+      function onRelaysOnline() {
+        if (!started || !alive) return;
+        for (const r of relaysList()) {
+          relayBackoffMs.set(r, RELAY_BACKOFF_MIN_MS);
+          const tid = relayReconnectTimers.get(r);
+          if (tid) {
+            clearTimeout(tid);
+            relayReconnectTimers.delete(r);
+          }
+          if (!sockets.has(r)) connectRelay(r);
+        }
+      }
+
       function connectRelay(url) {
-        if (sockets.has(url)) return;
+        if (!started || !alive || sockets.has(url)) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
         let ws2;
-        try { ws2 = new WebSocket(url); } catch (e) { return; }
+        try { ws2 = new WebSocket(url); } catch (e) { scheduleRelayReconnect(url); return; }
         sockets.set(url, ws2);
         const subLive = "ssf-" + Math.random().toString(36).slice(2, 8);
         ws2.onopen = () => {
+          if (!started || !alive) {
+            try { ws2.close(); } catch (e) {}
+            return;
+          }
+          relayBackoffMs.set(url, RELAY_BACKOFF_MIN_MS);
           try {
             ws2.send(JSON.stringify(["REQ", subLive, { kinds: [KIND], "#p": [myPub] }]));
           } catch (e) {}
           refreshInboxOnSocket(ws2);
           setTimeout(() => {
+            if (!started || !alive) return;
             if (settings.username) publishProfile();
             broadcastPresence(false, ws2);
           }, 400);
         };
         ws2.onmessage = (m) => {
+          if (!started || !alive) return;
           try {
             const arr = JSON.parse(m.data);
             if (!Array.isArray(arr)) return;
@@ -11173,23 +11303,40 @@ ${SERVERS_CSS}
         ws2.onclose = () => {
           inboxSubIds.delete(ws2);
           if (sockets.get(url) === ws2) sockets.delete(url);
-          setTimeout(() => { if (started) connectRelay(url); }, 6e3);
+          if (started && alive) scheduleRelayReconnect(url);
         };
         ws2.onerror = () => { try { ws2.close(); } catch (e) {} };
       }
 
       async function start() {
-        if (started) return;
+        if (started || !alive) return;
         started = true;
         await initKeys();
-        for (const r of relaysList()) connectRelay(r);
+        if (!started || !alive) return;
+        for (const r of relaysList()) {
+          relayBackoffMs.set(r, RELAY_BACKOFF_MIN_MS);
+          connectRelay(r);
+        }
         window.addEventListener("tvtc:snapshot-updated", scheduleStoredCalendarPublish);
         window.addEventListener("beforeunload", sendOfflineNow);
         window.addEventListener("pagehide", sendOfflineNow);
-        setTimeout(() => { void publishStoredCalendarToAllFriends(false); prefetchAllFriendsStoredCalendars(); }, 5e3);
-        setTimeout(prefetchAllFriendsStoredCalendars, 14e3);
-        setInterval(prefetchAllFriendsStoredCalendars, 5 * 60e3);
-        setInterval(() => {
+        window.addEventListener("online", onRelaysOnline);
+        calPrefetchTimer1 = setTimeout(() => {
+          calPrefetchTimer1 = null;
+          if (!started || !alive) return;
+          void publishStoredCalendarToAllFriends(false);
+          prefetchAllFriendsStoredCalendars();
+        }, 5e3);
+        calPrefetchTimer2 = setTimeout(() => {
+          calPrefetchTimer2 = null;
+          if (!started || !alive) return;
+          prefetchAllFriendsStoredCalendars();
+        }, 14e3);
+        calPrefetchInterval = setInterval(() => {
+          if (started && alive) prefetchAllFriendsStoredCalendars();
+        }, 5 * 60e3);
+        onlinePruneInterval = setInterval(() => {
+          if (!started || !alive) return;
           const nowMs = Date.now();
           let changed = false;
           for (const [pub, st] of online) {
@@ -11197,7 +11344,8 @@ ${SERVERS_CSS}
           }
           if (changed) renderSoon();
         }, 3e3);
-        setInterval(() => {
+        presenceInterval = setInterval(() => {
+          if (!started || !alive) return;
           const now = Date.now();
           for (const [id, inv] of incomingInvites) {
             if (now - inv.at > INVITE_TTL) incomingInvites.delete(id);
@@ -11206,10 +11354,45 @@ ${SERVERS_CSS}
           flushPendingInvites();
           renderPopups();
         }, 6e3);
-        setInterval(() => {
+        inboxRefreshInterval = setInterval(() => {
+          if (!started || !alive) return;
           for (const ws2 of sockets.values()) refreshInboxOnSocket(ws2);
           void publishStoredCalendarToAllFriends(false);
         }, 45e3);
+      }
+
+      function stop() {
+        started = false;
+        window.removeEventListener("tvtc:snapshot-updated", scheduleStoredCalendarPublish);
+        window.removeEventListener("beforeunload", sendOfflineNow);
+        window.removeEventListener("pagehide", sendOfflineNow);
+        window.removeEventListener("online", onRelaysOnline);
+        if (calPrefetchTimer1) { clearTimeout(calPrefetchTimer1); calPrefetchTimer1 = null; }
+        if (calPrefetchTimer2) { clearTimeout(calPrefetchTimer2); calPrefetchTimer2 = null; }
+        if (calPrefetchInterval) { clearInterval(calPrefetchInterval); calPrefetchInterval = null; }
+        if (onlinePruneInterval) { clearInterval(onlinePruneInterval); onlinePruneInterval = null; }
+        if (presenceInterval) { clearInterval(presenceInterval); presenceInterval = null; }
+        if (inboxRefreshInterval) { clearInterval(inboxRefreshInterval); inboxRefreshInterval = null; }
+        if (pendingInviteTimer) { clearInterval(pendingInviteTimer); pendingInviteTimer = null; }
+        if (presencePushTimer) { clearTimeout(presencePushTimer); presencePushTimer = null; }
+        if (storedCalPushTimer) { clearTimeout(storedCalPushTimer); storedCalPushTimer = null; }
+        for (const tid of relayReconnectTimers.values()) clearTimeout(tid);
+        relayReconnectTimers.clear();
+        for (const job of pendingCalendar.values()) clearTimeout(job.timer);
+        pendingCalendar.clear();
+        for (const job of pendingStoredCal.values()) clearTimeout(job.timer);
+        pendingStoredCal.clear();
+        for (const job of searchSubs.values()) clearTimeout(job.timer);
+        searchSubs.clear();
+        for (const key of [...popupControllers.keys()]) stopPopupTimer(key);
+        try { sendOfflineNow(); } catch (e) {}
+        for (const ws2 of sockets.values()) {
+          if (!ws2) continue;
+          ws2.onopen = ws2.onmessage = ws2.onclose = ws2.onerror = null;
+          try { ws2.close(); } catch (e) {}
+        }
+        sockets.clear();
+        inboxSubIds.clear();
       }
 
       let pendingInviteTimer = null;
@@ -12071,18 +12254,20 @@ ${SERVERS_CSS}
           const renderRow = (f, openUp) => {
             const st = statusOf(f.pub);
             const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
-            const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Active now") : "Offline";
+            const topSub = st.online ? (st.inRoom ? "In a Watch Room" : st.watching ? "Watching now" : "Active now") : "Offline";
             const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
             const unreadDm = unreadChatFor(f.pub);
-            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}">
+            const watchCard = st.online && st.watching ? friendWatchCardHTML(st) : "";
+            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}${watchCard ? " has-watch" : ""}">
               <div class="fr-row-top">
                 <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="View ${esc(displayLabel(f))} profile">
-                  <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                  <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st ${st.watching ? "watch" : "on"}"></span>` : ""}</span>
                   <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
                 </button>
                 <div class="fr-acts">${compactForRoom ? "" : `<button type="button" class="fr-btn chat-ic" data-a="openchat" data-pub="${esc(f.pub)}" title="Chat with ${esc(displayLabel(f))}" aria-label="Chat with ${esc(displayLabel(f))}">${CHAT_IC}${unreadDm > 0 ? `<span class="fr-chat-dot"></span>` : ""}</button>`}<button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
               </div>
+              ${watchCard}
               ${menuOpen ? `<div class="fr-dd-pill${openUp ? " up" : ""}" role="menu"><button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button><button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button></div>` : ""}
             </div>`;
           };
@@ -12385,6 +12570,7 @@ ${SERVERS_CSS}
 
       return {
         start,
+        stop,
         myId: () => formatFriendId(myPub),
         myShortId: () => shortId(myPub),
         myUsername: () => normalizeUsername(settings.username),
@@ -12452,6 +12638,7 @@ ${SERVERS_CSS}
     })();
     window.StremioSyncCalendarBridge = { request: (pub) => Friends.requestCalendar(pub) };
     window.StremioSyncInviteBridge = { open: () => { if (!S.open) toggle(); } };
+    window.__imberioStremioSyncClosePanel = () => { if (S.open) toggle(); };
     window.StremioSyncChatBridge = {
       getFriends: () => Friends.listAcceptedFriendsForBridge(),
       sendMediaCard: (pub, media) => Friends.sendChatMessage(pub, "", media),
@@ -12507,15 +12694,17 @@ ${SERVERS_CSS}
     const GROUP_ICON = "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z";
     function makeDock(t) {
       const el = document.createElement("div");
-      el.id = "stremiosync-dock";
       el.dataset.stremiosyncDock = "1";
       el.dataset.kind = t.kind;
       el.setAttribute("role", "button");
       el.tabIndex = -1;
       const iconEl = t.sample && t.sample.querySelector("svg");
       const iconCls = iconEl ? iconEl.getAttribute("class") || "" : "";
-      if (t.sample) el.className = t.sample.className.split(/\s+/).filter((c) => c && !/^(disabled|active|selected|open)$/.test(c)).join(" ");
-      else el.style.cssText = "display:flex;align-items:center;justify-content:center;width:3rem;height:3rem;cursor:pointer;color:#fff;";
+      if (t.sample) el.className = t.sample.className.split(/\s+/).filter((c) => c && !/^(disabled|active|selected|open)$/.test(c)).concat("stremiosync-dock").join(" ");
+      else {
+        el.className = "stremiosync-dock";
+        el.style.cssText = "display:flex;align-items:center;justify-content:center;width:3rem;height:3rem;cursor:pointer;color:#fff;";
+      }
       el.style.position = "relative";
       el.innerHTML = `<svg viewBox="0 0 24 24" class="${esc(iconCls)}"${iconCls ? "" : ' style="width:1.5rem;height:1.5rem"'}><path fill="currentColor" d="${GROUP_ICON}"/></svg><span style="position:absolute;top:22%;right:20%;width:7px;height:7px;border-radius:50%;pointer-events:none;display:none"></span>`;
       el.addEventListener("click", (e) => {
@@ -12664,14 +12853,15 @@ ${SERVERS_CSS}
       makeDraggable();
       uiBuilt = true;
       let lastMove = Date.now(), lastKeepAwake = 0;
-      document.addEventListener("mousemove", () => {
-        if (!isPlayer() && !S.open) return;
+      onGlobal(document, "mousemove", () => {
+        if (!alive || (!isPlayer() && !S.open)) return;
         const now = Date.now();
         if (now - lastMove < 120) return;
         lastMove = now;
         syncIdle();
       }, true);
       const syncIdle = () => {
+        if (!alive) return;
         let hide = false;
         const playerEl = isPlayer() ? document.querySelector('[class*="player-container"]') : null;
         const overlayHidden = Boolean(
@@ -12694,26 +12884,28 @@ ${SERVERS_CSS}
           pc.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
         }
       };
-      let syncIdleTimer = null;
       const scheduleSyncIdle = () => {
-        if (syncIdleTimer) clearTimeout(syncIdleTimer);
+        if (syncIdleTimerRef) clearTimeout(syncIdleTimerRef);
+        if (!alive) return;
         const fast = isPlayer() || S.open;
-        syncIdleTimer = setTimeout(() => {
-          syncIdleTimer = null;
+        syncIdleTimerRef = setTimeout(() => {
+          syncIdleTimerRef = null;
+          if (!alive) return;
           if (!document.hidden || fast) syncIdle();
           scheduleSyncIdle();
         }, fast ? 150 : 2500);
       };
       let dockMicroQueued = false;
       const queueImmediateDockSync = () => {
-        if (dockMicroQueued) return;
+        if (!alive || dockMicroQueued) return;
         dockMicroQueued = true;
         Promise.resolve().then(() => {
           dockMicroQueued = false;
-          syncDock();
+          if (alive) syncDock();
         });
       };
-      const dockObserver = new MutationObserver((mutations) => {
+      const dockObserver = trackObserver(new MutationObserver((mutations) => {
+        if (!alive) return;
         for (let i = 0; i < mutations.length; i++) {
           const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
@@ -12733,25 +12925,27 @@ ${SERVERS_CSS}
             }
           }
         }
-      });
+      }));
       dockObserver.observe(document.getElementById("app") || document.body || document.documentElement, { childList: true, subtree: true });
       syncDock();
       scheduleSyncIdle();
-      window.addEventListener("hashchange", () => {
+      onGlobal(window, "hashchange", () => {
+        if (!alive) return;
         syncIdle();
         queueImmediateDockSync();
         scheduleSyncIdle();
       });
       const leftWindow = (e) => {
-        if (S.open && inPlayerDock() && !e.relatedTarget) e.stopImmediatePropagation();
+        if (alive && S.open && inPlayerDock() && !e.relatedTarget) e.stopImmediatePropagation();
       };
-      ["mouseout", "mouseleave", "pointerout", "pointerleave"].forEach((t) => window.addEventListener(t, leftWindow, true));
-      window.addEventListener("resize", () => {
+      ["mouseout", "mouseleave", "pointerout", "pointerleave"].forEach((t) => onGlobal(window, t, leftWindow, true));
+      onGlobal(window, "resize", () => {
+        if (!alive) return;
         placePill();
         placePanel();
       });
-      document.addEventListener("mousedown", (e) => {
-        if (!S.open) return;
+      onGlobal(document, "mousedown", (e) => {
+        if (!alive || !S.open) return;
         const path = e.composedPath();
         if (path.includes(hostEl) || path.some((n) => isDockEl(n))) return;
         const onControls = path.some((el) => el.classList && [...el.classList].some((c) => /^(control-bar-|nav-bar-layer|horizontal-nav-bar-|menu-layer|side-drawer|buttons-container)/.test(c)));
@@ -13197,6 +13391,8 @@ ${SERVERS_CSS}
       if (settings.server) addServer(settings.server);
       save();
       redrawServers();
+      syncWatchPollTimer();
+      void pollPlayerWatchState();
       if (typeof Friends === "object" && Friends && typeof Friends.broadcastPresence === "function") {
         Friends.broadcastPresence(true);
       }
@@ -13256,7 +13452,10 @@ ${SERVERS_CSS}
           else values[p.key] = v;
         }
         applyPrefs(values);
-        if (typeof seAPI.onSettingsSaved === "function") seAPI.onSettingsSaved((all) => applyPrefs(all || {}));
+        if (typeof seAPI.onSettingsSaved === "function") {
+          const unsub = seAPI.onSettingsSaved((all) => { if (alive) applyPrefs(all || {}); });
+          if (typeof unsub === "function") settingsSavedUnsub = unsub;
+        }
       } catch (e) {
         log.warn("couldn't read the plugin settings:", e);
       }
@@ -13532,14 +13731,15 @@ ${SERVERS_CSS}
       applyCustomAvatarToStremioUI();
       enhanceManageProfilesPage();
     }
-    document.addEventListener("click", (e) => {
+    onGlobal(document, "click", (e) => {
+      if (!alive) return;
       const img = e.target && e.target.closest ? e.target.closest('img[src*="/images/avatars/avatar-"]') : null;
       if (!img || !validCustomAvatar() || !inAvatarPicker(img)) return;
       settings.customAvatar = "";
       save();
       Friends.publishProfile();
       Friends.broadcastPresence(true);
-      setTimeout(refreshAvatarUI, 50);
+      setTimeout(() => { if (alive) refreshAvatarUI(); }, 50);
     }, true);
     function enhanceSettingsPage() {
       const field = document.querySelector('input.plugin-setting-input[data-key="server"]');
@@ -14432,22 +14632,121 @@ ${SERVERS_CSS}
       const keep = Object.entries(h).filter(([, s]) => s && Date.now() - s.savedAt < 24 * 3600 * 1e3).sort((a, b) => b[1].savedAt - a[1].savedAt).slice(0, 10);
       settings.hosted = Object.fromEntries(keep);
     }
+    function cleanup() {
+      if (!alive) return;
+      alive = false;
+      try { Friends.stop(); } catch (e) {}
+      try { closeLinks(true); } catch (e) {}
+      if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
+      if (coverTimer) { clearInterval(coverTimer); coverTimer = null; }
+      if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+      if (syncIdleTimerRef) { clearTimeout(syncIdleTimerRef); syncIdleTimerRef = null; }
+      if (manageProfilesTimerRef) { clearTimeout(manageProfilesTimerRef); manageProfilesTimerRef = 0; }
+      if (waitPulseT) { clearTimeout(waitPulseT); waitPulseT = null; }
+      if (typeof swapT !== "undefined" && swapT) { clearTimeout(swapT); swapT = null; }
+      for (const id of _intervals) clearInterval(id);
+      _intervals.length = 0;
+      for (const obs of _observers) {
+        try { obs.disconnect(); } catch (e) {}
+      }
+      _observers.length = 0;
+      for (const [target, type, fn, opts] of _globalListeners) {
+        try { target.removeEventListener(type, fn, opts); } catch (e) {}
+      }
+      _globalListeners.length = 0;
+      if (typeof settingsSavedUnsub === "function") {
+        try { settingsSavedUnsub(); } catch (e) {}
+        settingsSavedUnsub = null;
+      }
+      if (mpvShell && typeof mpvShell.destroy === "function") {
+        try { mpvShell.destroy(); } catch (e) {}
+      }
+      try { disarmTrap(); } catch (e) {}
+      if (gapTrapSetter) {
+        const d = Object.getOwnPropertyDescriptor(Object.prototype, "gapController");
+        if (d && d.set === gapTrapSetter) {
+          try { delete Object.prototype.gapController; } catch (e) {}
+        }
+        gapTrapSetter = null;
+      }
+      if (MEDIA && rawTime) {
+        try { Object.defineProperty(MEDIA, "currentTime", rawTime); } catch (e) {}
+      }
+      for (const [proto, key, orig, wrapped] of _wrappedProtos) {
+        try {
+          if (proto && proto[key] === wrapped) proto[key] = orig;
+        } catch (e) {}
+      }
+      _wrappedProtos.length = 0;
+      if (ctl && ctl.dispatch && ctl.dispatch.__stremiosyncOrig) {
+        try {
+          Object.defineProperty(ctl, "dispatch", { configurable: true, writable: true, enumerable: true, value: ctl.dispatch.__stremiosyncOrig });
+        } catch (e) {}
+      }
+      ctl = null;
+      ctlDispatch = null;
+      for (const [obj, name, orig, wrapped] of _wrappedShellChannels) {
+        try {
+          if (obj && obj[name] === wrapped) obj[name] = orig;
+        } catch (e) {}
+      }
+      _wrappedShellChannels.length = 0;
+
+      S.open = false;
+      S.session = null;
+      S.room = null;
+      S.rs = null;
+      removeAllDocks();
+      if (paceEl) { paceEl.remove(); paceEl = null; }
+      if (hostBtn) { hostBtn.remove(); hostBtn = null; }
+      if (hostEl) { hostEl.remove(); hostEl = null; }
+      document.getElementById("stremiosync-root")?.remove();
+      document.getElementById("stremiosync-speed")?.remove();
+      document.getElementById("stremiosync-lock")?.remove();
+      document.getElementById("stremiosync-marks")?.remove();
+      document.getElementById("stremiosync-servers-css")?.remove();
+      document.getElementById(CUSTOM_AVATAR_STYLE_ID)?.remove();
+      document.getElementById("ss-custom-avatar-bar")?.remove();
+      speedStyle = null;
+      lockStyle = null;
+      for (const img of document.querySelectorAll("img[data-ss-orig-src]")) {
+        img.src = img.dataset.ssOrigSrc;
+        delete img.dataset.ssOrigSrc;
+      }
+
+      window.__stremioSync = false;
+      delete window.__imberioStremioSyncClosePanel;
+      delete window.StremioSyncCalendarBridge;
+      delete window.StremioSyncInviteBridge;
+      delete window.StremioSyncChatBridge;
+      delete window.StremioSyncDebug;
+      if (window.__imberioStremioSyncCleanup === cleanup) {
+        delete window.__imberioStremioSyncCleanup;
+      }
+    }
+    window.__imberioStremioSyncCleanup = cleanup;
+    onGlobal(window, "imberio:plugins-changed", (e) => {
+      const d = e && e.detail;
+      if (d && d.pluginName === PLUGIN_FILENAME && d.loaded === false) cleanup();
+    });
+
     function init() {
+      if (!alive) return;
       bootKey = mediaKey() || null;
       buildUI();
       initPrefs();
-      new MutationObserver(enhanceSettingsPage).observe(document.body, { childList: true });
+      trackObserver(new MutationObserver(() => { if (alive) enhanceSettingsPage(); })).observe(document.body, { childList: true });
       let avatarMicroQueued = false;
-      let manageProfilesTimer = 0;
       const queueImmediateAvatarApply = () => {
-        if (avatarMicroQueued) return;
+        if (!alive || avatarMicroQueued) return;
         avatarMicroQueued = true;
         Promise.resolve().then(() => {
           avatarMicroQueued = false;
-          applyCustomAvatarToStremioUI();
+          if (alive) applyCustomAvatarToStremioUI();
         });
       };
-      new MutationObserver((records) => {
+      trackObserver(new MutationObserver((records) => {
+        if (!alive) return;
         if (validCustomAvatar()) {
           let relevant = false;
           for (let i = 0; i < records.length; i++) {
@@ -14461,11 +14760,11 @@ ${SERVERS_CSS}
           if (relevant) queueImmediateAvatarApply();
         }
         if (location.hash.startsWith("#/settings")) {
-          if (!manageProfilesTimer) {
-            manageProfilesTimer = setTimeout(() => { manageProfilesTimer = 0; enhanceManageProfilesPage(); }, 80);
+          if (!manageProfilesTimerRef) {
+            manageProfilesTimerRef = setTimeout(() => { manageProfilesTimerRef = 0; if (alive) enhanceManageProfilesPage(); }, 80);
           }
         }
-      }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+      })).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
       refreshAvatarUI();
       root.addEventListener("click", onClick);
       root.addEventListener("error", (e) => {
@@ -14478,7 +14777,7 @@ ${SERVERS_CSS}
       }));
       render();
       let idleLoopCounter = 0;
-      setInterval(() => {
+      addInterval(() => {
         const activeNow = inRoom() || !!S.session || S.open;
         idleLoopCounter++;
         if (!activeNow && (document.hidden || idleLoopCounter % 10 !== 0)) {
@@ -14536,12 +14835,14 @@ ${SERVERS_CSS}
         save();
       }
       joinFromLink();
-      window.addEventListener("hashchange", () => {
+      onGlobal(window, "hashchange", () => {
+        if (!alive) return;
         syncDock();
         applyCustomAvatarToStremioUI();
         render();
         joinFromLink();
       });
+      syncWatchPollTimer();
       Friends.start();
       log.info("loaded");
     }
@@ -14600,7 +14901,7 @@ ${SERVERS_CSS}
       visit: { title: visit.key, joinedRoomTitle: visit.joined, hostSettled: visit.settled, secondsIn: Math.round((Date.now() - visit.since) / 1e3) }
     });
     if (document.body) init();
-    else document.addEventListener("DOMContentLoaded", init);
+    else onGlobal(document, "DOMContentLoaded", init);
   })();
 })();
 /*! Bundled license information:
