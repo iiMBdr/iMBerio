@@ -67,7 +67,17 @@ export interface ThumbnailPayload {
     maxWidth?: number;
 }
 
+/** Which player Stremio Web uses: embedded libmpv, or Chromium's own <video> element. */
+export type VideoPlayer = 'mpv' | 'html5';
+
+export function isVideoPlayer(value: unknown): value is VideoPlayer {
+    return value === 'mpv' || value === 'html5';
+}
+
 export interface PlayerEnhancementPrefs {
+    videoPlayer: VideoPlayer;
+    /** The choice this launch started with. A new choice only takes effect after a restart. */
+    videoPlayerAtLaunch: VideoPlayer;
     thumbnailPreview: boolean;
     chapterMarkers: boolean;
     shaderPreset: string;
@@ -80,4 +90,10 @@ export interface PlayerEnhancementPrefs {
     subFont: string | null;
     subFontOverrideAss: boolean;
     mpvConfigLocation: string;
+}
+
+export interface SetMpvConfigResult {
+    status: 'saved' | 'declined' | 'invalid';
+    /** The location that is saved now. */
+    location: string;
 }

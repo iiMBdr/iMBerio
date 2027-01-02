@@ -1,9 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, screen, sharedTexture } from 'electron';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, isAbsolute, join, resolve } from 'path';
 import MPV from 'electron-libmpv';
-import { ENHANCED_API } from '../constants';
+import { ENHANCED_API, IPC_CHANNELS } from '../constants';
 import { mainWindow } from '../main';
 import { getLogger } from '../utils/logger';
 import { resolveBundledLibmpvPath } from '../utils/LibmpvResolver';
@@ -16,11 +16,13 @@ import {
 } from '../utils/mpvSecurity';
 import { isWindowFullscreen, onWindowFullscreenChange, setWindowFullscreen } from '../utils/WindowFullscreen';
 import { trayController } from './trayController';
+import { pipController } from './pipController';
 import { thumbnailController } from './thumbnailController';
 import { isSafeExternalUrl, openExternalUrlOrPlaylist } from './externalPlayerController';
 import { subtitleProxyController } from './subtitleProxyController';
 import { preloadController } from './preloadController';
-import { ChapterInfo, PlaybackStats, PlayerEnhancementPrefs } from '../interfaces/PlayerEnhancements';
+import TrustedPaths, { isNetworkPath, isPresentablePath } from '../utils/TrustedPaths';
+import { ChapterInfo, isVideoPlayer, PlaybackStats, PlayerEnhancementPrefs, SetMpvConfigResult, VideoPlayer } from '../interfaces/PlayerEnhancements';
 import {
     AUDIO_MODE_FILTER_LABEL,
     AudioMode,
@@ -40,11 +42,25 @@ import {
 } from '../utils/SubtitleSync';
 import { sanitizeSubFont } from '../utils/SubtitleFont';
 import { getSystemFontsFallback } from '../utils/SystemFonts';
+import { interfaceZoom } from '../utils/InterfaceZoom';
+import { isWindowHidden, markWindowShown } from '../utils/WindowHide';
 
 const logger = getLogger('MpvPlayerController');
 
 const TRANSPORT_NAME = 'transport';
 const SHELL_PROTOCOL_VERSION = '5.0.27';
+const LOCAL_SERVER_URL = 'http://127.0.0.1:11470/';
+// Stremio Web and server.js only support choosing a cache folder on these platforms.
+const SUPPORTS_CACHE_DIRECTORY_PICKER = process.platform === 'win32' || process.platform === 'darwin';
+
+// Matches Qt::WindowState bitflags expected by Stremio Web's `win-state-changed` event.
+// Stremio Web (`useShell.ts`) specifically checks `data.state === 9` (MINIMIZED | ACTIVE)
+// to set `windowHidden = true` and trigger `pauseOnMinimize`.
+const WINDOW_STATE_MINIMIZED = 0x01;
+const WINDOW_STATE_MAXIMIZED = 0x02;
+const WINDOW_STATE_FULL_SCREEN = 0x04;
+const WINDOW_STATE_ACTIVE = 0x08;
+const WINDOW_STATE_HIDDEN = WINDOW_STATE_MINIMIZED | WINDOW_STATE_ACTIVE; // 9
 
 const FLOAT_PROPERTIES = new Set([
     'time-pos',
@@ -107,6 +123,10 @@ const GPU_ERROR_FALLBACK_THRESHOLD = 5;
 const SHARED_TEXTURE_ACK_TIMEOUT_MS = 3000;
 const SOFTWARE_FRAME_ACK_TIMEOUT_MS = 1000;
 const RESIZE_DEBOUNCE_MS = 50;
+// After playback, the window-sized video surfaces are swapped for small ones once they've been idle this long.
+const IDLE_SURFACE_DELAY_MS = 30_000;
+const IDLE_SURFACE_WIDTH = 640;
+const IDLE_SURFACE_HEIGHT = 360;
 const TIME_POS_THROTTLE_MS = 200;
 const CACHE_PROP_THROTTLE_MS = 250;
 const MIN_SUB_SCALE = 0.05;
@@ -292,6 +312,7 @@ class MpvPlayerController {
     private lastResizedHeight = 0;
     private lastResizedHdr: boolean | null = null;
     private resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    private idleSurfaceTimer: ReturnType<typeof setTimeout> | null = null;
     private displaySupportsHdr = false;
     private displayRefreshRate = 0;
     private lastDisplayId: number | null = null;
@@ -300,7 +321,8 @@ class MpvPlayerController {
     private activeHdrGamma: 'pq' | 'hlg' | null = null;
     private hdrOutputActive = false;
 
-    private windowVisible = true;
+    private windowVisible = true; // On macOS, also false while the window is covered by another one
+    private windowHidden = false;
     private windowMinimized = false;
 
     private cachedVideoParams: Record<string, unknown> | null = null;
@@ -315,7 +337,9 @@ class MpvPlayerController {
 
     private videoReadyState = new VideoReadyState();
     private observedProperties = new Set<string>();
+    private pluginObservedProperties = new Set<string>();
     private registeredMpvObservers = new Set<string>();
+    private pendingInitialProperties = new Set<string>();
     private readonly internalObservedProperties = new Set<string>([
         'audio-params',
         'paused-for-cache',
@@ -332,10 +356,11 @@ class MpvPlayerController {
         originalArgs: string[];
         localUrl: string;
         videoId: string;
-        retried: boolean;
     } | null = null;
     private lastTimePosSentAt = 0;
     private lastTimePosSentVal = -1;
+    private lastSeekingSent: boolean | null = null;
+    private hasPlaybackStarted = false;
     private lastCacheTimeSentAt = 0;
     private lastBufferingStateSentAt = 0;
     private mediaEpoch = 0;
@@ -345,6 +370,7 @@ class MpvPlayerController {
     private pendingMediaUrl: string | null = null;
     private powerSaveBlockerId: number | null = null;
     private pendingDeeplink: string | null = null;
+    private cacheDirectoryPickerOpen = false;
     private windowHooksAttached = false;
     private userDataPath = '';
     private thumbnailPreviewEnabled = true;
@@ -370,6 +396,9 @@ class MpvPlayerController {
     private initialMpvAssStyleOverrides: string[] = [];
     private assFontOverrideApplied = false;
     private mpvConfigLocation = '';
+    private isConfirmingMpvConfig = false;
+    private videoPlayer: VideoPlayer = 'mpv';
+    private videoPlayerAtLaunch: VideoPlayer = 'mpv';
     private loadfileHasIndexArg = true;
 
     public isAvailable(): boolean {
@@ -414,6 +443,7 @@ class MpvPlayerController {
     public async init(userDataPath: string): Promise<boolean> {
         this.userDataPath = userDataPath;
         this.loadPlayerPrefs();
+        this.videoPlayerAtLaunch = this.videoPlayer;
         thumbnailController.setEnabled(this.thumbnailPreviewEnabled);
         thumbnailController.setReadyCallback((payload) => {
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -421,17 +451,28 @@ class MpvPlayerController {
             }
         });
 
+        preloadController.setPartialFailureListener((videoId) => {
+            if (this.activeLocalFallback?.videoId === videoId) this.fallBackToOriginalStream(true);
+        });
+
         if (this.mpv) return this.available;
 
+        if (this.videoPlayer === 'html5') {
+            logger.info('HTML5 player selected in settings; embedded libmpv will not be loaded.');
+            this.available = false;
+            return false;
+        }
+
         try {
+            await this.confirmSavedMpvConfig();
             const configPath = this.resolveMpvConfigPath();
             const electronGpu = await this.detectElectronActiveGpu();
 
             const libmpvPath = resolveBundledLibmpvPath();
             this.mpv = new MPV({
                 libmpvPath,
-                configPath,
-                appName: 'iMBerio',
+                configPath: this.writeEmbeddedConfig(configPath),
+                appName: 'Stremio Enhanced',
                 width: this.viewportWidth,
                 height: this.viewportHeight,
                 onEvent: (event) => this.handleMpvEvent(event),
@@ -625,35 +666,81 @@ class MpvPlayerController {
                 visibility: 1,
                 isFullscreen,
             });
+            this.sendWindowStateChanged(win);
         });
-        win.on('show', () => {
+        const onShown = () => {
+            markWindowShown(win);
             this.windowVisible = true;
+            this.windowHidden = false;
+            if (!win.isMinimized()) {
+                this.windowMinimized = false;
+            }
             this.sendShellEvent('win-visibility-changed', {
                 visible: true,
                 visibility: 1,
                 isFullscreen: isWindowFullscreen(win),
             });
-        });
+            this.sendWindowStateChanged(win);
+        };
+        win.on('show', onShown);
         win.on('hide', () => {
             this.windowVisible = false;
+            if (!isWindowHidden(win)) return; // Only covered (macOS), which must not pause playback
+            this.windowHidden = true;
             this.sendShellEvent('win-visibility-changed', {
                 visible: false,
                 visibility: 0,
                 isFullscreen: false,
             });
+            this.sendWindowStateChanged(win);
         });
         win.on('minimize', () => {
             this.windowMinimized = true;
+            this.sendWindowStateChanged(win);
         });
         win.on('restore', () => {
             this.windowMinimized = false;
+            this.sendWindowStateChanged(win);
+        });
+        // Windows reports restoring a minimized fullscreen window as entering fullscreen, not as a restore.
+        win.on('enter-full-screen', () => {
+            if (this.windowMinimized && !win.isMinimized()) {
+                this.windowMinimized = false;
+                this.sendWindowStateChanged(win);
+            }
+        });
+        win.on('maximize', () => {
+            this.windowMinimized = false;
+            this.sendWindowStateChanged(win);
+        });
+        win.on('unmaximize', () => {
+            this.sendWindowStateChanged(win);
+        });
+        win.on('focus', () => {
+            // A focused window can't be hidden, even if its 'show' event never came.
+            if (this.windowHidden) onShown();
+            if (this.windowMinimized && !win.isMinimized()) {
+                this.windowMinimized = false;
+            }
+            this.sendWindowStateChanged(win);
+        });
+        win.on('blur', () => {
+            this.sendWindowStateChanged(win);
         });
 
         win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
             if (isMainFrame && !isInPlace) {
                 this.rendererReady = false;
-                this.resetSessionState();
+                interfaceZoom.onMainFrameNavigation();
+                this.resetSessionState(false);
                 this.stopPlayback();
+            }
+        });
+
+        win.webContents.on('did-navigate', () => {
+            if (this.pluginObservedProperties.size > 0) {
+                this.pluginObservedProperties.clear();
+                this.resetMpvObservers();
             }
         });
 
@@ -665,10 +752,11 @@ class MpvPlayerController {
                 this.resizeDebounceTimer = null;
             }
             this.windowVisible = false;
+            this.windowHidden = false;
             this.windowMinimized = false;
             this.rendererReady = false;
             this.windowHooksAttached = false;
-            this.resetSessionState();
+            this.resetSessionState(true);
             this.stopPlayback();
         });
 
@@ -693,24 +781,110 @@ class MpvPlayerController {
         return trimmed;
     }
 
-    private resolveMpvConfigPath(): string {
-        const isRegularFile = (p: string): boolean => {
-            try {
-                return existsSync(p) && statSync(p).isFile();
-            } catch {
-                return false;
+    private isRegularFile(path: string): boolean {
+        try {
+            return existsSync(path) && statSync(path).isFile();
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Saves a custom mpv.conf once the user confirms it in a native dialog, which page scripts can't answer.
+     * A config can make mpv run scripts, and any script on the page can fill in the setting.
+     */
+    public async setMpvConfigLocation(raw: unknown): Promise<SetMpvConfigResult> {
+        const location = typeof raw === 'string' ? raw.trim() : '';
+        const done = (status: SetMpvConfigResult['status']) => ({ status, location: this.mpvConfigLocation });
+
+        if (location) {
+            const path = this.expandMpvConfigPath(location);
+            if (!isPresentablePath(path)) return done('invalid');
+            if (!TrustedPaths.isMpvConfigTrusted(path)) {
+                // Looking up a network path already contacts its server, so that waits until it's confirmed.
+                const isNetwork = isNetworkPath(path) || isNetworkPath(resolve(path));
+                if (!isNetwork && !this.isRegularFile(path)) return done('invalid');
+                if (!await this.confirmMpvConfig(resolve(path))) return done('declined');
             }
-        };
+        } else {
+            TrustedPaths.setMpvConfigPath(null);
+        }
+        this.mpvConfigLocation = location;
+        this.savePlayerPrefs();
+        return done('saved');
+    }
+
+    private async confirmMpvConfig(path: string): Promise<boolean> {
+        if (this.isConfirmingMpvConfig) return false;
+        this.isConfirmingMpvConfig = true;
+        try {
+            const options: Electron.MessageBoxOptions = {
+                type: 'question',
+                title: 'Custom MPV config',
+                message: 'Use this file as your MPV config?',
+                detail: `${path}\n\nAn MPV config can run scripts on your computer. Only allow this if you chose the file yourself.`,
+                buttons: ['Allow', "Don't Allow"],
+                defaultId: 1,
+                cancelId: 1,
+                noLink: true,
+            };
+            const { response } = mainWindow && !mainWindow.isDestroyed()
+                ? await dialog.showMessageBox(mainWindow, options)
+                : await dialog.showMessageBox(options);
+            if (response !== 0) return false;
+            TrustedPaths.setMpvConfigPath(path);
+            return true;
+        } finally {
+            this.isConfirmingMpvConfig = false;
+        }
+    }
+
+    /** Asks once about a config that was set before the app asked for confirmation. Runs before the page loads. */
+    private async confirmSavedMpvConfig(): Promise<void> {
+        if (!this.mpvConfigLocation) return;
+        const { status } = await this.setMpvConfigLocation(this.mpvConfigLocation);
+        if (status === 'declined') await this.setMpvConfigLocation('');
+    }
+
+    private resolveMpvConfigPath(): string {
         const customPath = this.expandMpvConfigPath(this.mpvConfigLocation);
         if (customPath) {
-            if (isRegularFile(customPath)) {
+            if (!TrustedPaths.isMpvConfigTrusted(customPath)) {
+                logger.warn(`Custom mpv.conf not used, because it's missing or was never confirmed: ${customPath}`);
+                return '';
+            }
+            if (this.isRegularFile(customPath)) {
                 return customPath;
             }
             logger.warn(`Configured custom mpv.conf not found or is not a file: ${customPath}`);
             return '';
         }
         const defaultConfPath = join(this.userDataPath || app.getPath('userData'), 'mpv.conf');
-        return isRegularFile(defaultConfPath) ? defaultConfPath : '';
+        return this.isRegularFile(defaultConfPath) ? defaultConfPath : '';
+    }
+
+    /**
+     * Writes the mpv config the embedded player starts with, and returns its path. libmpv only saves compiled
+     * shaders if it's given a folder before it starts. The user's own config is included last, so it wins.
+     */
+    private writeEmbeddedConfig(userConfigPath: string): string {
+        // %n% tells mpv the value's length in bytes, so any character in the path is taken literally.
+        const quote = (value: string) => `%${Buffer.byteLength(value)}%${value}`;
+        const configPath = join(this.userDataPath, 'mpv-embedded.conf');
+        const shaderCacheDir = join(this.userDataPath, 'mpv-shader-cache');
+        try {
+            mkdirSync(shaderCacheDir, { recursive: true });
+            const lines = [
+                '# Written by Stremio Enhanced on every start. Put your own options in mpv.conf instead.',
+                `gpu-shader-cache-dir=${quote(shaderCacheDir)}`,
+            ];
+            if (userConfigPath) lines.push(`include=${quote(userConfigPath)}`);
+            writeFileSync(configPath, `${lines.join('\n')}\n`, 'utf8');
+            return configPath;
+        } catch (err) {
+            logger.warn(`Failed to write the embedded mpv config: ${err}`);
+            return userConfigPath;
+        }
     }
 
     private loadPlayerPrefs(): void {
@@ -753,6 +927,9 @@ class MpvPlayerController {
             if (typeof parsed.mpvConfigLocation === 'string') {
                 this.mpvConfigLocation = parsed.mpvConfigLocation.trim();
             }
+            if (isVideoPlayer(parsed.videoPlayer)) {
+                this.videoPlayer = parsed.videoPlayer;
+            }
         } catch (err) {
             logger.warn(`Failed to read player-settings.json: ${err}`);
         }
@@ -775,6 +952,7 @@ class MpvPlayerController {
                         subFont: this.subFont,
                         subFontOverrideAss: this.subFontOverrideAss,
                         mpvConfigLocation: this.mpvConfigLocation,
+                        videoPlayer: this.videoPlayer,
                     },
                     null,
                     2
@@ -799,10 +977,11 @@ class MpvPlayerController {
             subFont: this.subFont,
             subFontOverrideAss: this.subFontOverrideAss,
             mpvConfigLocation: this.mpvConfigLocation,
+            videoPlayer: this.videoPlayer,
         };
     }
 
-    public applyPlayerPrefsFromBackup(raw: unknown): void {
+    public async applyPlayerPrefsFromBackup(raw: unknown): Promise<void> {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
         const parsed = raw as Record<string, unknown>;
         if (typeof parsed.thumbnailPreview === 'boolean') {
@@ -850,15 +1029,22 @@ class MpvPlayerController {
         if (parsed.subFont !== undefined || typeof parsed.subFontOverrideAss === 'boolean') {
             this.applySubFont(true);
         }
-        if (typeof parsed.mpvConfigLocation === 'string') {
-            this.mpvConfigLocation = parsed.mpvConfigLocation.trim();
+        // Takes effect on the next launch, like the settings toggle.
+        if (isVideoPlayer(parsed.videoPlayer)) {
+            this.videoPlayer = parsed.videoPlayer;
         }
         this.savePlayerPrefs();
+        if (typeof parsed.mpvConfigLocation === 'string') {
+            const { status } = await this.setMpvConfigLocation(parsed.mpvConfigLocation);
+            if (status === 'invalid') logger.warn('Skipped the imported mpv.conf location: file not found.');
+        }
     }
 
     public getPlayerPrefs(): PlayerEnhancementPrefs {
         const baseDir = this.userDataPath || app.getPath('userData');
         return {
+            videoPlayer: this.videoPlayer,
+            videoPlayerAtLaunch: this.videoPlayerAtLaunch,
             thumbnailPreview: this.thumbnailPreviewEnabled,
             chapterMarkers: this.chapterMarkersEnabled,
             shaderPreset: this.shaderPreset,
@@ -1032,8 +1218,10 @@ class MpvPlayerController {
 
     private observeMpvPropertyOnce(name: string): void {
         if (!this.mpv || !this.available || this.registeredMpvObservers.has(name)) return;
+        const rc = this.mpv.observeProperty(name, observeFormatForProperty(name));
+        if (typeof rc === 'number' && rc < 0) return;
         this.registeredMpvObservers.add(name);
-        this.mpv.observeProperty(name, observeFormatForProperty(name));
+        this.pendingInitialProperties.add(name);
     }
 
     private ensureInternalObservers(): void {
@@ -1045,9 +1233,67 @@ class MpvPlayerController {
     private resetMpvObservers(): void {
         this.observedProperties.clear();
         this.registeredMpvObservers.clear();
+        this.pendingInitialProperties.clear();
         if (this.mpv && this.available) {
             this.mpv.unobserveAll();
             this.ensureInternalObservers();
+            for (const prop of this.pluginObservedProperties) {
+                this.observeMpvPropertyOnce(prop);
+            }
+        }
+    }
+
+    private isForwardedProperty(name: string): boolean {
+        return this.observedProperties.has(name) || this.pluginObservedProperties.has(name);
+    }
+
+    private observeForwardedProperty(
+        name: string,
+        observers: Set<string>,
+        syncEvent: 'mpv-prop-change' | 'mpv-plugin-prop-sync'
+    ): void {
+        const alreadyRegistered = this.registeredMpvObservers.has(name);
+        const isNewObserver = !observers.has(name);
+        observers.add(name);
+        this.observeMpvPropertyOnce(name);
+        // mpv only reports the initial value when a property is first registered, so a later
+        // observer of the same property has to be sent the current value explicitly—unless
+        // mpv's initial property-change for that registration is still in flight.
+        if (alreadyRegistered && isNewObserver && !this.pendingInitialProperties.has(name)) {
+            this.sendCurrentPropertyValue(name, syncEvent);
+        }
+    }
+
+    private sendCurrentPropertyValue(name: string, eventName: 'mpv-prop-change' | 'mpv-plugin-prop-sync'): void {
+        if (!this.mpv || !this.available) return;
+        let data: unknown;
+        if (name === 'audio-params') {
+            data = this.cachedAudioParams;
+        } else if (name === 'paused-for-cache') {
+            if (this.cachedPausedForCache === null) return;
+            data = this.cachedPausedForCache;
+        } else {
+            let raw: unknown;
+            try {
+                raw = this.mpv.getRawProperty(name, NODE_PROPERTIES.has(name) ? 'node' : 'string') ?? null;
+            } catch {
+                return;
+            }
+            data = raw === null ? null : parseShellPropertyValue(name, raw);
+            if (name === 'time-pos' && data === null) return;
+            if (data === null && (name === 'sub-text' || name === 'secondary-sub-text')) data = '';
+            if (name === 'track-list') this.unwrapTrackListUrls(data);
+        }
+        this.sendShellEvent(eventName, { name, data });
+    }
+
+    private unwrapTrackListUrls(trackList: unknown): void {
+        if (!Array.isArray(trackList)) return;
+        for (const track of trackList) {
+            if (track && typeof track === 'object' && typeof (track as Record<string, unknown>)['external-filename'] === 'string') {
+                (track as Record<string, unknown>)['external-filename'] =
+                    subtitleProxyController.unwrapUrl((track as Record<string, unknown>)['external-filename'] as string);
+            }
         }
     }
 
@@ -1248,6 +1494,11 @@ class MpvPlayerController {
 
         if (/^https?:\/\//i.test(externalUrl)) {
             return subtitleProxyController.fetchSubtitleText(externalUrl);
+        }
+
+        // Checked before touching the disk: looking up a Windows network path already contacts its server.
+        if (!isPresentablePath(externalUrl) || isNetworkPath(externalUrl) || isNetworkPath(resolve(externalUrl))) {
+            return null;
         }
 
         try {
@@ -1578,7 +1829,9 @@ class MpvPlayerController {
             colorGamma: asStr(vp?.gamma),
             colorMatrix: asStr(vp?.colormatrix),
             sigPeak: asNum(vp?.['sig-peak']),
-            pixelFormat: asStr(vp?.pixelformat),
+            // With zero-copy hwdec, pixelformat is only the surface type (vaapi, d3d11, ...);
+            // hw-pixelformat holds the real format (nv12, p010) and is absent otherwise.
+            pixelFormat: asStr(vp?.['hw-pixelformat']) ?? asStr(vp?.pixelformat),
             audioCodec: getStr('audio-codec-name'),
             audioChannels: asStr(ap?.['hr-channels']) ?? asStr(ap?.channels),
             audioSampleRate: asInt(ap?.samplerate),
@@ -1637,7 +1890,7 @@ class MpvPlayerController {
         this.syncedSecondarySubTrackId = null;
     }
 
-    private resetSessionState(): void {
+    private resetSessionState(clearPluginObservers = false): void {
         this.mediaEpoch += 1;
         this.pendingMediaUrl = null;
         this.clearCachedStreamStats();
@@ -1648,10 +1901,15 @@ class MpvPlayerController {
         this.videoReadyState.reset();
         this.lastTimePosSentAt = 0;
         this.lastTimePosSentVal = -1;
+        this.lastSeekingSent = null;
+        this.hasPlaybackStarted = false;
         this.lastCacheTimeSentAt = 0;
         this.lastBufferingStateSentAt = 0;
         this.streamHdrGamma = null;
         this.resetAudioFilterForTransition();
+        if (clearPluginObservers) {
+            this.pluginObservedProperties.clear();
+        }
         this.resetMpvObservers();
         if (this.mpv && this.available) {
             this.reconcileHdrMode();
@@ -1696,10 +1954,13 @@ class MpvPlayerController {
             clearTimeout(this.resizeDebounceTimer);
             this.resizeDebounceTimer = null;
         }
+        this.cancelIdleSurfaceRelease();
         this.clearPendingSubCommands();
         this.videoReadyState.reset();
         this.observedProperties.clear();
+        this.pluginObservedProperties.clear();
         this.registeredMpvObservers.clear();
+        this.pendingInitialProperties.clear();
         this.observedSubCues.clear();
         this.cachedAudioParams = null;
         this.appliedAudioFilterSpec = null;
@@ -1891,9 +2152,21 @@ class MpvPlayerController {
         });
 
         ipcMain.handle(ENHANCED_API.MPV.FETCH_SUBTITLE_CUES, async (_event, rawUrl: unknown) => {
-            if (typeof rawUrl !== 'string' || !rawUrl.trim()) return [];
+            if (typeof rawUrl !== 'string') return [];
+            const trimmed = rawUrl.trim();
+            if (!trimmed) return [];
+            let parsed: URL;
             try {
-                const rawText = await this.loadExternalSubtitleText(rawUrl.trim());
+                parsed = new URL(trimmed);
+            } catch {
+                return [];
+            }
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                logger.warn(`Blocked non-HTTP subtitle cue fetch: '${trimmed.slice(0, 120)}'`);
+                return [];
+            }
+            try {
+                const rawText = await subtitleProxyController.fetchSubtitleText(trimmed);
                 return rawText ? parseSubtitleText(rawText) : [];
             } catch (err) {
                 logger.warn(`Failed to fetch/parse addon subtitle cues: ${err}`);
@@ -1901,14 +2174,21 @@ class MpvPlayerController {
             }
         });
 
-        ipcMain.handle(ENHANCED_API.MPV.SET_MPV_CONFIG_LOCATION, (_event, location: unknown) => {
-            this.mpvConfigLocation = typeof location === 'string' ? location.trim() : '';
-            this.savePlayerPrefs();
-            return this.mpvConfigLocation;
+        ipcMain.handle(ENHANCED_API.MPV.SET_VIDEO_PLAYER, (_event, player: unknown) => {
+            if (isVideoPlayer(player)) {
+                this.videoPlayer = player;
+                this.savePlayerPrefs();
+                logger.info(`Video player set to ${player}. Requires restart.`);
+            }
+            return this.videoPlayer;
         });
 
+        ipcMain.handle(ENHANCED_API.MPV.SET_MPV_CONFIG_LOCATION, (_event, location: unknown) =>
+            this.setMpvConfigLocation(location));
+
         ipcMain.handle(ENHANCED_API.MPV.BROWSE_MPV_CONFIG_FILE, async () => {
-            const expanded = this.expandMpvConfigPath(this.mpvConfigLocation);
+            const current = this.expandMpvConfigPath(this.mpvConfigLocation);
+            const expanded = TrustedPaths.isMpvConfigTrusted(current) ? current : '';
             const fallbackDir = this.userDataPath || app.getPath('userData');
             const resolvedExpanded = expanded
                 ? (isAbsolute(expanded) ? expanded : resolve(fallbackDir, expanded))
@@ -1933,6 +2213,7 @@ class MpvPlayerController {
                 return null;
             }
             const selected = result.filePaths[0].trim();
+            TrustedPaths.setMpvConfigPath(selected);
             this.mpvConfigLocation = selected;
             this.savePlayerPrefs();
             return this.mpvConfigLocation;
@@ -2023,6 +2304,32 @@ class MpvPlayerController {
         }
     }
 
+    private getWindowStateFlags(win: BrowserWindow): number {
+        const minimized = this.windowMinimized || win.isMinimized();
+        if (minimized) {
+            return WINDOW_STATE_HIDDEN;
+        }
+        let state = 0;
+        if (win.isMaximized()) state |= WINDOW_STATE_MAXIMIZED;
+        if (isWindowFullscreen(win)) state |= WINDOW_STATE_FULL_SCREEN;
+        if (this.windowVisible && win.isVisible() && win.isFocused()) {
+            state |= WINDOW_STATE_ACTIVE;
+        }
+        return state;
+    }
+
+    private sendWindowStateChanged(win: BrowserWindow): void {
+        if (!win || win.isDestroyed()) return;
+        // Sent for both players: the HTML5 player has no shell bridge to receive win-state-changed.
+        win.webContents.send(
+            IPC_CHANNELS.WINDOW_HIDDEN_CHANGED,
+            this.windowHidden || this.windowMinimized || win.isMinimized()
+        );
+        this.sendShellEvent('win-state-changed', {
+            state: this.getWindowStateFlags(win),
+        });
+    }
+
     private sendRawShellPayload(payload: object): void {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         mainWindow.webContents.send(ENHANCED_API.MPV.SHELL_IPC_TO_RENDERER, JSON.stringify(payload));
@@ -2035,6 +2342,54 @@ class MpvPlayerController {
             object: TRANSPORT_NAME,
             args: [name, data],
         });
+    }
+
+    /** Keeps Stremio Web's picture-in-picture button in sync, also when a plugin or fullscreen changed the mode. */
+    public sendPipChanged(enabled: boolean): void {
+        this.sendShellEvent('win-pip-changed', { enabled });
+    }
+
+    /** Stremio Web saves the chosen folder through the streaming server, which also checks it. */
+    private async pickCacheDirectory(request: any): Promise<void> {
+        if (!SUPPORTS_CACHE_DIRECTORY_PICKER || typeof request?.requestId !== 'number') return;
+
+        const reply = (path: string | null, error: string | null) =>
+            this.sendShellEvent('cache-directory-selected', { requestId: request.requestId, path, error });
+
+        if (request.serverUrl !== LOCAL_SERVER_URL) {
+            reply(null, 'The folder picker is only available for the local streaming server.');
+            return;
+        }
+        if (this.cacheDirectoryPickerOpen) {
+            reply(null, 'A folder picker is already open.');
+            return;
+        }
+
+        this.cacheDirectoryPickerOpen = true;
+        try {
+            const current = request.directory;
+            const safeDefaultPath =
+                isPresentablePath(current) &&
+                !isNetworkPath(current) &&
+                !isNetworkPath(resolve(current)) &&
+                existsSync(current)
+                    ? current
+                    : undefined;
+            const options: Electron.OpenDialogOptions = {
+                title: 'Choose Cache Folder',
+                properties: ['openDirectory', 'createDirectory'],
+                ...(safeDefaultPath ? { defaultPath: safeDefaultPath } : {}),
+            };
+            const result = mainWindow && !mainWindow.isDestroyed()
+                ? await dialog.showOpenDialog(mainWindow, options)
+                : await dialog.showOpenDialog(options);
+            reply(result.canceled ? null : result.filePaths[0] ?? null, null);
+        } catch (err) {
+            logger.error(`Failed to open the cache folder picker: ${err}`);
+            reply(null, 'Could not open the folder picker.');
+        } finally {
+            this.cacheDirectoryPickerOpen = false;
+        }
     }
 
     private handleShellIpcMessage(rawMessage: unknown): void {
@@ -2059,7 +2414,17 @@ class MpvPlayerController {
                         properties: [
                             [],
                             ['', 'shellVersion', '', SHELL_PROTOCOL_VERSION],
+                            ['', 'nativeInterfaceScale', '', 'true'],
                             ['', 'nativeAssSubtitles', '', 'true'],
+                            // Makes Stremio Web show its own picture-in-picture button in the player.
+                            ['', 'pictureInPicture', '', 'true'],
+                            // Both are needed for Stremio Web to show its streaming cache location setting.
+                            ...(SUPPORTS_CACHE_DIRECTORY_PICKER
+                                ? [
+                                    ['', 'cacheDirectoryPicker', '', 'true'],
+                                    ['', 'streamingServerUrl', '', LOCAL_SERVER_URL],
+                                ]
+                                : []),
                         ],
                         signals: [],
                         methods: [['onEvent', '']],
@@ -2084,11 +2449,20 @@ class MpvPlayerController {
                         visibility: visible ? 1 : 0,
                         isFullscreen: isWindowFullscreen(mainWindow),
                     });
+                    this.sendWindowStateChanged(mainWindow);
                 }
                 if (this.pendingDeeplink) {
                     this.sendShellEvent('open-media', this.pendingDeeplink);
                     this.pendingDeeplink = null;
                 }
+                break;
+            }
+            case 'win-set-interface-scale': {
+                interfaceZoom.handleShellInterfaceScale(mainWindow, data?.scale);
+                break;
+            }
+            case 'pick-cache-directory': {
+                void this.pickCacheDirectory(data);
                 break;
             }
             case 'quit': {
@@ -2113,6 +2487,12 @@ class MpvPlayerController {
                         // once the OS transition finishes (or immediately for macOS simpleFullscreen).
                         setWindowFullscreen(mainWindow, data.fullscreen);
                     }
+                }
+                break;
+            }
+            case 'win-set-pip': {
+                if (mainWindow && typeof data?.enabled === 'boolean') {
+                    pipController.setPip(mainWindow, data.enabled);
                 }
                 break;
             }
@@ -2157,34 +2537,23 @@ class MpvPlayerController {
                     // we never wipe properties observed before 'path'.
                     if (data === 'path' && this.observedProperties.has('path')) {
                         this.resetMpvObservers();
-                        this.sendShellEvent('mpv-observers-reset', null);
                     }
-                    const wasObservedByShell = this.observedProperties.has(data);
-                    const alreadyRegistered = this.registeredMpvObservers.has(data);
-                    this.observedProperties.add(data);
-                    this.observeMpvPropertyOnce(data);
-                    if (alreadyRegistered && !wasObservedByShell && data === 'audio-params') {
-                        this.sendShellEvent('mpv-prop-change', {
-                            name: 'audio-params',
-                            data: this.cachedAudioParams,
-                        });
-                    } else if (alreadyRegistered && !wasObservedByShell && data === 'paused-for-cache' && this.cachedPausedForCache !== null) {
-                        this.sendShellEvent('mpv-prop-change', {
-                            name: 'paused-for-cache',
-                            data: this.cachedPausedForCache,
-                        });
-                    } else if (alreadyRegistered && !wasObservedByShell && (data === 'sub-text' || data === 'secondary-sub-text')) {
-                        this.sendShellEvent('mpv-prop-change', {
-                            name: data,
-                            data: this.mpv.getRawProperty(data) ?? '',
-                        });
-                    } else if (alreadyRegistered && !wasObservedByShell && data === 'mute') {
-                        const rawMute = this.mpv.getRawProperty('mute', 'string');
-                        this.sendShellEvent('mpv-prop-change', {
-                            name: 'mute',
-                            data: rawMute === 'yes' || rawMute === 'true',
-                        });
+                    this.observeForwardedProperty(data, this.observedProperties, 'mpv-prop-change');
+                }
+                break;
+            }
+
+            // Plugin observers are tracked apart from Stremio Web's, so a plugin observing 'path'
+            // is never mistaken for a ShellVideo re-mount (#158). Initial value syncs use a
+            // plugin-only event so observing a property mid-playback never broadcasts a spurious
+            // mpv-prop-change to Stremio Web, videoBridge, or mpvPlaybackState.
+            case 'mpv-observe-plugin-prop': {
+                if (typeof data === 'string' && this.mpv) {
+                    if (!isAllowedMpvReadProperty(data)) {
+                        logger.warn(`Blocked disallowed mpv property observe: '${data}'`);
+                        break;
                     }
+                    this.observeForwardedProperty(data, this.pluginObservedProperties, 'mpv-plugin-prop-sync');
                 }
                 break;
             }
@@ -2244,10 +2613,10 @@ class MpvPlayerController {
                     originalArgs: cmdArgs.slice(),
                     localUrl: localMatch.localUrl,
                     videoId: localMatch.videoId,
-                    retried: false,
                 };
                 preloadController.onLocalPlaybackStarted(localMatch);
-                logger.info(`Instant local playback for ${localMatch.videoId} (${localMatch.isPreloadOnly ? 'preloaded cache' : 'downloads library'})`);
+                const source = localMatch.isPartial ? 'preloaded start' : localMatch.isPreloadOnly ? 'preloaded cache' : 'downloads library';
+                logger.info(`Instant local playback for ${localMatch.videoId} (${source})`);
             } else {
                 preloadController.onPlaybackSwitchedToRemote(requestedUrl);
             }
@@ -2376,6 +2745,11 @@ class MpvPlayerController {
                     ? 'vaapi,nvdec,vaapi-copy,nvdec-copy,auto-copy'
                     : value;
                 this.mpv.property('hwdec', target);
+            } else if (process.platform === 'win32') {
+                const target = (value === 'auto-copy' || value === 'auto' || value === 'yes' || value === 'auto-safe')
+                    ? 'd3d11va,nvdec,d3d11va-copy,nvdec-copy,auto-copy'
+                    : value;
+                this.mpv.property('hwdec', target);
             } else {
                 const target = value === 'auto-copy' ? 'auto-safe' : value;
                 this.mpv.property('hwdec', target);
@@ -2402,11 +2776,50 @@ class MpvPlayerController {
         }
     }
 
+    /**
+     * Continues with the stream Stremio asked for when the local copy of it can't be played (any further).
+     * `isPlaying` tells whether mpv still has the local copy open.
+     */
+    private fallBackToOriginalStream(isPlaying: boolean): boolean {
+        const fallback = this.activeLocalFallback;
+        if (!fallback || !this.mpv) return false;
+        this.activeLocalFallback = null;
+        preloadController.handleLocalPlaybackError(fallback.videoId);
+
+        let args = fallback.originalArgs;
+        // Continue at the current position, unless playback had barely started
+        const position = this.cachedTimePos ?? 0;
+        if (position > 5) {
+            const start = `start=+${position.toFixed(3)}`;
+            args = this.loadfileHasIndexArg ? [args[0], 'replace', '-1', start] : [args[0], 'replace', start];
+        }
+
+        if (isPlaying) {
+            const loadId = this.videoReadyState.beginTransition(true);
+            this.sendShellEvent('mpv-event-video-ready', { loadId, ready: false });
+        } else {
+            this.videoReadyState.requeueCurrentForRedirect();
+        }
+        this.pendingMediaUrl = args[0] || null;
+        thumbnailController.setSource(this.pendingMediaUrl);
+        return this.mpv.command('loadfile', ...args) >= 0;
+    }
+
+    /** mpv only reports the latest "seeking" value, so a seek that finishes right away would go unnoticed. */
+    private reportFastSeek(): void {
+        const report = (name: string, value: unknown) => this.handleMpvEvent({ type: 'property-change', name, value });
+        report('seeking', true);
+        const position = this.readMpvNumber('time-pos');
+        if (position !== null) report('time-pos', position);
+        report('seeking', false);
+    }
+
     private handleMpvEvent(event: MPV.MpvEvent): void {
         switch (event.type) {
             case 'start-file':
                 this.videoReadyState.startFile();
                 this.playbackActive = true;
+                this.hasPlaybackStarted = false;
                 this.preventDisplaySleep();
                 if (this.pendingMediaUrl) {
                     thumbnailController.setSource(this.pendingMediaUrl);
@@ -2422,6 +2835,9 @@ class MpvPlayerController {
 
             case 'playback-restart':
                 this.emitVideoReadyIfPending();
+                // Also sent when a file starts playing, which isn't a seek
+                if (this.hasPlaybackStarted && !this.lastSeekingSent && this.isForwardedProperty('seeking')) this.reportFastSeek();
+                this.hasPlaybackStarted = true;
                 break;
 
             case 'end-file': {
@@ -2429,23 +2845,8 @@ class MpvPlayerController {
                     this.videoReadyState.requeueCurrentForRedirect();
                     break;
                 }
-                if (
-                    event.reason === 'error' &&
-                    this.activeLocalFallback &&
-                    !this.activeLocalFallback.retried &&
-                    this.mpv
-                ) {
-                    const fallback = this.activeLocalFallback;
-                    fallback.retried = true;
-                    this.activeLocalFallback = null;
-                    preloadController.handleLocalPlaybackError(fallback.videoId);
-                    this.videoReadyState.requeueCurrentForRedirect();
-                    this.pendingMediaUrl = fallback.originalArgs[0] || null;
-                    thumbnailController.setSource(fallback.originalArgs[0] || null);
-                    const retryRc = this.mpv.command('loadfile', ...fallback.originalArgs);
-                    if (retryRc >= 0) {
-                        break;
-                    }
+                if (event.reason === 'error' && this.fallBackToOriginalStream(false)) {
+                    break;
                 }
                 if (this.videoReadyState.hasPendingLoads()) {
                     this.streamHdrGamma = null;
@@ -2489,6 +2890,7 @@ class MpvPlayerController {
             }
             case 'property-change': {
                 if (!event.name || event.value === undefined) return;
+                this.pendingInitialProperties.delete(event.name);
 
                 const data = event.value === null ? null : parseShellPropertyValue(event.name, event.value);
                 // mpv clears time-pos as a file ends, before end-file; Stremio would read it as 0 and ignore the end.
@@ -2528,24 +2930,37 @@ class MpvPlayerController {
                     this.cachedVolume = typeof data === 'number' && Number.isFinite(data) ? data : null;
                 } else if (event.name === 'sub-text' || event.name === 'secondary-sub-text') {
                     this.recordObservedSubtitleCue(event.name === 'secondary-sub-text' ? 'secondary' : 'primary', data);
-                    if (!this.observedProperties.has(event.name)) {
+                    if (!this.isForwardedProperty(event.name)) {
                         break;
                     }
                 } else if (event.name === 'sid' || event.name === 'secondary-sid') {
                     this.handleSubtitleTrackChange(event.name === 'secondary-sid' ? 'secondary' : 'primary', data);
-                    if (!this.observedProperties.has(event.name)) {
+                    if (!this.isForwardedProperty(event.name)) {
                         break;
                     }
                 } else if (event.name === 'paused-for-cache') {
                     const isBuffering = data === true || data === 'yes' || data === 'true';
                     this.cachedPausedForCache = isBuffering;
                     preloadController.setPlaybackBuffering(isBuffering);
-                    if (!this.observedProperties.has('paused-for-cache')) {
+                    if (!this.isForwardedProperty('paused-for-cache')) {
                         break;
                     }
                 } else if (event.name === 'seeking' || event.name === 'pause') {
+                    if (event.name === 'seeking') {
+                        if (data === false && this.lastSeekingSent === false) break; // Already sent by reportFastSeek
+                        this.lastSeekingSent = typeof data === 'boolean' ? data : null;
+                    }
                     // Force next time-pos update immediately after seek or pause toggle.
                     this.lastTimePosSentAt = 0;
+                    // There is no next update once paused: send the last position if the throttle held it back.
+                    if (
+                        event.name === 'pause' && data === true &&
+                        this.lastTimePosSentVal >= 0 && this.cachedTimePos !== null &&
+                        this.cachedTimePos !== this.lastTimePosSentVal
+                    ) {
+                        this.lastTimePosSentVal = this.cachedTimePos;
+                        this.sendShellEvent('mpv-prop-change', { name: 'time-pos', data: this.cachedTimePos });
+                    }
                 } else if (event.name === 'audio-params') {
                     if (data && typeof data === 'object' && !Array.isArray(data)) {
                         this.cachedAudioParams = data as Record<string, unknown>;
@@ -2553,7 +2968,7 @@ class MpvPlayerController {
                     } else if (!this.playbackActive) {
                         this.cachedAudioParams = null;
                     }
-                    if (!this.observedProperties.has('audio-params')) {
+                    if (!this.isForwardedProperty('audio-params')) {
                         break;
                     }
                 } else if (event.name === 'video-params') {
@@ -2568,13 +2983,8 @@ class MpvPlayerController {
                         this.streamHdrGamma = null;
                     }
                     this.reconcileHdrMode();
-                } else if (event.name === 'track-list' && Array.isArray(data)) {
-                    for (const track of data) {
-                        if (track && typeof track === 'object' && typeof (track as Record<string, unknown>)['external-filename'] === 'string') {
-                            (track as Record<string, unknown>)['external-filename'] =
-                                subtitleProxyController.unwrapUrl((track as Record<string, unknown>)['external-filename'] as string);
-                        }
-                    }
+                } else if (event.name === 'track-list') {
+                    this.unwrapTrackListUrls(data);
                 }
 
                 this.sendShellEvent('mpv-prop-change', {
@@ -2596,11 +3006,41 @@ class MpvPlayerController {
         this.reconcileHdrMode();
     }
 
+    private cancelIdleSurfaceRelease(): void {
+        if (!this.idleSurfaceTimer) return;
+        clearTimeout(this.idleSurfaceTimer);
+        this.idleSurfaceTimer = null;
+    }
+
+    /** Frees the video memory of the last playback if nothing else is played soon. The next one resizes it back. */
+    private scheduleIdleSurfaceRelease(): void {
+        this.cancelIdleSurfaceRelease();
+        this.idleSurfaceTimer = setTimeout(() => {
+            this.idleSurfaceTimer = null;
+            if (!this.mpv || !this.available || this.playbackActive) return;
+            if (this.hdrOutputActive) {
+                this.hdrOutputActive = false;
+                this.activeHdrGamma = null;
+                this.mpv.property('target-prim', 'auto');
+                this.mpv.property('target-trc', 'auto');
+            }
+            if (this.lastResizedWidth <= IDLE_SURFACE_WIDTH && !this.lastResizedHdr) return;
+            this.lastResizedWidth = IDLE_SURFACE_WIDTH;
+            this.lastResizedHeight = IDLE_SURFACE_HEIGHT;
+            this.lastResizedHdr = false;
+            this.mpv.resize(IDLE_SURFACE_WIDTH, IDLE_SURFACE_HEIGHT, false);
+        }, IDLE_SURFACE_DELAY_MS);
+    }
+
     private reconcileHdrMode(): void {
         if (!this.mpv || !this.available) return;
 
         // Avoid reallocating full-resolution GPU surfaces while browsing outside playback.
-        if (!this.playbackActive) return;
+        if (!this.playbackActive) {
+            this.scheduleIdleSurfaceRelease();
+            return;
+        }
+        this.cancelIdleSurfaceRelease();
 
         // True HDR extended-range WebGPU presentation works zero-copy on Windows.
         // On macOS (where Electron 45 fails to composite rgbaf16 IOSurfaces), SDR displays, or Linux

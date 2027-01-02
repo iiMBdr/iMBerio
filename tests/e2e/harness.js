@@ -99,7 +99,25 @@ async function runStep(name, fn) {
     return detail;
 }
 
-async function launchApp({ defaultWithServer = false } = {}) {
+/** Keeps your real themes, plugins, and profile out of a test. Call this before launchApp(). */
+function useTemporaryAppData() {
+    const appData = fs.mkdtempSync(path.join(os.tmpdir(), "stremio-enhanced-mods-"));
+    for (const name of ["APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]) process.env[name] = appData;
+    if (process.platform !== "win32") process.env.HOME = appData;
+    if (!process.argv.includes("--clean")) process.argv.push("--clean");
+
+    const base = process.platform === "darwin" ? path.join(appData, "Library", "Application Support") : appData;
+    const plugins = path.join(base, "stremio-enhanced", "plugins");
+    const themes = path.join(base, "stremio-enhanced", "themes");
+    fs.mkdirSync(plugins, { recursive: true });
+    fs.mkdirSync(themes, { recursive: true });
+    const remove = () => {
+        try { fs.rmSync(appData, { recursive: true, force: true }); } catch { /* still locked */ }
+    };
+    return { appData, plugins, themes, remove };
+}
+
+async function launchApp({ defaultWithServer = false, playerSettings = null } = {}) {
     const args = new Set(process.argv.slice(2));
     const useClean = args.has("--clean");
     const useLiveProfile = args.has("--live-profile");
@@ -121,6 +139,9 @@ async function launchApp({ defaultWithServer = false } = {}) {
             copyDirSafe(realUserDataDir, tempUserData);
         } else {
             console.log(`[E2E] Launching Electron with clean guest profile: ${tempUserData}`);
+        }
+        if (playerSettings) {
+            fs.writeFileSync(path.join(tempUserData, "player-settings.json"), JSON.stringify(playerSettings));
         }
         electronArgs.push(`--user-data-dir=${tempUserData}`);
     }
@@ -202,7 +223,7 @@ async function launchApp({ defaultWithServer = false } = {}) {
         }
     };
 
-    return { api, bridgeInfo, screenshotsDir, close, isTempProfile: Boolean(tempUserData) };
+    return { api, bridgeInfo, screenshotsDir, close, userDataDir: tempUserData ?? realUserDataDir, isTempProfile: Boolean(tempUserData) };
 }
 
 async function waitForStremioReady(api) {
@@ -240,6 +261,7 @@ async function waitForStremioReady(api) {
 }
 
 module.exports = {
+    useTemporaryAppData,
     launchApp,
     waitForStremioReady,
     waitFor,

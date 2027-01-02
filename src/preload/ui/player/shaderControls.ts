@@ -1,5 +1,6 @@
 import Helpers from '../../../utils/Helpers';
 import { mpvPlayerAPI } from '../../api/mpvPlayer';
+import { isTrustedUserEvent } from '../../utils/trustedEvents';
 import { ShaderPresetUiData } from '../../../interfaces/PlayerEnhancements';
 import { pushEscLayer, removeEscLayer } from '../escKeyManager';
 
@@ -165,8 +166,9 @@ export function syncShaderSettingsUI(): void {
 
     container.innerHTML = html;
     container.querySelectorAll<HTMLButtonElement>('[data-shader-preset]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-shader-preset');
+        const id = btn.getAttribute('data-shader-preset');
+        btn.addEventListener('click', (e) => {
+            if (!isTrustedUserEvent(e)) return;
             if (id) applyShaderPreset(id);
         });
     });
@@ -205,9 +207,10 @@ function renderShaderPopover(): void {
     if (bodyEl) {
         bodyEl.innerHTML = itemsHtml;
         bodyEl.querySelectorAll<HTMLButtonElement>('[data-popover-shader]').forEach((btn) => {
+            const id = btn.getAttribute('data-popover-shader');
             btn.addEventListener('click', (e) => {
+                if (!isTrustedUserEvent(e)) return;
                 e.stopPropagation();
-                const id = btn.getAttribute('data-popover-shader');
                 if (id) applyShaderPreset(id);
             });
         });
@@ -293,6 +296,7 @@ export function setupShaderControls(): void {
             if (!isPlayerRoute() || isEditableTarget(e.target)) return;
 
             if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'u') {
+                if (!isTrustedUserEvent(e)) return;
                 e.preventDefault();
                 e.stopPropagation();
                 toggleShaderPopover();

@@ -5,31 +5,11 @@ import { randomBytes } from "crypto";
 import http from "http";
 import { AddressInfo } from "net";
 import { getLogger } from "./logger";
+import { PartialMedia, sendPartialMedia } from "./PartialMedia";
+import { streamKey } from "./StreamKey";
+import type { DownloadMeta, LibraryEntry, LibraryItem, StreamSource } from "../interfaces/Downloads";
 
 const logger = getLogger("DownloadLibrary");
-
-/** What a download is, as given by the plugin that started it. */
-export interface DownloadMeta {
-    videoId: string;      // stream id: "tt0903747:1:2" for an episode, "tt0111161" for a movie
-    metaId: string;       // "tt0903747"
-    type: string;         // "series" | "movie" | ...
-    name: string;         // series or movie name
-    season?: number | null;
-    episode?: number | null;
-    title?: string | null; // episode title
-    poster?: string | null;
-}
-
-export interface LibraryEntry extends DownloadMeta {
-    path: string;
-    size: number;
-    token: string;
-    completedAt: string;
-}
-
-export interface LibraryItem extends LibraryEntry {
-    playUrl: string;
-}
 
 const CONTENT_TYPES: Record<string, string> = {
     ".mp4": "video/mp4",
@@ -50,6 +30,7 @@ const CONTENT_TYPES: Record<string, string> = {
 class DownloadLibrary {
     private entries: LibraryEntry[] | null = null;
     private tempFiles = new Map<string, string>();
+    private partialFiles = new Map<string, PartialMedia>();
     private server: http.Server | null = null;
     private baseUrl: Promise<string> | null = null;
     private resolvedBaseUrl: string | null = null;
@@ -84,8 +65,9 @@ class DownloadLibrary {
         return this.load().filter(e => existsSync(e.path));
     }
 
-    public add(meta: DownloadMeta, path: string): void {
-        const entries = this.load().filter(e => e.videoId !== meta.videoId && e.path !== path);
+    public add(meta: DownloadMeta, path: string, source: StreamSource | null = null): void {
+        // Other versions of the same video stay, unless their file is gone
+        const entries = this.load().filter(e => e.path !== path && (e.videoId !== meta.videoId || existsSync(e.path)));
         entries.push({
             videoId: meta.videoId,
             metaId: meta.metaId,
@@ -95,6 +77,9 @@ class DownloadLibrary {
             episode: meta.episode ?? null,
             title: meta.title ?? null,
             poster: meta.poster ?? null,
+            version: meta.version ?? null,
+            playerLink: meta.playerLink ?? null,
+            source,
             path,
             size: statSync(path).size,
             token: randomBytes(16).toString("hex"),
@@ -133,7 +118,7 @@ class DownloadLibrary {
 
     public getByVideoIdSync(videoId: string): LibraryItem | null {
         if (!videoId || !this.resolvedBaseUrl) return null;
-        const entry = this.available().find(e => e.videoId === videoId);
+        const entry = this.available().filter(e => e.videoId === videoId).at(-1);
         if (!entry) return null;
         try {
             const size = statSync(entry.path).size;
@@ -143,9 +128,17 @@ class DownloadLibrary {
         }
     }
 
+    /** The download of exactly the stream that `url` plays, if there is one. */
+    public getByStreamUrlSync(url: string): LibraryItem | null {
+        const key = streamKey({ url });
+        const entry = key && this.load().find(e => e.source && streamKey(e.source) === key && existsSync(e.path));
+        if (!entry || !this.resolvedBaseUrl) return null;
+        return { ...entry, playUrl: this.fileUrl(this.resolvedBaseUrl, entry) };
+    }
+
     public async getByVideoId(videoId: string): Promise<LibraryItem | null> {
         if (!videoId) return null;
-        const entry = this.available().find(e => e.videoId === videoId);
+        const entry = this.available().filter(e => e.videoId === videoId).at(-1);
         if (!entry) return null;
         const base = await this.serverUrl();
         try {
@@ -164,6 +157,17 @@ class DownloadLibrary {
     public unregisterTempFile(token: string): void {
         if (!token) return;
         this.tempFiles.delete(token);
+        this.partialFiles.delete(token);
+    }
+
+    /** The URL that plays a partly downloaded video, or null if the server isn't up yet. */
+    public getPartialFileUrlSync(token: string, media: Omit<PartialMedia, "contentType">, fileName: string): string | null {
+        if (!token || !this.resolvedBaseUrl) return null;
+        this.partialFiles.set(token, {
+            ...media,
+            contentType: CONTENT_TYPES[extname(fileName).toLowerCase()] || "application/octet-stream",
+        });
+        return `${this.resolvedBaseUrl}/preload/${token}/${encodeURIComponent(fileName)}`;
     }
 
     public getTempFileUrlSync(token: string, filePath: string): string | null {
@@ -182,9 +186,9 @@ class DownloadLibrary {
         return new Set(this.load().map(e => e.path));
     }
 
-    /** Deletes the file from disk and forgets it. */
-    public remove(videoId: string): boolean {
-        const entry = this.load().find(e => e.videoId === videoId);
+    /** Deletes the file from disk and forgets it. Without a token, that's the latest version of the video. */
+    public remove(videoId: string, token?: string | null): boolean {
+        const entry = this.load().filter(e => e.videoId === videoId && (!token || e.token === token)).at(-1);
         if (!entry) return false;
         if (existsSync(entry.path)) {
             try {
@@ -318,6 +322,8 @@ class DownloadLibrary {
 
         const preload = subPath.match(/^\/preload\/([0-9a-f]{32})\//);
         if (preload) {
+            const partial = this.partialFiles.get(preload[1]);
+            if (partial) return sendPartialMedia(req, res, partial);
             const tempPath = this.tempFiles.get(preload[1]);
             if (!tempPath || !existsSync(tempPath)) {
                 res.writeHead(404);

@@ -1,4 +1,5 @@
 import { CLASSES } from "../../constants";
+import { dispatchTrustedClick, isTrustedUserEvent } from "../../preload/utils/trustedEvents";
 import { injectUiControlStyles } from "./uiControlsStyles";
 
 export interface OptionRowConfig {
@@ -81,6 +82,8 @@ export interface SliderOptionConfig {
     value: number;
     formatValue: (v: number) => string;
     onChange: (v: number) => void;
+    /** When true, updates the label/track live during drag and only invokes onChange on pointer release (`change`). */
+    commitOnRelease?: boolean;
 }
 
 export interface ButtonConfig {
@@ -171,8 +174,12 @@ export function createToggle(config: ToggleConfig): ToggleHandle {
             setChecked(next);
             void config.onChange?.(next, el);
         };
-        el.addEventListener("click", activate);
+        el.addEventListener("click", (e: MouseEvent) => {
+            if (!isTrustedUserEvent(e)) return;
+            activate();
+        });
         el.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (!isTrustedUserEvent(e)) return;
             if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
                 activate();
@@ -229,7 +236,8 @@ export function createSelect(config: SelectConfig): HTMLSelectElement {
     }
 
     if (config.onChange) {
-        select.addEventListener("change", () => {
+        select.addEventListener("change", (e: Event) => {
+            if (!isTrustedUserEvent(e)) return;
             void config.onChange?.(select.value, select);
         });
     }
@@ -270,6 +278,16 @@ export function createTextInput(config: TextInputConfig): HTMLInputElement {
     return input;
 }
 
+export function updateSliderProgress(input: HTMLInputElement): void {
+    const min = parseFloat(input.min);
+    const max = parseFloat(input.max);
+    const val = parseFloat(input.value);
+    const pct = Number.isFinite(min) && Number.isFinite(max) && max > min && Number.isFinite(val)
+        ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
+        : 0;
+    input.style.setProperty("--slider-progress", `${pct}%`);
+}
+
 export function createSliderOption(config: SliderOptionConfig): HTMLElement {
     injectUiControlStyles();
 
@@ -284,17 +302,32 @@ export function createSliderOption(config: SliderOptionConfig): HTMLElement {
     input.max = String(config.max);
     input.step = String(config.step);
     input.value = String(config.value);
+    updateSliderProgress(input);
 
     const valueEl = document.createElement("span");
     valueEl.id = `${config.id}-value`;
     valueEl.className = "enhanced-slider-value";
     valueEl.textContent = config.formatValue(config.value);
 
-    input.addEventListener("input", () => {
+    input.addEventListener("input", (e: Event) => {
+        if (!isTrustedUserEvent(e)) return;
         const val = parseFloat(input.value);
+        updateSliderProgress(input);
         valueEl.textContent = config.formatValue(val);
-        config.onChange(val);
+        if (!config.commitOnRelease) {
+            config.onChange(val);
+        }
     });
+
+    if (config.commitOnRelease) {
+        input.addEventListener("change", (e: Event) => {
+            if (!isTrustedUserEvent(e)) return;
+            const val = parseFloat(input.value);
+            updateSliderProgress(input);
+            valueEl.textContent = config.formatValue(val);
+            config.onChange(val);
+        });
+    }
 
     wrap.appendChild(input);
     wrap.appendChild(valueEl);
@@ -321,14 +354,16 @@ export function createButton(config: ButtonConfig): HTMLElement {
 
     if (config.onClick) {
         btn.addEventListener("click", (e) => {
+            if (!isTrustedUserEvent(e)) return;
             void config.onClick?.(e);
         });
     }
 
     btn.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (!isTrustedUserEvent(e)) return;
         if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            btn.click();
+            dispatchTrustedClick(btn);
         }
     });
 

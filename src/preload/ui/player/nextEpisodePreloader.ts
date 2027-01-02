@@ -97,6 +97,15 @@ export function syncAutoPreloadSettingsUI(): void {
         modeSelect.value = prefs.mode;
     }
 
+    const amountSelect = document.getElementById('autoPreloadAmountSelect') as HTMLSelectElement | null;
+    if (amountSelect && amountSelect.value !== prefs.amount) {
+        amountSelect.value = prefs.amount;
+    }
+    const amountRow = document.getElementById('autoPreloadAmountRow');
+    if (amountRow) {
+        amountRow.style.display = prefs.enabled && prefs.mode === 'preload' ? '' : 'none';
+    }
+
     const triggerSelect = document.getElementById('autoPreloadTriggerSelect') as HTMLSelectElement | null;
     if (triggerSelect && triggerSelect.value !== prefs.trigger) {
         triggerSelect.value = prefs.trigger;
@@ -118,10 +127,13 @@ export function syncAutoPreloadSettingsUI(): void {
         if (row) row.style.display = prefs.enabled ? '' : 'none';
     }
 
-    const cacheRow = document.getElementById('autoPreloadCacheRow');
-    if (cacheRow) {
-        cacheRow.style.display = prefs.enabled && prefs.mode === 'preload' ? '' : 'none';
+    for (const id of ['autoPreloadLocationRow', 'autoPreloadCacheRow']) {
+        const row = document.getElementById(id);
+        if (row) row.style.display = prefs.enabled && prefs.mode === 'preload' ? '' : 'none';
     }
+
+    const resetLocationBtn = document.getElementById('resetPreloadLocationBtn');
+    if (resetLocationBtn) resetLocationBtn.style.display = prefs.location ? '' : 'none';
 }
 
 export function setAutoPreloadPrefsState(raw: unknown): void {
@@ -458,6 +470,7 @@ function maybeEvaluateProgress(force = false): void {
             currentVideoId: currentVid || '',
             currentSeason: activeContext.currentSeason,
             currentEpisode: activeContext.currentEpisode,
+            currentDurationSec: durationSec,
             currentPlaybackUrl: activePath || null,
             currentStream: activeContext.currentStream,
             addonTransportUrl: activeContext.addonTransportUrl,
@@ -468,6 +481,9 @@ function maybeEvaluateProgress(force = false): void {
         };
         preloadAPI.triggerNext(payload).then((res) => {
             logger.info(`Preload trigger result for ${payload.nextVideo.id}: ${res?.status ?? 'unknown'}`);
+            if (res?.status === 'location-unavailable') {
+                showPreloadToast('Next Episode Not Preloaded', "Your preload location can't be used. Connect its drive, or choose it again in the settings.", 'fail', 5000);
+            }
         }).catch(() => {});
     }
 }
@@ -487,7 +503,8 @@ function handleStatusUpdate(status: PreloadStatusPayload): void {
                 const detail = status.seriesName && epCode
                     ? `${status.seriesName} ${epCode}`
                     : epLabel;
-                showPreloadToast('Next Episode Ready', `${detail} — instant playback`, 'success', 4000);
+                const text = status.isPartial ? `${detail} will start right away` : `${detail} — instant playback`;
+                showPreloadToast('Next Episode Ready', text, 'success', 4000);
             }
         }
         lastOsdStateKey = stateKey;
@@ -497,6 +514,11 @@ function handleStatusUpdate(status: PreloadStatusPayload): void {
     if (status.state === 'playing-local' && status.videoId) {
         if (notifiedLocalVideoId !== status.videoId) {
             notifiedLocalVideoId = status.videoId;
+            if (status.mode === 'keep') {
+                showPreloadToast('Playing From Your Downloads', 'Using the downloaded file instead of streaming', 'success', 3000);
+                lastOsdStateKey = stateKey;
+                return;
+            }
             const detail = epCode ? `${epCode} — local cache` : 'Playing from local cache';
             showPreloadToast('Preloaded Episode', detail, 'success', 3000);
         }
@@ -509,9 +531,7 @@ function handleStatusUpdate(status: PreloadStatusPayload): void {
         const pct = typeof status.progress === 'number' && Number.isFinite(status.progress)
             ? Math.max(0, Math.min(99, Math.round(status.progress)))
             : 0;
-        const text = status.mode === 'keep'
-            ? `${epLabel} was ${pct}% preloaded — streaming (finishing in Downloads)`
-            : `${epLabel} was ${pct}% preloaded — streaming directly`;
+        const text = `${epLabel} was ${pct}% preloaded — streaming directly`;
         showPreloadToast('Next Episode Preload', text, 'info', 4000);
         return;
     }

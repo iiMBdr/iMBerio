@@ -1,14 +1,33 @@
 import { contextBridge, ipcRenderer, sharedTexture, webFrame } from 'electron';
-import { ENHANCED_API, IPC_CHANNELS, STORAGE_KEYS } from '../../constants';
-import { VALID_EXTERNAL_PLAYERS } from '../../interfaces/ExternalPlayerTypes';
+import { ENHANCED_API, IPC_CHANNELS } from '../../constants';
 import { parsePlayerHashVideoId } from '../../utils/NextEpisodeMatcher';
+import { getExternalPlayerChoice, mayUseExternalPlayer, resolveExternalPlayer } from './externalPlayerChoice';
 import {
     isAllowedMpvCommandName,
     isAllowedMpvReadProperty,
     isAllowedMpvSetPropertyName,
 } from '../../utils/mpvSecurity';
 
+/** What the page can ask the main process for. `mpv-observe-plugin-prop` is missing on purpose, it's only for preload. */
+const ALLOWED_SHELL_METHODS = new Set([
+    'app-ready',
+    'win-set-interface-scale',
+    'pick-cache-directory',
+    'quit',
+    'win-set-visibility',
+    'win-set-pip',
+    'media.status',
+    'media.metadata',
+    'mpv-set-gpu-video-processing',
+    'open-external',
+    'play-external',
+    'mpv-observe-prop',
+    'mpv-set-prop',
+    'mpv-command',
+]);
+
 const CANVAS_ID = 'stremio-mpv-canvas';
+const CANVAS_RELEASE_DELAY_MS = 30_000;
 
 interface SoftwareFramePayload {
     width: number;
@@ -53,20 +72,31 @@ let lastSentHdr: boolean | null = null;
 let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 let activeStream = false;
 let canvasVisible = false;
+let canvasReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+/** A video that isn't loaded yet, because the user may still choose to open it in an external player. */
+let heldLoadfile: string | null = null;
+
+function sendLoadfile(payload: string): void {
+    // Hint the active episode's video ID first, so that the main process knows it when it looks for a preloaded copy.
+    const hashInfo = parsePlayerHashVideoId(window.location.hash);
+    ipcRenderer.send(IPC_CHANNELS.PRELOAD_LOAD_HINT, hashInfo?.videoId ?? null);
+    ipcRenderer.send(ENHANCED_API.MPV.SHELL_IPC_TO_MAIN, payload);
+}
+
+/** Loads the video in the embedded player after all, if the user turns out not to use an external one. */
+function holdLoadfile(payload: string): void {
+    heldLoadfile = payload;
+    void resolveExternalPlayer().catch(() => 'disabled').then((player) => {
+        if (heldLoadfile !== payload) return;
+        heldLoadfile = null;
+        if (player === 'disabled' && isPlayerRoute()) sendLoadfile(payload);
+    });
+}
 
 function getPlatformIpcKey(): string {
     if (process.platform === 'win32') return 'WIN';
     if (process.platform === 'darwin') return 'MAC';
     return 'LINUX';
-}
-
-function isExternalPlayerEnabled(): boolean {
-    try {
-        const val = localStorage.getItem(STORAGE_KEYS.EXTERNAL_PLAYER);
-        return Boolean(val && val !== 'disabled' && (VALID_EXTERNAL_PLAYERS as readonly string[]).includes(val));
-    } catch {
-        return false;
-    }
 }
 
 export function isPlayerRoute(): boolean {
@@ -122,6 +152,18 @@ export function updateCanvasVisibility(): void {
     if (!show && wasVisible) {
         clearCanvas();
     }
+    scheduleCanvasRelease();
+}
+
+/** Frees the window-sized canvas after playback, if nothing else is played soon. */
+function scheduleCanvasRelease(): void {
+    if (canvasReleaseTimer) clearTimeout(canvasReleaseTimer);
+    canvasReleaseTimer = null;
+    if (canvasVisible || (!ctx2d && !gpuState)) return;
+    canvasReleaseTimer = setTimeout(() => {
+        canvasReleaseTimer = null;
+        if (!canvasVisible && (ctx2d || gpuState)) recreateCanvas();
+    }, CANVAS_RELEASE_DELAY_MS);
 }
 
 function ensureCanvas(): HTMLCanvasElement | null {
@@ -135,8 +177,8 @@ function ensureCanvas(): HTMLCanvasElement | null {
         Object.assign(existing.style, {
             position: 'fixed',
             inset: '0',
-            width: '100vw',
-            height: '100vh',
+            width: '100%',
+            height: '100%',
             zIndex: '0',
             pointerEvents: 'none',
             backgroundColor: '#000000',
@@ -394,7 +436,10 @@ function drawVideoFrameWebGpu(wg: WebGpuState, frame: VideoFrame): void {
     const pass = encoder.beginRenderPass({
         colorAttachments: [{
             view: wg.context.getCurrentTexture().createView(),
-            loadOp: 'dont-care',
+            // WebGPU only accepts 'clear' and 'load'. Anything else throws on every frame. 'load' would keep
+            // the previous frame for nothing, because the video covers the whole canvas.
+            loadOp: 'clear',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
             storeOp: 'store',
         }],
     });
@@ -545,7 +590,7 @@ export function setupMpvShellBridge(): boolean {
             // Non-JSON or unrelated payload
         }
 
-        if (mainWorldCallback) {
+        if (mainWorldCallback && parsed?.args?.[0] !== 'mpv-plugin-prop-sync') {
             try {
                 mainWorldCallback(message);
             } catch {
@@ -570,26 +615,31 @@ export function setupMpvShellBridge(): boolean {
                 const parsed = typeof data === 'string' ? JSON.parse(data) : data as any;
                 if (parsed?.type === 6 && Array.isArray(parsed.args)) {
                     const [method, arg] = parsed.args;
+                    if (typeof method !== 'string' || !ALLOWED_SHELL_METHODS.has(method)) {
+                        console.warn(`[MpvShellBridge] Blocked disallowed shell method: '${String(method)}'`);
+                        return;
+                    }
                     if (method === 'mpv-command') {
                         if (!Array.isArray(arg) || !isAllowedMpvCommandName(arg[0])) {
                             console.warn(`[MpvShellBridge] Blocked disallowed mpv-command: '${String(arg?.[0])}'`);
                             return;
                         }
                         if (arg.length === 1 && arg[0] === 'stop') {
+                            heldLoadfile = null;
                             activeStream = false;
                             updateCanvasVisibility();
                         } else if (arg[0] === 'loadfile') {
                             // When an external player (VLC/MPV/PotPlayer) is configured, avoid opening
                             // the stream in embedded libmpv only to abort it mid-seek milliseconds later.
-                            if (isExternalPlayerEnabled()) {
+                            if (mayUseExternalPlayer()) {
+                                if (getExternalPlayerChoice() === null) holdLoadfile(payload);
                                 activeStream = false;
                                 updateCanvasVisibility();
                                 return;
                             }
-                            // Synchronously hint the active episode videoId BEFORE forwarding loadfile
-                            // so main-process local preload interception has zero hashchange race condition.
-                            const hashInfo = parsePlayerHashVideoId(window.location.hash);
-                            ipcRenderer.send(IPC_CHANNELS.PRELOAD_LOAD_HINT, hashInfo?.videoId ?? null);
+                            heldLoadfile = null;
+                            sendLoadfile(payload);
+                            return;
                         }
                     } else if (method === 'mpv-set-prop') {
                         if (!Array.isArray(arg) || !isAllowedMpvSetPropertyName(arg[0])) {

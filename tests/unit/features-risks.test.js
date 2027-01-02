@@ -161,6 +161,7 @@ function loadControllersWithMockElectron(tempRoot) {
 
     const toClear = [
         path.join(distDir, "utils/DownloadLibrary.js"),
+        ...["Paths", "QueueFile", "Source", "Transfer", "Import"].map((m) => `controllers/downloads/download${m}.js`).map((m) => path.join(distDir, m)),
         path.join(distDir, "controllers/downloadController.js"),
         path.join(distDir, "controllers/preloadController.js"),
     ];
@@ -305,7 +306,7 @@ test("Risks #1, #3, #5, #6, #8, #9: Preload & Download controllers handle hijack
 
     try {
         await env.DownloadLibrary.serverUrl();
-        env.preloadController.setPrefs({ enabled: true, mode: "preload", trigger: "percent:50", notifyReady: true });
+        env.preloadController.setPrefs({ enabled: true, mode: "preload", amount: "full", trigger: "percent:50", notifyReady: true });
 
         // --- Risk #1: Complete preload -> Next Episode instant local match -> manual stream switch must NOT hijack ---
         env.preloadController.updateActiveContext({ metaId: "tt100", type: "series", videoId: "tt100:1:1", seriesName: "Show" });

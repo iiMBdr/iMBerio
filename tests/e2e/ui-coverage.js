@@ -36,7 +36,7 @@ async function main() {
             await api("POST", "/navigate", { hash: "#/settings/enhanced/player" });
             await waitFor(async () => {
                 const r = await api("POST", "/eval", {
-                    code: `document.querySelectorAll('#enhanced > .enhanced-category').length === 8`,
+                    code: `document.querySelectorAll('#enhanced > .enhanced-category').length === 9`,
                 });
                 return r.result === true;
             }, "initial Enhanced settings mount", 15000);
@@ -52,7 +52,7 @@ async function main() {
                         const pages = document.querySelectorAll('#enhanced').length;
                         const categories = document.querySelectorAll('#enhanced > .enhanced-category').length;
                         const navItems = document.querySelectorAll('[data-enhanced-item]').length;
-                        return pages === 1 && categories === 8 && navItems === 8
+                        return pages === 1 && categories === 9 && navItems === 9
                             ? { pages, categories, navItems }
                             : null;
                     })()`,
@@ -156,7 +156,8 @@ async function main() {
                     code: `(() => {
                         const cards = document.querySelectorAll('#mods-list .enhanced-mod-card').length;
                         const input = document.getElementById('marketplace-search-input');
-                        return cards > 5 && input ? { cards } : null;
+                        const name = document.querySelector('#mods-list .enhanced-mod-name')?.textContent;
+                        return cards > 5 && input && name ? { cards, name } : null;
                     })()`,
                 });
                 return r.result;
@@ -165,11 +166,11 @@ async function main() {
             await sleep(250);
             await api("POST", "/screenshot", { path: path.join(screenshotsDir, "07-settings-marketplace.png") });
 
-            // Filter by "glass"
+            // Filter by the name of the first card
             await api("POST", "/eval", {
                 code: `(() => {
                     const input = document.getElementById('marketplace-search-input');
-                    input.value = 'glass';
+                    input.value = ${JSON.stringify(initial.name)};
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                     return true;
                 })()`,
@@ -185,7 +186,7 @@ async function main() {
                 return r.result;
             }, "Marketplace search to narrow results", 5000);
 
-            return `${initial.cards} registry cards loaded, search("glass") -> ${filtered}`;
+            return `${initial.cards} registry cards loaded, search("${initial.name}") -> ${filtered}`;
         });
 
         await runStep("6. Enhanced selects, Subtitle Font combobox & Settings Search jump", async () => {

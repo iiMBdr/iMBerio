@@ -172,6 +172,12 @@ export const MODAL_STYLES = `
     background-color: rgba(255, 255, 255, 0.17);
     color: #fff;
 }
+.enhanced-rich-html ul,
+.enhanced-rich-html ol,
+.enhanced-rich-html li { overflow: visible; }
+.enhanced-rich-html ul { list-style: disc outside; }
+.enhanced-rich-html ol { list-style: decimal outside; }
+.enhanced-rich-html li { display: list-item; list-style: inherit; }
 .enhanced-modal-body .enhanced-markdown {
     font-size: 0.93rem;
     line-height: 1.6;
@@ -238,6 +244,20 @@ export const MODAL_STYLES = `
     padding: 0;
     font-size: 0.85rem;
 }
+.enhanced-modal-body .enhanced-markdown details {
+    margin: 8px 0;
+    padding: 8px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+}
+.enhanced-modal-body .enhanced-markdown summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: #fff;
+}
+.enhanced-modal-body .enhanced-markdown summary { list-style: none; }
+.enhanced-modal-body .enhanced-markdown summary::before { content: "\\25B8"; display: inline-block; width: 1.1em; transition: transform 0.15s ease; transform-origin: 0.3em 55%; }
+.enhanced-modal-body .enhanced-markdown details[open] > summary::before { transform: rotate(90deg); }
 .enhanced-modal-body .enhanced-markdown blockquote {
     margin: 8px 0;
     padding: 4px 12px;

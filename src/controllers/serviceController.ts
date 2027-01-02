@@ -1,5 +1,5 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
-import { ENHANCED_API, FILE_EXTENSIONS, IPC_CHANNELS } from "../constants";
+import { ENHANCED_API, FILE_EXTENSIONS, IPC_CHANNELS, TIMEOUTS } from "../constants";
 import logger from "../utils/logger";
 import Properties from '../core/Properties';
 import StreamingServer from '../utils/StreamingServer';
@@ -7,6 +7,7 @@ import StremioService from '../utils/StremioService';
 import { mpvPlayerController } from './mpvPlayerController';
 import { preloadController } from './preloadController';
 import { trayController } from './trayController';
+import { interfaceZoom } from '../utils/InterfaceZoom';
 import { existsSync, writeFileSync, readFileSync, readdirSync, mkdirSync, unlinkSync } from 'fs';
 import { join, resolve, relative, isAbsolute } from 'path';
 
@@ -177,6 +178,32 @@ export function setupServiceController(userDataPath: string) {
         }
     });
 
+    ipcMain.handle(IPC_CHANNELS.SERVER_WAIT_ONLINE, (_, timeoutMs: unknown) => {
+        const timeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) ? timeoutMs : 0;
+        return StreamingServer.waitUntilOnline(Math.min(Math.max(timeout, 1000), TIMEOUTS.SERVER_STARTUP_WAIT));
+    });
+
+    ipcMain.handle(IPC_CHANNELS.SERVER_GET_TORRENT_LIMITS, () => StreamingServer.getTorrentLimits());
+
+    ipcMain.handle(IPC_CHANNELS.SERVER_OPTIMIZE_SETTINGS, async () => {
+        try {
+            return await StreamingServer.optimizeServerSettings();
+        } catch (err) {
+            logger.error(`Failed to optimize streaming server settings: ${err}`);
+            return { ok: false, liveApplied: false, updatedPaths: [], error: (err as Error).message };
+        }
+    });
+
+    ipcMain.handle(IPC_CHANNELS.GET_INTERFACE_ZOOM, (event) => {
+        const win = BrowserWindow.fromWebContents(event.sender);
+        return interfaceZoom.getZoomPercent(win);
+    });
+
+    ipcMain.handle(IPC_CHANNELS.SET_INTERFACE_ZOOM, (event, percent: unknown) => {
+        const win = BrowserWindow.fromWebContents(event.sender);
+        return interfaceZoom.setZoomPercent(win, percent, true);
+    });
+
     ipcMain.handle(IPC_CHANNELS.EXPORT_SETTINGS, async (event, payload: { localStorage?: Record<string, unknown>; pluginSettings?: Record<string, unknown> }) => {
         const win = BrowserWindow.fromWebContents(event.sender);
         const saveOptions: Electron.SaveDialogOptions = {
@@ -205,6 +232,7 @@ export function setupServiceController(userDataPath: string) {
                     transparency: existsSync(transparencyFlagPath),
                     closeToTray: trayController.isCloseToTrayEnabled(),
                     autokillService: autokillEnabled,
+                    interfaceZoom: interfaceZoom.getSavedZoomForBackup(),
                 },
             };
             writeFileSync(dialogResult.filePath, JSON.stringify(exportObj, null, 2), 'utf8');
@@ -260,7 +288,7 @@ export function setupServiceController(userDataPath: string) {
                 const appSettings = parsed.appSettings as Record<string, unknown>;
                 restoredAppSettings = {};
                 if (appSettings.playerSettings) {
-                    mpvPlayerController.applyPlayerPrefsFromBackup(appSettings.playerSettings);
+                    await mpvPlayerController.applyPlayerPrefsFromBackup(appSettings.playerSettings);
                     restoredAppSettings.playerSettings = mpvPlayerController.getPlayerPrefsForBackup();
                 }
                 if (appSettings.autoPreload) {
@@ -290,6 +318,12 @@ export function setupServiceController(userDataPath: string) {
                         writeFileSync(flagPath, autokillEnabled ? '1' : '0', 'utf8');
                     } catch { /* ignore */ }
                     restoredAppSettings.autokillService = autokillEnabled;
+                }
+                if (typeof appSettings.interfaceZoom === 'number' && Number.isFinite(appSettings.interfaceZoom)) {
+                    const restoredZoom = interfaceZoom.applyBackupZoom(win, appSettings.interfaceZoom);
+                    if (restoredZoom !== null) {
+                        restoredAppSettings.interfaceZoom = restoredZoom;
+                    }
                 }
             }
 

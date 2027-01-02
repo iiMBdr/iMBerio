@@ -1,20 +1,26 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { randomBytes } from 'crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { basename, dirname, isAbsolute, join, relative } from 'path';
 import { IPC_CHANNELS } from '../constants';
 import { getLogger } from '../utils/logger';
-import DownloadLibrary, { DownloadMeta } from '../utils/DownloadLibrary';
-import { downloadController, DownloadProgress, DownloadRequest, DownloadSource } from './downloadController';
+import type { DownloadedParts, DownloadMeta, DownloadProgress, DownloadRequest, DownloadSource, LibraryItem } from '../interfaces/Downloads';
+import DownloadLibrary from '../utils/DownloadLibrary';
+import { isSameStream } from '../utils/StreamKey';
+import TrustedPaths from '../utils/TrustedPaths';
+import { downloadController } from './downloadController';
 import {
     AutoPreloadMode,
     AutoPreloadPrefs,
     CandidateStream,
+    computePartialPreloadBytes,
     DEFAULT_AUTO_PRELOAD_PREFS,
     extractTorrentFromServerUrl,
     findNextEpisodeFileInTorrent,
     formatEpisodeCode,
     parseAutoPreloadPrefs,
+    preloadAmountSeconds,
+    PreloadCacheInfo,
     PreloadStatusPayload,
     selectBestMatchingStream,
     TorrentFileInfo,
@@ -29,6 +35,8 @@ const MIN_FREE_DISK_BYTES = 1_500 * 1024 * 1024; // 1.5 GB headroom
 const ADDON_FETCH_TIMEOUT_MS = 12_000;
 const TORRENT_INSPECT_TIMEOUT_MS = 8_000;
 const MAX_FALLBACK_ADDONS = 4;
+// Unreferenced files in this folder get deleted, so in a location the user chose it needs a name nothing else uses.
+const CUSTOM_LOCATION_SUBFOLDER = 'stremio-enhanced-preload-cache';
 
 interface PreloadCacheEntry {
     videoId: string;
@@ -40,6 +48,8 @@ interface PreloadCacheEntry {
     title: string | null;
     poster: string | null;
     path: string;
+    /** Set if only parts of the episode are on disk. `path` is the file with the start then. */
+    parts?: Omit<DownloadedParts, 'headPath'> | null;
     size: number;
     token: string;
     sourceUrl: string | null;
@@ -47,6 +57,21 @@ interface PreloadCacheEntry {
     fileIdx: number | null;
     completedAt: string;
     watched: boolean;
+}
+
+/** Every file an entry has on disk. */
+function entryFiles(entry: PreloadCacheEntry): string[] {
+    return entry.parts?.tailPath ? [entry.path, entry.parts.tailPath] : [entry.path];
+}
+
+function entrySize(entry: PreloadCacheEntry): number {
+    return entryFiles(entry).reduce((sum, path) => sum + (existsSync(path) ? statSync(path).size : 0), 0);
+}
+
+function deleteEntryFiles(entry: PreloadCacheEntry): void {
+    for (const path of entryFiles(entry)) {
+        try { if (existsSync(path)) unlinkSync(path); } catch { /* ignore */ }
+    }
 }
 
 interface SeriesOriginHint {
@@ -66,6 +91,8 @@ export interface PreloadTriggerPayload {
     currentVideoId: string;
     currentSeason: number | null;
     currentEpisode: number | null;
+    /** Used to guess how long the next episode is. */
+    currentDurationSec?: number | null;
     currentPlaybackUrl?: string | null;
     currentStream?: CandidateStream | null;
     addonTransportUrl?: string | null;
@@ -97,11 +124,15 @@ export interface LocalPlaybackMatch {
     localUrl: string;
     videoId: string;
     isPreloadOnly: boolean;
+    /** Only the start is on disk. The rest is loaded from the original source during playback. */
+    isPartial?: boolean;
     label: string;
 }
 
 interface PendingJobMeta {
     videoId: string;
+    /** The episode that was playing when this was started. */
+    startedByVideoId: string | null;
     meta: DownloadMeta;
     mode: AutoPreloadMode;
     sourceUrl: string | null;
@@ -149,11 +180,13 @@ class PreloadController {
     private ipcInitialized = false;
     private prefs: AutoPreloadPrefs = { ...DEFAULT_AUTO_PRELOAD_PREFS };
     private cacheEntries: PreloadCacheEntry[] = [];
-    private keepSourceHints = new Map<string, { sourceUrl: string | null; infoHash: string | null; fileIdx: number | null }>();
+    // Next episodes kept by auto-preload in this session. Their stream may have got a new link since then.
+    private keptVideoIds = new Set<string>();
     private seriesOriginMap = new Map<string, SeriesOriginHint>();
     private pendingJobs = new Map<string, PendingJobMeta>();
     private resolvingVideoIds = new Set<string>();
     private unsubscribeDownloadUpdates: (() => void) | null = null;
+    private partialFailureListener: ((videoId: string) => void) | null = null;
 
     private hintedVideoId: string | null = null;
     private hintedVideoAt = 0;
@@ -191,7 +224,34 @@ class PreloadController {
     }
 
     private get preloadCacheDir(): string {
+        if (this.prefs.location) return join(this.prefs.location, CUSTOM_LOCATION_SUBFOLDER);
         return join(this.userDataPath || app.getPath('userData'), 'preload-cache');
+    }
+
+    /** Whether the user picked this folder in chooseLocation(). Downloads to any other folder are refused. */
+    private isLocationApproved(location: string): boolean {
+        if (!location) return true;
+        return isAbsolute(location) && TrustedPaths.isDownloadFolderTrusted(join(location, CUSTOM_LOCATION_SUBFOLDER));
+    }
+
+    /** Whether a file is directly in a preload folder, including earlier locations. Only those may be served or deleted. */
+    private isPreloadFile(path: unknown): boolean {
+        if (typeof path !== 'string' || !isAbsolute(path)) return false;
+        const folder = dirname(path);
+        if (relative(join(this.userDataPath || app.getPath('userData'), 'preload-cache'), folder) === '') return true;
+        return basename(folder) === CUSTOM_LOCATION_SUBFOLDER && TrustedPaths.isDownloadFolderTrusted(folder);
+    }
+
+    private isLocationAvailable(): boolean {
+        const { location } = this.prefs;
+        if (!location) return true;
+        // Checked before touching the disk: looking up a network path already contacts its server.
+        if (!this.isLocationApproved(location)) return false;
+        try {
+            return statSync(location).isDirectory();
+        } catch {
+            return false;
+        }
     }
 
     public init(userDataPath: string): void {
@@ -214,6 +274,7 @@ class PreloadController {
     }
 
     public onDownloadsRestored(): void {
+        this.stopAbandonedPreloads(null); // from before the app was closed
         this.cleanupStaleCache();
     }
 
@@ -263,12 +324,13 @@ class PreloadController {
                 this.cacheEntries = [];
                 return;
             }
-            this.cacheEntries = parsed.filter(
+            this.cacheEntries = parsed.map((e) => (e?.parts && e.headPath ? { ...e, path: e.headPath } : e)).filter(
                 (e): e is PreloadCacheEntry =>
-                    Boolean(e && typeof e === 'object' && typeof e.videoId === 'string' && typeof e.path === 'string' && typeof e.token === 'string' && existsSync(e.path))
+                    Boolean(e && typeof e === 'object' && typeof e.videoId === 'string' && typeof e.path === 'string' && typeof e.token === 'string' &&
+                        entryFiles(e).every((path) => this.isPreloadFile(path)) && existsSync(e.path))
             );
             for (const entry of this.cacheEntries) {
-                DownloadLibrary.registerTempFile(entry.token, entry.path);
+                if (!entry.parts) DownloadLibrary.registerTempFile(entry.token, entry.path);
             }
             if (this.cacheEntries.length !== parsed.length) {
                 this.saveCacheIndex();
@@ -281,7 +343,11 @@ class PreloadController {
 
     private saveCacheIndex(): void {
         try {
-            writeFileSync(this.indexFilePath, JSON.stringify(this.cacheEntries, null, 2), 'utf8');
+            // Older versions would play a partial episode as if it was complete. They skip entries without a path.
+            const entries = this.cacheEntries.map(({ path, ...entry }) =>
+                entry.parts ? { ...entry, headPath: path } : { path, ...entry }
+            );
+            writeFileSync(this.indexFilePath, JSON.stringify(entries, null, 2), 'utf8');
         } catch (err) {
             logger.warn(`Failed to save preload-index.json: ${err}`);
         }
@@ -293,7 +359,14 @@ class PreloadController {
 
     public setPrefs(partial: Partial<AutoPreloadPrefs>): AutoPreloadPrefs {
         const prevEnabled = this.prefs.enabled;
-        this.prefs = parseAutoPreloadPrefs({ ...this.prefs, ...partial });
+        const next = parseAutoPreloadPrefs({ ...this.prefs, ...partial });
+        if (!this.isLocationApproved(next.location)) next.location = this.prefs.location;
+        if (next.location !== this.prefs.location) {
+            // Finished episodes stay in the old folder and are still cleaned up through the index.
+            // Leftover partial files are not in it, and nothing looks in that folder again.
+            this.cleanupOrphanedCacheFiles();
+        }
+        this.prefs = next;
         this.savePrefs();
         downloadController.setRestorePreloadOnlyJobs(this.prefs.enabled);
 
@@ -324,26 +397,58 @@ class PreloadController {
 
     public applyPrefsFromBackup(raw: unknown): void {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-        this.setPrefs(parseAutoPreloadPrefs(raw));
+        const restored = parseAutoPreloadPrefs(raw);
+        // The backup may be from before this setting, or from another computer. Only a folder picked on this one is used.
+        const hasLocation = typeof (raw as Record<string, unknown>).location === 'string';
+        if (!hasLocation || !this.isLocationApproved(restored.location) || (restored.location && !existsSync(restored.location))) {
+            restored.location = this.prefs.location;
+        }
+        this.setPrefs(restored);
+    }
+
+    /** Lets the user pick where preloads are saved. Resolves with null when cancelled, throws if it can't be used. */
+    public async chooseLocation(win: BrowserWindow | null): Promise<AutoPreloadPrefs | null> {
+        const { location } = this.prefs;
+        const options: Electron.OpenDialogOptions = {
+            title: 'Choose Preload Location',
+            properties: ['openDirectory', 'createDirectory'],
+            ...(location && this.isLocationAvailable() ? { defaultPath: location } : {}),
+        };
+        const result = win && !win.isDestroyed()
+            ? await dialog.showOpenDialog(win, options)
+            : await dialog.showOpenDialog(options);
+        const chosen = result.canceled ? null : result.filePaths[0];
+        if (!chosen) return null;
+
+        try {
+            const folder = join(chosen, CUSTOM_LOCATION_SUBFOLDER);
+            mkdirSync(folder, { recursive: true });
+            rmdirSync(mkdtempSync(join(folder, 'write-check-')));
+            TrustedPaths.trustDownloadFolder(folder);
+        } catch (err) {
+            logger.warn(`Can't use ${chosen} for preloads: ${err}`);
+            throw new Error('The app can\'t save files in that folder.');
+        }
+        return this.setPrefs({ location: chosen });
     }
 
     public getStatus(): PreloadStatusPayload {
         return { ...this.status };
     }
 
-    public getCacheInfo(): { count: number; totalBytes: number } {
+    public getCacheInfo(): PreloadCacheInfo {
         let count = 0;
         let totalBytes = 0;
         for (const entry of this.cacheEntries) {
             if (!existsSync(entry.path)) continue;
             try {
-                totalBytes += statSync(entry.path).size;
+                totalBytes += entrySize(entry);
                 count += 1;
             } catch {
                 // Ignore missing file
             }
         }
-        return { count, totalBytes };
+        return { count, totalBytes, folder: this.preloadCacheDir, available: this.isLocationAvailable() };
     }
 
     public clearPreloadCache(): { removedCount: number; freedBytes: number } {
@@ -361,8 +466,9 @@ class PreloadController {
             DownloadLibrary.unregisterTempFile(entry.token);
             if (existsSync(entry.path)) {
                 try {
-                    const size = statSync(entry.path).size;
+                    const size = entrySize(entry);
                     unlinkSync(entry.path);
+                    deleteEntryFiles(entry);
                     freedBytes += size;
                     removedCount += 1;
                 } catch (err) {
@@ -427,7 +533,10 @@ class PreloadController {
 
     public updateActiveContext(ctx: ActiveEpisodeContextPayload | null): void {
         this.activeContext = ctx;
-        if (!ctx?.metaId) return;
+        if (!ctx?.metaId) {
+            if (!ctx || ctx.videoId) this.stopAbandonedPreloads(ctx?.videoId ?? null);
+            return;
+        }
 
         // Remember original addon/stream origin per series so Episode 1 -> 2 -> 3 -> 4 chains
         // smoothly even after Episode 2 plays from a local preloaded file.
@@ -454,6 +563,16 @@ class PreloadController {
 
         if (ctx.videoId && this.activeLocalPlayback?.videoId !== ctx.videoId) {
             this.handleStartedRemotePlaybackForVideo(ctx.videoId, null);
+        }
+        if (ctx.videoId) this.stopAbandonedPreloads(ctx.videoId);
+    }
+
+    /** Stops preloads for the episode after one that isn't playing anymore, because the user left it or plays another. */
+    private stopAbandonedPreloads(playingVideoId: string | null): void {
+        for (const job of downloadController.getActivePreloadJobs()) {
+            if (playingVideoId && this.pendingJobs.get(job.id)?.startedByVideoId === playingVideoId) continue;
+            logger.info(`Stopping the preload of ${job.videoId || job.id}: the episode before it isn't playing anymore`);
+            downloadController.cancelJob(job.id);
         }
     }
 
@@ -496,51 +615,41 @@ class PreloadController {
             candidateVideoIds.push(this.activeContext.videoId);
         }
 
-        // 1. Check Preload-only cache entries (when auto-preload is enabled)
+        // 1. The stream the user downloaded. Other streams of the same video are left alone.
+        const downloaded = DownloadLibrary.getByStreamUrlSync(requestedUrl);
+        if (downloaded) {
+            const epCode = formatEpisodeCode(downloaded.season ?? null, downloaded.episode ?? null);
+            return {
+                localUrl: downloaded.playUrl,
+                videoId: downloaded.videoId,
+                isPreloadOnly: false,
+                label: epCode ? `${downloaded.name} ${epCode}` : downloaded.name,
+            };
+        }
+
+        // 2. Check Preload-only cache entries (when auto-preload is enabled)
         if (this.prefs.enabled) {
             const matchedEntry = this.findMatchingPreloadEntry(requestedUrl, torrentFromUrl, candidateVideoIds);
             if (matchedEntry && existsSync(matchedEntry.path)) {
-                const localUrl = DownloadLibrary.getTempFileUrlSync(matchedEntry.token, matchedEntry.path);
+                const localUrl = this.getEntryUrl(matchedEntry, requestedUrl, torrentFromUrl);
                 if (localUrl) {
                     const epCode = formatEpisodeCode(matchedEntry.season, matchedEntry.episode);
                     return {
                         localUrl,
                         videoId: matchedEntry.videoId,
                         isPreloadOnly: true,
+                        isPartial: Boolean(matchedEntry.parts),
                         label: epCode ? `${matchedEntry.name} ${epCode}` : matchedEntry.name,
                     };
                 }
             }
         }
 
-        // 2. Check normal Downloads library (covers "Keep downloaded" mode and manually downloaded episodes)
+        // 3. Next episodes that auto-preload kept, also when Stremio picked another link for them
         if (this.prefs.enabled) {
-            // Check by URL/infoHash hint first
-            for (const [videoId, hint] of this.keepSourceHints.entries()) {
-                const urlMatches = Boolean(hint.sourceUrl && hint.sourceUrl === requestedUrl);
-                const torrentMatches = Boolean(
-                    torrentFromUrl &&
-                    hint.infoHash &&
-                    hint.infoHash === torrentFromUrl.infoHash &&
-                    hint.fileIdx === torrentFromUrl.fileIdx
-                );
-                if (urlMatches || torrentMatches) {
-                    const item = DownloadLibrary.getByVideoIdSync(videoId);
-                    if (item) {
-                        const epCode = formatEpisodeCode(item.season, item.episode);
-                        return {
-                            localUrl: item.playUrl,
-                            videoId: item.videoId,
-                            isPreloadOnly: false,
-                            label: epCode ? `${item.name} ${epCode}` : item.name,
-                        };
-                    }
-                }
-            }
-
-            // Check by hinted/active videoId (skip when user explicitly switched streams for this videoId)
+            // Skip when user explicitly switched streams for this videoId
             for (const vid of candidateVideoIds) {
-                if (this.shouldBypassVideoIdFallback(vid)) continue;
+                if (!this.keptVideoIds.has(vid) || this.shouldBypassVideoIdFallback(vid)) continue;
                 const item = DownloadLibrary.getByVideoIdSync(vid);
                 if (item) {
                     const epCode = formatEpisodeCode(item.season, item.episode);
@@ -555,6 +664,85 @@ class PreloadController {
         }
 
         return null;
+    }
+
+    /** Called when the rest of a partly preloaded episode can't be loaded while it's playing. */
+    public setPartialFailureListener(listener: (videoId: string) => void): void {
+        this.partialFailureListener = listener;
+    }
+
+    private getEntryUrl(
+        entry: PreloadCacheEntry,
+        requestedUrl: string,
+        requestedTorrent: { infoHash: string; fileIdx: number } | null
+    ): string | null {
+        if (!entry.parts) return DownloadLibrary.getTempFileUrlSync(entry.token, entry.path);
+
+        // The requested URL can be a different video of the same episode, so only use it if it's the same file.
+        const isSameFile = requestedUrl === entry.sourceUrl || Boolean(
+            requestedTorrent && requestedTorrent.infoHash === entry.infoHash && requestedTorrent.fileIdx === entry.fileIdx
+        );
+        const sourceUrls = [...new Set([isSameFile ? requestedUrl : null, entry.sourceUrl])]
+            .filter((url): url is string => Boolean(url));
+        if (sourceUrls.length === 0) return null;
+        const { videoId, parts, path } = entry;
+        return DownloadLibrary.getPartialFileUrlSync(entry.token, {
+            ...parts,
+            headPath: path,
+            sourceUrls,
+            onSourceFailed: () => this.partialFailureListener?.(videoId),
+        }, basename(path).replace(/\.(?:head|part)$/, ''));
+    }
+
+    /** Adds a preloaded episode, replacing an earlier preload of the same one. */
+    private addCacheEntry(
+        videoId: string,
+        meta: DownloadMeta,
+        path: string,
+        parts: DownloadedParts | undefined,
+        source: { sourceUrl: string | null; infoHash: string | null; fileIdx: number | null }
+    ): PreloadCacheEntry {
+        const entry: PreloadCacheEntry = {
+            videoId,
+            metaId: meta.metaId,
+            type: meta.type,
+            name: meta.name,
+            season: meta.season ?? null,
+            episode: meta.episode ?? null,
+            title: meta.title ?? null,
+            poster: meta.poster ?? null,
+            path,
+            parts: parts && {
+                fullSize: parts.fullSize,
+                headBytes: parts.headBytes,
+                tailPath: parts.tailPath,
+                tailStart: parts.tailStart,
+            },
+            size: 0,
+            token: randomBytes(16).toString('hex'),
+            ...source,
+            completedAt: new Date().toISOString(),
+            watched: false,
+        };
+        try { entry.size = statSync(path).size; } catch { /* ignore */ }
+
+        const previous = this.cacheEntries.find((e) => e.videoId === videoId);
+        if (previous) {
+            DownloadLibrary.unregisterTempFile(previous.token);
+            const keep = new Set(entryFiles(entry));
+            for (const file of entryFiles(previous)) {
+                if (!keep.has(file)) try { unlinkSync(file); } catch { /* ignore */ }
+            }
+        }
+        this.cacheEntries = this.cacheEntries.filter((e) => e.videoId !== videoId);
+        this.cacheEntries.push(entry);
+        this.bypassedVideoIds.delete(videoId);
+        if (this.lastPlayedLocalVideoId === videoId) {
+            this.lastPlayedLocalVideoId = null;
+        }
+        if (!entry.parts) DownloadLibrary.registerTempFile(entry.token, entry.path);
+        this.saveCacheIndex();
+        return entry;
     }
 
     private shouldBypassVideoIdFallback(videoId: string): boolean {
@@ -659,11 +847,8 @@ class PreloadController {
     }
 
     /**
-     * When the user manually skips into an episode that is still actively preloading:
-     * - In "preload" mode: cancel the background preload immediately so Stremio gets full bandwidth
-     *   and status resets to idle until the next episode's trigger point is reached.
-     * - In "keep" mode: keep downloading in the normal Downloads queue (still respecting buffering
-     *   backoff), but clear the player's next-episode status so it waits cleanly for the episode after.
+     * When the user goes on to an episode that is still preloading, stops that, so Stremio loads the episode
+     * as usual and gets the full bandwidth.
      */
     private handleStartedRemotePlaybackForVideo(videoId: string | null, remoteUrl: string | null): void {
         const torrentFromUrl = remoteUrl ? extractTorrentFromServerUrl(remoteUrl) : null;
@@ -701,13 +886,9 @@ class PreloadController {
                 sourceLabel: jobMeta?.sourceLabel ?? null,
             };
 
-            if (job.preloadMode === 'preload') {
-                logger.info(`Cancelling in-progress preload for ${job.videoId || job.id} (${pct}% preloaded) because playback switched directly to it`);
-                this.updateStatus(partialPayload);
-                downloadController.cancelJob(job.id);
-            } else {
-                this.updateStatus(partialPayload);
-            }
+            logger.info(`Cancelling in-progress preload for ${job.videoId || job.id} (${pct}% preloaded) because playback switched directly to it`);
+            this.updateStatus(partialPayload);
+            downloadController.cancelJob(job.id);
         }
 
         // Also notify if the user jumped into an episode while stream resolution was still in progress (0%)
@@ -771,9 +952,10 @@ class PreloadController {
 
         const targetPath = entry.path;
         const tryDelete = (attempt: number) => {
-            if (!existsSync(targetPath)) return;
+            const remaining = entryFiles(entry).filter((path) => existsSync(path));
+            if (remaining.length === 0) return;
             try {
-                unlinkSync(targetPath);
+                remaining.forEach((path) => unlinkSync(path));
                 logger.info(`Cleaned up watched preloaded file: ${targetPath}`);
             } catch (err) {
                 if (attempt < 3) {
@@ -809,9 +991,7 @@ class PreloadController {
             const isExpired = Number.isFinite(ageMs) && ageMs > STALE_PRELOAD_MAX_AGE_MS;
             if (entry.watched || isExpired || !existsSync(entry.path)) {
                 DownloadLibrary.unregisterTempFile(entry.token);
-                if (existsSync(entry.path)) {
-                    try { unlinkSync(entry.path); } catch { /* ignore */ }
-                }
+                deleteEntryFiles(entry);
                 continue;
             }
             kept.push(entry);
@@ -826,9 +1006,7 @@ class PreloadController {
                 break;
             }
             DownloadLibrary.unregisterTempFile(evicted.token);
-            if (existsSync(evicted.path)) {
-                try { unlinkSync(evicted.path); } catch { /* ignore */ }
-            }
+            deleteEntryFiles(evicted);
         }
 
         if (kept.length !== this.cacheEntries.length) {
@@ -839,13 +1017,16 @@ class PreloadController {
     }
 
     private cleanupOrphanedCacheFiles(): void {
-        if (!existsSync(this.preloadCacheDir)) return;
-        const referenced = new Set<string>(this.cacheEntries.map((e) => e.path));
-        const activeParts = downloadController.getActivePartPaths();
+        if (!this.isLocationAvailable() || !existsSync(this.preloadCacheDir)) return;
+        // The same folder can be chosen again with different casing on Windows
+        const key = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
+        const inUse = new Set(
+            [...this.cacheEntries.flatMap(entryFiles), ...downloadController.getActivePartPaths()].map(key)
+        );
         try {
             for (const file of readdirSync(this.preloadCacheDir)) {
                 const full = join(this.preloadCacheDir, file);
-                if (referenced.has(full) || activeParts.has(full)) continue;
+                if (inUse.has(key(full))) continue;
                 try {
                     if (statSync(full).isFile()) {
                         unlinkSync(full);
@@ -860,7 +1041,10 @@ class PreloadController {
     }
 
     private handleDownloadJobUpdate(progress: DownloadProgress): void {
-        if (!progress.isPreload) return;
+        if (!progress.isPreload) {
+            if (progress.state === 'completed' && progress.videoId) this.keptVideoIds.delete(progress.videoId);
+            return;
+        }
         const jobMeta = this.pendingJobs.get(progress.id);
         const resolvedMeta = jobMeta?.meta ?? progress.meta ?? null;
         const videoId = progress.videoId || resolvedMeta?.videoId || null;
@@ -870,56 +1054,23 @@ class PreloadController {
             const resolvedInfoHash = jobMeta?.infoHash ?? progress.infoHash ?? null;
             const resolvedFileIdx = jobMeta?.fileIdx ?? progress.fileIdx ?? null;
             if (progress.preloadMode === 'preload' && progress.path && videoId && resolvedMeta) {
-                const token = randomBytes(16).toString('hex');
-                let size = progress.received || 0;
-                try { size = statSync(progress.path).size; } catch { /* ignore */ }
-
-                const entry: PreloadCacheEntry = {
-                    videoId,
-                    metaId: resolvedMeta.metaId,
-                    type: resolvedMeta.type,
-                    name: resolvedMeta.name,
-                    season: resolvedMeta.season ?? null,
-                    episode: resolvedMeta.episode ?? null,
-                    title: resolvedMeta.title ?? null,
-                    poster: resolvedMeta.poster ?? null,
-                    path: progress.path,
-                    size,
-                    token,
+                const files = progress.parts?.tailPath ? [progress.path, progress.parts.tailPath] : [progress.path];
+                if (!files.every((path) => this.isPreloadFile(path))) {
+                    logger.warn(`Ignored a preload outside the preload folder: ${files.join(', ')}`);
+                    return;
+                }
+                this.addCacheEntry(videoId, resolvedMeta, progress.path, progress.parts, {
                     sourceUrl: progress.sourceUrl || jobMeta?.sourceUrl || null,
                     infoHash: resolvedInfoHash,
                     fileIdx: resolvedFileIdx,
-                    completedAt: new Date().toISOString(),
-                    watched: false,
-                };
-
-                // Replace any previous entry for the same videoId
-                const prev = this.cacheEntries.find((e) => e.videoId === videoId);
-                if (prev) {
-                    DownloadLibrary.unregisterTempFile(prev.token);
-                    if (prev.path !== entry.path && existsSync(prev.path)) {
-                        try { unlinkSync(prev.path); } catch { /* ignore */ }
-                    }
-                }
-                this.cacheEntries = this.cacheEntries.filter((e) => e.videoId !== videoId);
-                this.cacheEntries.push(entry);
-                this.bypassedVideoIds.delete(videoId);
-                if (this.lastPlayedLocalVideoId === videoId) {
-                    this.lastPlayedLocalVideoId = null;
-                }
-                DownloadLibrary.registerTempFile(entry.token, entry.path);
-                this.saveCacheIndex();
+                });
                 this.cleanupStaleCache();
             } else if (progress.preloadMode === 'keep' && videoId) {
                 this.bypassedVideoIds.delete(videoId);
                 if (this.lastPlayedLocalVideoId === videoId) {
                     this.lastPlayedLocalVideoId = null;
                 }
-                this.keepSourceHints.set(videoId, {
-                    sourceUrl: progress.sourceUrl || jobMeta?.sourceUrl || null,
-                    infoHash: resolvedInfoHash,
-                    fileIdx: resolvedFileIdx,
-                });
+                this.keptVideoIds.add(videoId);
             }
 
             if (progress.preloadMode === 'keep' && videoId && this.isCurrentlyPlayingVideo(videoId)) {
@@ -938,6 +1089,7 @@ class PreloadController {
                 progress: 100,
                 receivedBytes: progress.received,
                 totalBytes: progress.total ?? progress.received,
+                isPartial: Boolean(progress.parts),
                 reason: null,
                 sourceLabel: jobMeta?.sourceLabel ?? null,
             });
@@ -1100,7 +1252,8 @@ class PreloadController {
 
         // 1. Deduplicate against existing ready files (Preload cache & Downloads library)
         const existingCache = this.cacheEntries.find((e) => e.videoId === nextVideoId && existsSync(e.path));
-        if (existingCache && this.prefs.mode === 'preload') {
+        const wantsFullEpisode = this.prefs.mode === 'keep' || this.prefs.amount === 'full';
+        if (existingCache && this.prefs.mode === 'preload' && !(existingCache.parts && wantsFullEpisode)) {
             this.updateStatus({
                 state: 'ready',
                 videoId: nextVideoId,
@@ -1113,14 +1266,14 @@ class PreloadController {
                 progress: 100,
                 receivedBytes: existingCache.size,
                 totalBytes: existingCache.size,
+                isPartial: Boolean(existingCache.parts),
                 reason: null,
                 sourceLabel: 'Preloaded cache',
             });
             return { started: false, status: 'already-ready' };
         }
 
-        const existingLib = await DownloadLibrary.getByVideoId(nextVideoId);
-        if (existingLib) {
+        const useDownloaded = (item: LibraryItem) => {
             this.updateStatus({
                 state: 'ready',
                 videoId: nextVideoId,
@@ -1131,18 +1284,27 @@ class PreloadController {
                 episodeTitle: req.nextVideo.title ?? null,
                 mode: 'keep',
                 progress: 100,
-                receivedBytes: existingLib.size,
-                totalBytes: existingLib.size,
+                receivedBytes: item.size,
+                totalBytes: item.size,
                 reason: null,
                 sourceLabel: 'Downloads library',
             });
             return { started: false, status: 'already-downloaded' };
-        }
+        };
+        // Other downloads only play for their own stream, which is checked once the next one is known
+        const kept = this.keptVideoIds.has(nextVideoId) ? await DownloadLibrary.getByVideoId(nextVideoId) : null;
+        if (kept) return useDownloaded(kept);
 
         // 2. Deduplicate against active/paused jobs or concurrent resolution
         const existingJob = downloadController.hasActiveJobForVideoId(nextVideoId);
         if (existingJob || this.resolvingVideoIds.has(nextVideoId)) {
             return { started: false, status: 'already-in-progress' };
+        }
+
+        if (this.prefs.mode === 'preload' && !this.isLocationAvailable()) {
+            // Don't fall back to the default folder: it may be on a drive the user is keeping free
+            logger.warn(`Skipping auto-preload for ${nextVideoId}: location not found: ${this.prefs.location}`);
+            return { started: false, status: 'location-unavailable' };
         }
 
         this.resolvingVideoIds.add(nextVideoId);
@@ -1263,10 +1425,21 @@ class PreloadController {
                 return { started: false, status: 'disabled' };
             }
 
+            const { source } = resolved;
+            const downloaded = (await DownloadLibrary.listAll()).find((item) =>
+                item.videoId === nextVideoId && item.source && isSameStream(item.source, source));
+            if (downloaded) return useDownloaded(downloaded);
+
+            const seconds = this.prefs.mode === 'keep' ? null : preloadAmountSeconds(this.prefs.amount);
+            const durationSec = req.currentDurationSec ?? null;
+
             // Re-check disk space against known episode size + headroom before starting download
             if (resolved.expectedBytes && resolved.expectedBytes > 0) {
+                const partialBytes = seconds === null
+                    ? null
+                    : computePartialPreloadBytes(resolved.expectedBytes, seconds, durationSec);
                 const latestSpace = downloadController.getDiskSpace(targetFolder);
-                if (latestSpace && latestSpace.free < resolved.expectedBytes + MIN_FREE_DISK_BYTES) {
+                if (latestSpace && latestSpace.free < (partialBytes ?? resolved.expectedBytes) + MIN_FREE_DISK_BYTES) {
                     logger.warn(
                         `Skipping auto-preload for ${nextVideoId}: file (${Math.round(resolved.expectedBytes / 1048576)} MiB) + headroom exceeds free space (${Math.round(latestSpace.free / 1048576)} MiB)`
                     );
@@ -1280,12 +1453,9 @@ class PreloadController {
             }
 
             if (
-                this.prefs.mode === 'preload' &&
-                (
-                    !this.activeContext ||
-                    this.isCurrentlyPlayingVideo(nextVideoId) ||
-                    (req.currentVideoId && this.activeContext.videoId && this.activeContext.videoId !== req.currentVideoId)
-                )
+                !this.activeContext ||
+                this.isCurrentlyPlayingVideo(nextVideoId) ||
+                (req.currentVideoId && this.activeContext.videoId && this.activeContext.videoId !== req.currentVideoId)
             ) {
                 logger.info(`Skipping preload for ${nextVideoId}: playback context changed while resolving`);
                 this.updateStatus({
@@ -1320,6 +1490,7 @@ class PreloadController {
 
             this.pendingJobs.set(jobId, {
                 videoId: nextVideoId,
+                startedByVideoId: req.currentVideoId || null,
                 meta,
                 mode: this.prefs.mode,
                 sourceUrl: resolved.sourceUrl,
@@ -1329,6 +1500,7 @@ class PreloadController {
             });
 
             const downloadReq: DownloadRequest = {
+                keepExisting: this.prefs.mode === 'keep', // the user may have downloaded another version
                 id: jobId,
                 name: displayName,
                 source: resolved.source,
@@ -1340,6 +1512,7 @@ class PreloadController {
                 preloadMode: this.prefs.mode,
                 skipLibraryAdd: this.prefs.mode === 'preload',
                 minFreeHeadroomBytes: MIN_FREE_DISK_BYTES,
+                partial: seconds === null ? null : { seconds, durationSec },
             };
 
             const [enqueued] = downloadController.enqueueRequests([downloadReq]);
@@ -1411,6 +1584,14 @@ class PreloadController {
         );
         ipcMain.handle(IPC_CHANNELS.PRELOAD_GET_STATUS, () => this.getStatus());
         ipcMain.handle(IPC_CHANNELS.PRELOAD_GET_CACHE_INFO, () => this.getCacheInfo());
+        ipcMain.handle(IPC_CHANNELS.PRELOAD_CHOOSE_LOCATION, async (event) => {
+            try {
+                const prefs = await this.chooseLocation(BrowserWindow.fromWebContents(event.sender));
+                return { prefs };
+            } catch (err) {
+                return { prefs: null, error: (err as Error).message };
+            }
+        });
         ipcMain.handle(IPC_CHANNELS.PRELOAD_CLEAR_CACHE, () => this.clearPreloadCache());
         ipcMain.handle(IPC_CHANNELS.PRELOAD_TRIGGER_NEXT, (_event, payload: PreloadTriggerPayload) =>
             this.triggerPreloadNext(payload)
