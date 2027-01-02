@@ -1,11 +1,10 @@
 /**
  * @name UI Customizer
  * @description Adds a "UI" tab in Settings directly below Shortcuts where you can visually pick any part of the app (Sidepanel, Profile Dropdown, Detail Page Actions, Top Bar, Player Controls, Home / Board) and click elements in an exact 1:1 live preview to hide or restore them. Disabling the plugin immediately restores every default element.
- * @version 1.0.2
+ * @version 1.1.0
  * @author iiMBdr
- * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/ui-customizer.png
  * @default false
- * @changelog Collapse the merged Trakt Comments + Status pill container cleanly when both buttons are hidden.
+ * @changelog Fix det-track pill collapse, cooperate with SmartStreamCleaner in Settings -> UI, fix Home layout shift when hiding Spotlight + ContinueWatchingSpotlight sync, Settings lockout guard, live PopupPanels/ProfileHub status badges, route-scoped MutationObserver, dynamic sidebar active state, and full keyboard accessibility.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/UICustomizer.plugin.js
  */
 
@@ -21,7 +20,8 @@
     const STORAGE_CAT_KEY = "imberio_ui_customizer_cat_v1";
     const RULES_STYLE_ID = "imberio-ui-customizer-rules";
     const ROUTE_STYLE_ID = "imberio-ui-customizer-route-css";
-    const HOST_ID = "imberio-ui-customizer-host";
+    const HOST_ID = "imberio-uic-host";
+    const LEGACY_HOST_ID = "imberio-ui-customizer-host";
     const CATEGORY_KEY = "ui";
     const NAV_ITEM_ATTR = "data-imberio-ui-nav";
 
@@ -352,7 +352,8 @@
                     icon: "plugin-upd",
                     zone: "right",
                     selectors: [
-                        "#imberio-plugin-upd-wrap"
+                        "#imberio-plugin-upd-wrap",
+                        '[data-imberio-pupd-wrap="1"]'
                     ]
                 },
                 {
@@ -371,7 +372,8 @@
                     icon: "bell",
                     zone: "right",
                     selectors: [
-                        "#imberio-notif-bell-wrap"
+                        "#imberio-notif-bell-wrap",
+                        '[data-imberio-bell-wrap="1"]'
                     ]
                 },
                 {
@@ -544,7 +546,8 @@
                     label: "Spotlight Banner",
                     zone: "hero",
                     selectors: [
-                        '[class*="board-spotlight-"]'
+                        '[class*="board-spotlight-"]',
+                        "#imberio-cw-spotlight-host"
                     ]
                 },
                 {
@@ -575,7 +578,7 @@
                 },
                 {
                     id: "board-see-all",
-                    label: "Row \"See All\" Buttons",
+                    label: "Row \"See All\" Buttons (all catalog rows)",
                     zone: "row-action",
                     selectors: [
                         '[class*="board-row-"] [class*="see-all-"]'
@@ -597,8 +600,10 @@
     let selectedCategoryId = loadSelectedCategory();
     let dropdownOpen = false;
     let observer = null;
+    let observingSettings = false;
     let rafPending = false;
     let shadowRef = null;
+    let readoutWarnTimer = 0;
 
     function loadHiddenSet() {
         try {
@@ -676,7 +681,26 @@
         };
 
         let sidepanelShowsLabels = false;
-        const liveNav = document.querySelector('[class*="vertical-nav-bar-container-"]');
+        const navCandidates = Array.from(document.querySelectorAll('[class*="vertical-nav-bar-container-"]'));
+        // Prefer the underlying live route (or any non-modal route) rather than a hidden sidebar inside PopupPanels!
+        const nonModalNavs = navCandidates.filter((nav) => {
+            if (nav.closest("#imberio-rm-frozen-bg")) return false;
+            const route = nav.closest(".route-container");
+            if (route && route.getAttribute("data-imberio-rm-modal") === "1") return false;
+            if (
+                document.documentElement.classList.contains("imberio-route-modal-active") &&
+                route &&
+                route === document.querySelector('.route-container:last-child:not([data-imberio-rm-bg="1"])')
+            ) {
+                return false;
+            }
+            return true;
+        });
+        const liveNav =
+            nonModalNavs.find((n) => n.closest('.route-container[data-imberio-rm-bg="1"]')) ||
+            nonModalNavs.find((n) => window.getComputedStyle(n).display !== "none") ||
+            nonModalNavs[0] ||
+            navCandidates[0];
         if (liveNav) {
             const lbl = liveNav.querySelector('[class*="label-"]');
             if (lbl) {
@@ -694,7 +718,52 @@
             if (txt) streakCount = txt;
         }
 
-        return { logoSrc, avatarSrc, userName, sidepanelShowsLabels, streakCount, enabledPlugins, flags };
+        const popupPanelsActive = Boolean(
+            window.__imberioPopupPanelsEnabled || enabledPlugins.has("PopupPanels.plugin.js")
+        );
+        const profileHubActive = Boolean(
+            window.__imberioProfileHubEnabled ||
+            document.documentElement.getAttribute("data-imberio-ph-active") === "1" ||
+            enabledPlugins.has("ProfileHub.plugin.js")
+        );
+        const cwSpotlightActive = Boolean(
+            document.getElementById("imberio-cw-spotlight-host") ||
+            enabledPlugins.has("ContinueWatchingSpotlight.plugin.js")
+        );
+
+        return {
+            logoSrc,
+            avatarSrc,
+            userName,
+            sidepanelShowsLabels,
+            streakCount,
+            enabledPlugins,
+            flags,
+            popupPanelsActive,
+            profileHubActive,
+            cwSpotlightActive
+        };
+    }
+
+    function isPopupPanelsActiveNow() {
+        if (window.__imberioPopupPanelsEnabled) return true;
+        try {
+            const rawEn = JSON.parse(localStorage.getItem("enabledPlugins") || "[]");
+            if (Array.isArray(rawEn) && rawEn.includes("PopupPanels.plugin.js")) return true;
+        } catch {}
+        return false;
+    }
+
+    function wouldLockOutSettings(candidateId) {
+        if (candidateId !== "nav-settings" && candidateId !== "menu-settings" && candidateId !== "menu-plugins") {
+            return false;
+        }
+        const next = new Set(hiddenSet);
+        next.add(candidateId);
+        const sidepanelHidden = next.has("nav-settings") || isPopupPanelsActiveNow();
+        const menuSettingsHidden = next.has("menu-settings");
+        const menuPluginsHidden = next.has("menu-plugins");
+        return sidepanelHidden && menuSettingsHidden && menuPluginsHidden;
     }
 
     function isItemApplicable(item, ctx) {
@@ -724,31 +793,57 @@
             document.head.appendChild(style);
         }
 
+        // Fail-safe lockout protection even if stale localStorage hid all Settings/Plugins paths
+        const effectiveHidden = new Set(hiddenSet);
+        const sidepanelBlocked = effectiveHidden.has("nav-settings") || isPopupPanelsActiveNow();
+        if (sidepanelBlocked && effectiveHidden.has("menu-settings") && effectiveHidden.has("menu-plugins")) {
+            effectiveHidden.delete("menu-settings");
+        }
+
         const selectors = [];
-        for (const id of hiddenSet) {
+        for (const id of effectiveHidden) {
             const item = ITEM_BY_ID.get(id);
             if (!item || !Array.isArray(item.selectors)) continue;
             for (const sel of item.selectors) selectors.push(sel);
         }
 
-        if (hiddenSet.has("det-library") && hiddenSet.has("det-watched")) {
+        if (effectiveHidden.has("det-library") && effectiveHidden.has("det-watched")) {
             selectors.push('div[class*="secondary-"] > div[role="group"]:has([class*="toggle-button-"])');
             selectors.push('[class*="toolbar-"] > div[role="group"]:has([class*="toggle-button-"])');
         }
-        if (hiddenSet.has("det-like") && hiddenSet.has("det-love")) {
+        if (effectiveHidden.has("det-like") && effectiveHidden.has("det-love")) {
             selectors.push('div[class*="secondary-"] > div[role="group"]:has([class*="rate-button-"])');
             selectors.push('[class*="toolbar-"] > div[role="group"]:has([class*="rate-button-"])');
         }
-        if (hiddenSet.has("det-comments") && hiddenSet.has("det-trakt")) {
+        if (effectiveHidden.has("det-comments") && effectiveHidden.has("det-track")) {
             selectors.push(".tvtc-detail-pill-group");
         }
-        if (hiddenSet.has("menu-switch") && hiddenSet.has("menu-logout")) {
+        if (effectiveHidden.has("menu-switch") && effectiveHidden.has("menu-logout")) {
             selectors.push('[class*="nav-menu-container-"] [class*="buttons-container-"]');
         }
 
-        const nextCss = selectors.length
+        let nextCss = selectors.length
             ? `${selectors.join(",\n")} {\n    display: none !important;\n}\n`
             : "";
+
+        // Prevent Home catalog rows from sliding underneath the top navbar / left sidebar when Spotlight is hidden
+        if (effectiveHidden.has("board-spotlight")) {
+            nextCss += `
+[class*="with-spotlight-"] [class*="nav-content-container-"]:has([class*="board-content-"]),
+[class*="nav-content-container-"][class*="with-spotlight-"]:has([class*="board-content-"]) {
+    top: calc(var(--horizontal-nav-bar-size, 5.5rem) + var(--safe-area-inset-top, 0px)) !important;
+    left: var(--vertical-nav-bar-size, 6rem) !important;
+}
+[class*="board-content-container-"][class*="with-spotlight-"] {
+    padding-top: 0 !important;
+}
+[class*="with-spotlight-"] [class*="board-content-"],
+[class*="board-content-"][class*="with-spotlight-"] {
+    padding-top: 1.5rem !important;
+}
+`;
+        }
+
         if (style.textContent !== nextCss) {
             style.textContent = nextCss;
         }
@@ -762,6 +857,11 @@
 #enhanced[data-show="ui"] > .enhanced-category:not([data-category="ui"]) { display: none !important; }
 #enhanced:not([data-show="ui"]) > .enhanced-category[data-category="ui"] { display: none !important; }
 #${HOST_ID} { display: block; width: 100%; }
+#${HOST_ID}:not(:last-child) { margin-bottom: 16px; }
+[class*="settings-content-"] > nav a[data-enhanced-item="ui"][data-imberio-ui-selected="1"] {
+    background: var(--surface-background-color, rgba(255, 255, 255, 0.08)) !important;
+    color: var(--foreground-color-primary, #ffffff) !important;
+}
 `;
         document.head.appendChild(style);
     }
@@ -1013,13 +1113,18 @@ button {
     font-weight: 600;
 }
 
+.stage-readout.is-warn {
+    color: #fcd34d;
+    font-weight: 600;
+}
+
 .stage-live-tag {
     flex-shrink: 0;
     font-size: 11.5px;
     color: rgba(255, 255, 255, 0.45);
 }
 
-/* Rock-solid zero-flicker, zero-layout-shift hover & hidden states */
+/* Rock-solid zero-flicker, zero-layout-shift hover, focus & hidden states */
 .hit {
     position: relative;
     cursor: pointer;
@@ -1033,6 +1138,15 @@ button {
     background-color: rgba(123, 91, 245, 0.16);
 }
 
+.hit:focus-visible,
+.dd-btn:focus-visible,
+.dd-item:focus-visible,
+.pill-btn:focus-visible,
+.chip:focus-visible {
+    outline: 2px solid #a78bfa;
+    outline-offset: 2px;
+}
+
 .hit.is-hidden {
     opacity: 0.32;
     outline: 1.5px dashed rgba(244, 63, 94, 0.82);
@@ -1040,10 +1154,61 @@ button {
     background-color: rgba(244, 63, 94, 0.1);
 }
 
+/* Avoid compounding opacity (0.32 * 0.32 = 0.10) when a nested hit control is also hidden */
+.hit.is-hidden .hit.is-hidden {
+    opacity: 0.92;
+}
+
 .hit.is-hidden:hover:not(:has(.hit:hover)) {
     opacity: 0.62;
     outline-color: rgba(251, 113, 133, 0.95);
     background-color: rgba(244, 63, 94, 0.18);
+}
+
+.hit.is-managed:not(.is-hidden) {
+    opacity: 0.56;
+    outline: 1px dashed rgba(167, 139, 250, 0.55);
+    outline-offset: 1px;
+}
+
+.managed-badge {
+    position: absolute;
+    bottom: -6px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(123, 91, 245, 0.88);
+    color: #ffffff;
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.managed-banner {
+    width: 100%;
+    margin-bottom: 10px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    background: rgba(123, 91, 245, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.32);
+    color: #ddd6fe;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.bd-spot-note {
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(196, 181, 253, 0.8);
+    margin-left: 4px;
 }
 
 /* --- 1. SIDEPANEL --- */
@@ -1914,8 +2079,9 @@ button {
     }
 
     function buildStageHTML(cat, ctx) {
-        const hitCls = (id) => `hit${hiddenSet.has(id) ? " is-hidden" : ""}`;
-        const hitAttr = (id, label) => `data-toggle="${id}" data-label="${escapeHtml(label)}"`;
+        const hitCls = (id, managed) => `hit${hiddenSet.has(id) ? " is-hidden" : ""}${managed ? " is-managed" : ""}`;
+        const hitAttr = (id, label, managedNote) =>
+            `data-toggle="${id}" data-label="${escapeHtml(label)}"${managedNote ? ` data-managed="${escapeHtml(managedNote)}"` : ""} aria-pressed="${hiddenSet.has(id) ? "true" : "false"}"`;
 
         if (cat.id === "sidepanel") {
             const logoHtml = ctx.logoSrc
@@ -1924,10 +2090,13 @@ button {
 
             const tabsHtml = cat.items.map((item, idx) => {
                 const activeCls = idx === 0 && !hiddenSet.has(item.id) ? " is-active-demo" : "";
+                const managedByPP = ctx.popupPanelsActive && (item.id === "nav-addons" || item.id === "nav-settings");
+                const managedNote = managedByPP ? "Managed by PopupPanels (hidden from sidebar automatically)" : "";
                 const lblHtml = ctx.sidepanelShowsLabels
                     ? `<span class="sp-tab-label">${escapeHtml(item.label)}</span>`
                     : "";
-                return `<button type="button" class="sp-tab ${hitCls(item.id)}${activeCls}" ${hitAttr(item.id, item.label)}>${renderIcon(item.icon)}${lblHtml}</button>`;
+                const badgeHtml = managedByPP ? `<span class="managed-badge">PopupPanels</span>` : "";
+                return `<button type="button" class="sp-tab ${hitCls(item.id, managedByPP)}${activeCls}" ${hitAttr(item.id, item.label, managedNote)}>${renderIcon(item.icon)}${lblHtml}${badgeHtml}</button>`;
             }).join("");
 
             return `
@@ -1956,9 +2125,13 @@ button {
                 : escapeHtml(initial);
             const headerBtns = cat.items.filter((i) => i.zone === "header-btn" && isItemApplicable(i, ctx));
             const rows = cat.items.filter((i) => i.zone === "row" && isItemApplicable(i, ctx));
+            const phBanner = ctx.profileHubActive
+                ? `<div class="managed-banner"><span>Managed by ProfileHub</span><span>Shift+Click avatar or use Account Menu to open this menu</span></div>`
+                : "";
 
             return `
                 <div class="pm-frame">
+                    ${phBanner}
                     <div class="pm-anchor" aria-hidden="true">
                         <div class="mini-av">${avInner}</div>
                         ${renderIcon("caret-down")}
@@ -2062,13 +2235,18 @@ button {
                             ${renderIcon("search")}
                         </button>
                         <div class="tb-right">
-                            ${rightItems.map((item) => `
-                                <button type="button" class="tb-icon-btn ${hitCls(item.id)}" ${hitAttr(item.id, item.label)}>
+                            ${rightItems.map((item) => {
+                                const managedByPH = ctx.profileHubActive && item.id === "top-party";
+                                const managedNote = managedByPH ? "Managed by ProfileHub (merged into top-right avatar)" : "";
+                                return `
+                                <button type="button" class="tb-icon-btn ${hitCls(item.id, managedByPH)}" ${hitAttr(item.id, item.label, managedNote)}>
                                     ${renderIcon(item.icon)}
                                     ${item.id === "top-streak" ? `<span>${escapeHtml(ctx.streakCount)}</span>` : ""}
                                     ${item.id === "top-plugin-upd" ? `<span class="tb-upd-dot"></span>` : ""}
+                                    ${managedByPH ? `<span class="managed-badge">ProfileHub</span>` : ""}
                                 </button>
-                            `).join("")}
+                                `;
+                            }).join("")}
                             <div class="tb-avatar-anchor" aria-hidden="true">
                                 <div class="mini-av">${avInner}</div>
                                 ${renderIcon("caret-down")}
@@ -2137,28 +2315,32 @@ button {
         const cw = cat.items.find((i) => i.id === "board-continue");
         const seeAll = cat.items.find((i) => i.id === "board-see-all");
         const warn = cat.items.find((i) => i.id === "board-warning");
+        const nativeSpotNote = ctx.cwSpotlightActive
+            ? "Applies to native Spotlight (Continue Watching Spotlight is active)"
+            : "";
 
         return `
             <div class="bd-frame">
                 <button type="button" class="bd-warning ${hitCls(warn.id)}" ${hitAttr(warn.id, warn.label)}>
                     Streaming server is not available — Server Warning Banner
                 </button>
-                <div class="bd-spotlight ${hitCls(spot.id)}" ${hitAttr(spot.id, spot.label)}>
-                    <div class="bd-spot-title">Featured Spotlight</div>
+                <div class="bd-spotlight ${hitCls(spot.id)}" role="button" tabindex="0" ${hitAttr(spot.id, spot.label)}>
+                    <div class="bd-spot-title">${ctx.cwSpotlightActive ? "Continue Watching Spotlight" : "Featured Spotlight"}</div>
                     <div class="bd-spot-actions">
-                        <div class="bd-watch" aria-hidden="true">${renderIcon("play")}<span>Watch</span></div>
-                        <button type="button" class="bd-mini-round ${hitCls(spotLib.id)}" ${hitAttr(spotLib.id, spotLib.label)}>
+                        <div class="bd-watch" aria-hidden="true">${renderIcon("play")}<span>${ctx.cwSpotlightActive ? "Resume" : "Watch"}</span></div>
+                        <button type="button" class="bd-mini-round ${hitCls(spotLib.id, ctx.cwSpotlightActive)}" ${hitAttr(spotLib.id, spotLib.label, nativeSpotNote)}>
                             ${renderIcon("library-outline")}
                         </button>
-                        <button type="button" class="bd-mini-round ${hitCls(spotTr.id)}" ${hitAttr(spotTr.id, spotTr.label)}>
+                        <button type="button" class="bd-mini-round ${hitCls(spotTr.id, ctx.cwSpotlightActive)}" ${hitAttr(spotTr.id, spotTr.label, nativeSpotNote)}>
                             ${renderIcon("trailer")}
                         </button>
+                        ${ctx.cwSpotlightActive ? `<span class="bd-spot-note">Library &amp; Trailer apply to native Spotlight</span>` : ""}
                     </div>
                 </div>
-                <div class="bd-row ${hitCls(cw.id)}" ${hitAttr(cw.id, cw.label)}>
+                <div class="bd-row ${hitCls(cw.id)}" role="button" tabindex="0" ${hitAttr(cw.id, cw.label)}>
                     <div class="bd-row-head">
                         <span>Continue Watching</span>
-                        <button type="button" class="bd-seeall ${hitCls(seeAll.id)}" ${hitAttr(seeAll.id, seeAll.label)}>See All</button>
+                        <button type="button" class="bd-seeall ${hitCls(seeAll.id)}" ${hitAttr(seeAll.id, seeAll.label)}>See All (all rows)</button>
                     </div>
                     <div class="bd-cards" aria-hidden="true">
                         <div class="bd-thumb"></div>
@@ -2190,11 +2372,46 @@ button {
         }
     }
 
-    function updateCountersAndChips() {
+    function showReadoutWarning(msg) {
+        if (!shadowRef) return;
+        const readout = shadowRef.getElementById("stage-readout");
+        if (!readout) return;
+        readout.textContent = msg;
+        readout.classList.remove("is-active");
+        readout.classList.add("is-warn");
+        if (readoutWarnTimer) clearTimeout(readoutWarnTimer);
+        readoutWarnTimer = setTimeout(() => {
+            readoutWarnTimer = 0;
+            if (!shadowRef) return;
+            const ro = shadowRef.getElementById("stage-readout");
+            if (ro && ro.classList.contains("is-warn")) {
+                const cat = CATEGORIES.find((c) => c.id === selectedCategoryId) || CATEGORIES[0];
+                ro.textContent = `${cat.desc} Click any element to hide or restore it.`;
+                ro.classList.remove("is-warn", "is-active");
+            }
+        }, 3800);
+    }
+
+    function updateCountersAndChips(skipStageSync = false) {
         if (!shadowRef) return;
         const cat = CATEGORIES.find((c) => c.id === selectedCategoryId) || CATEGORIES[0];
         const ctx = scrapeLiveAppContext();
         const applicable = cat.items.filter((i) => isItemApplicable(i, ctx));
+
+        // If the rendered stage items diverge from current applicable items (e.g. unhiding a requiresPlugin item),
+        // re-render #stage-body so preview & counter NEVER desync!
+        const stageBody = shadowRef.getElementById("stage-body");
+        if (stageBody && !skipStageSync) {
+            const renderedIds = Array.from(stageBody.querySelectorAll("[data-toggle]")).map((el) => el.getAttribute("data-toggle"));
+            const applicableIds = applicable.map((i) => i.id);
+            const sameSet =
+                renderedIds.length === applicableIds.length &&
+                applicableIds.every((id) => renderedIds.includes(id));
+            if (!sameSet) {
+                stageBody.innerHTML = buildStageHTML(cat, ctx);
+            }
+        }
+
         const catHiddenCount = getHiddenCountForCategory(cat);
         const totalHiddenCount = hiddenSet.size;
         const hiddenInCat = applicable.filter((i) => hiddenSet.has(i.id));
@@ -2230,13 +2447,13 @@ button {
                 : `<span class="chips-label">Nothing hidden in ${escapeHtml(cat.label)} — click any button above to hide it.</span>`;
         }
 
-        // Sync live .is-hidden class directly in place (zero DOM rebuild, zero image flicker!)
-        const stageBody = shadowRef.getElementById("stage-body");
+        // Sync live .is-hidden & aria-pressed directly in place (zero DOM rebuild, zero image flicker!)
         if (stageBody) {
             stageBody.querySelectorAll("[data-toggle]").forEach((el) => {
                 const id = el.getAttribute("data-toggle");
                 const isHid = Boolean(id && hiddenSet.has(id));
                 el.classList.toggle("is-hidden", isHid);
+                el.setAttribute("aria-pressed", isHid ? "true" : "false");
                 if (id === "nav-home") {
                     el.classList.toggle("is-active-demo", !isHid);
                 }
@@ -2254,12 +2471,35 @@ button {
         if (stageBody) stageBody.innerHTML = buildStageHTML(cat, ctx);
 
         const readout = shadowRef.getElementById("stage-readout");
-        if (readout) {
+        if (readout && !readout.classList.contains("is-warn")) {
             readout.textContent = `${cat.desc} Click any element to hide or restore it.`;
             readout.classList.remove("is-active");
         }
 
+        updateCountersAndChips(true);
+    }
+
+    function handleToggleItem(id, toggleEl) {
+        if (!id || !ITEM_BY_ID.has(id)) return;
+        if (!hiddenSet.has(id) && wouldLockOutSettings(id)) {
+            showReadoutWarning("Blocked: keep at least one Settings or Plugins entry visible so you don't get locked out.");
+            return;
+        }
+        if (hiddenSet.has(id)) hiddenSet.delete(id);
+        else hiddenSet.add(id);
+        saveHiddenSet();
+        syncHideRulesStyle();
         updateCountersAndChips();
+        const lbl = toggleEl?.getAttribute("data-label") || ITEM_BY_ID.get(id)?.label || "";
+        const managed = toggleEl?.getAttribute("data-managed") || "";
+        const readout = shadowRef?.getElementById("stage-readout");
+        if (readout && lbl) {
+            readout.classList.remove("is-warn");
+            readout.textContent = managed
+                ? `${lbl} — ${managed} (click to ${hiddenSet.has(id) ? "restore" : "hide"})`
+                : `${lbl} — click to ${hiddenSet.has(id) ? "restore" : "hide"}`;
+            readout.classList.add("is-active");
+        }
     }
 
     function mountShadowShell(host) {
@@ -2351,19 +2591,7 @@ button {
                     e.preventDefault();
                     e.stopPropagation();
                     const id = toggleEl.getAttribute("data-toggle");
-                    if (id && ITEM_BY_ID.has(id)) {
-                        if (hiddenSet.has(id)) hiddenSet.delete(id);
-                        else hiddenSet.add(id);
-                        saveHiddenSet();
-                        syncHideRulesStyle();
-                        updateCountersAndChips();
-                        const lbl = toggleEl.getAttribute("data-label") || "";
-                        const readout = shadow.getElementById("stage-readout");
-                        if (readout && lbl) {
-                            readout.textContent = `${lbl} — click to ${hiddenSet.has(id) ? "restore" : "hide"}`;
-                            readout.classList.add("is-active");
-                        }
-                    }
+                    handleToggleItem(id, toggleEl);
                     return;
                 }
 
@@ -2397,6 +2625,20 @@ button {
                 }
             });
 
+            // Keyboard accessibility for non-button hit areas (bd-spotlight, bd-row, etc.)
+            shadow.addEventListener("keydown", (e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                const target = e.target;
+                if (!(target instanceof Element)) return;
+                // Native <button> already triggers click on Enter/Space
+                if (target.tagName === "BUTTON") return;
+                const toggleEl = target.closest("[data-toggle]");
+                if (!toggleEl || toggleEl !== target) return;
+                e.preventDefault();
+                e.stopPropagation();
+                handleToggleItem(toggleEl.getAttribute("data-toggle"), toggleEl);
+            });
+
             // Smooth zero-flicker delegated hover readout inside stage-body
             const stageBody = shadow.getElementById("stage-body");
             if (stageBody) {
@@ -2405,11 +2647,14 @@ button {
                     if (!(target instanceof Element)) return;
                     const hit = target.closest("[data-toggle]");
                     const readout = shadow.getElementById("stage-readout");
-                    if (!readout) return;
+                    if (!readout || readout.classList.contains("is-warn")) return;
                     if (hit) {
                         const id = hit.getAttribute("data-toggle") || "";
                         const lbl = hit.getAttribute("data-label") || "";
-                        readout.textContent = `${lbl} — click to ${hiddenSet.has(id) ? "restore" : "hide"}`;
+                        const managed = hit.getAttribute("data-managed") || "";
+                        readout.textContent = managed
+                            ? `${lbl} — ${managed}`
+                            : `${lbl} — click to ${hiddenSet.has(id) ? "restore" : "hide"}`;
                         readout.classList.add("is-active");
                     } else {
                         const cat = CATEGORIES.find((c) => c.id === selectedCategoryId) || CATEGORIES[0];
@@ -2419,7 +2664,7 @@ button {
                 });
                 stageBody.addEventListener("pointerleave", () => {
                     const readout = shadow.getElementById("stage-readout");
-                    if (!readout) return;
+                    if (!readout || readout.classList.contains("is-warn")) return;
                     const cat = CATEGORIES.find((c) => c.id === selectedCategoryId) || CATEGORIES[0];
                     readout.textContent = `${cat.desc} Click any element to hide or restore it.`;
                     readout.classList.remove("is-active");
@@ -2437,7 +2682,7 @@ button {
                 if (c.startsWith("selected-")) return c;
             }
         }
-        return "selected-S7SeK";
+        return null;
     }
 
     function syncSettingsInjection() {
@@ -2480,8 +2725,21 @@ button {
                     if (shortcutsLink) shortcutsLink.insertAdjacentElement("afterend", link);
                     else prefsGroup.appendChild(link);
                 }
-            } else if (shortcutsLink && shortcutsLink.nextElementSibling !== link) {
-                shortcutsLink.insertAdjacentElement("afterend", link);
+            } else {
+                // If SmartStreamCleaner created the fallback UI link first, upgrade its icon cleanly
+                if (link.hasAttribute("data-imberio-ssc-ui-nav") && !link.hasAttribute("data-imberio-ui-icon-set")) {
+                    const oldSvg = link.querySelector("svg");
+                    if (oldSvg) {
+                        const iconClass = oldSvg.getAttribute("class") || "";
+                        const wrap = document.createElement("div");
+                        wrap.innerHTML = renderIcon("ui-nav", iconClass);
+                        if (wrap.firstElementChild) oldSvg.replaceWith(wrap.firstElementChild);
+                    }
+                    link.setAttribute("data-imberio-ui-icon-set", "1");
+                }
+                if (shortcutsLink && shortcutsLink.nextElementSibling !== link) {
+                    shortcutsLink.insertAdjacentElement("afterend", link);
+                }
             }
         }
 
@@ -2526,39 +2784,67 @@ button {
             }
         }
 
-        // 3. Settings Page Category inside #enhanced (mounted with Shadow DOM!)
+        // 3. Settings Page Category inside #enhanced — cooperate cleanly with SmartStreamCleaner!
         const enhancedPage = document.getElementById("enhanced");
-        if (enhancedPage && !enhancedPage.querySelector(`.enhanced-category[data-category="${CATEGORY_KEY}"]`)) {
-            const category = document.createElement("div");
-            category.className = "enhanced-category";
-            category.setAttribute("data-category", CATEGORY_KEY);
-            category.setAttribute(NAV_ITEM_ATTR, "category");
+        if (enhancedPage && !enhancedPage.querySelector(`#${HOST_ID}`)) {
+            let category = enhancedPage.querySelector(`.enhanced-category[data-category="${CATEGORY_KEY}"]`);
+            if (!category) {
+                category = document.createElement("div");
+                category.className = "enhanced-category";
+                category.setAttribute("data-category", CATEGORY_KEY);
+                category.setAttribute(NAV_ITEM_ATTR, "category");
 
-            const heading = document.createElement("div");
-            heading.className = "enhanced-category-heading";
-            const h2 = document.createElement("h2");
-            h2.className = "enhanced-category-title";
-            h2.textContent = "UI";
-            heading.appendChild(h2);
-            category.appendChild(heading);
+                const heading = document.createElement("div");
+                heading.className = "enhanced-category-heading";
+                const h2 = document.createElement("h2");
+                h2.className = "enhanced-category-title";
+                h2.textContent = "UI";
+                heading.appendChild(h2);
+                category.appendChild(heading);
+                enhancedPage.appendChild(category);
+            }
 
             const host = document.createElement("div");
             host.id = HOST_ID;
-            category.appendChild(host);
-            enhancedPage.appendChild(category);
+            const sscHost = category.querySelector("#imberio-ssc-settings-host");
+            if (sscHost && sscHost.parentElement === category) {
+                category.insertBefore(host, sscHost);
+            } else {
+                const heading = category.querySelector(".enhanced-category-heading");
+                if (heading && heading.parentElement === category) {
+                    heading.insertAdjacentElement("afterend", host);
+                } else {
+                    category.prepend(host);
+                }
+            }
             mountShadowShell(host);
         }
 
-        // 4. Keep route highlight synced when directly visiting #/settings/enhanced/ui
+        // 4. Keep route highlight synced when directly visiting #/settings/enhanced/ui (no hardcoded class hash!)
         const isUiRoute = /^#\/settings\/enhanced\/ui(?:[/?]|$)/.test(location.hash);
+        const selCls = getSelectedSidebarClass();
+        document.querySelectorAll('[class*="settings-content-"] > nav a').forEach((a) => {
+            const isUiLink = a.getAttribute("data-enhanced-item") === CATEGORY_KEY;
+            if (isUiRoute) {
+                if (selCls) {
+                    a.classList.toggle(selCls, isUiLink);
+                    a.removeAttribute("data-imberio-ui-selected");
+                } else {
+                    if (isUiLink) a.setAttribute("data-imberio-ui-selected", "1");
+                    else a.removeAttribute("data-imberio-ui-selected");
+                }
+                if (isUiLink) a.setAttribute("aria-current", "page");
+                else if (a.getAttribute("aria-current") === "page") a.removeAttribute("aria-current");
+            } else if (isUiLink) {
+                if (selCls) a.classList.remove(selCls);
+                a.removeAttribute("data-imberio-ui-selected");
+                a.removeAttribute("aria-current");
+            }
+        });
         if (isUiRoute) {
             const content = document.querySelector('[class*="settings-content-"]');
             if (content) content.classList.add("enhanced-open");
             if (enhancedPage) enhancedPage.setAttribute("data-show", CATEGORY_KEY);
-            const selCls = getSelectedSidebarClass();
-            document.querySelectorAll('[class*="settings-content-"] > nav a').forEach((a) => {
-                a.classList.toggle(selCls, a.getAttribute("data-enhanced-item") === CATEGORY_KEY);
-            });
         }
     }
 
@@ -2569,6 +2855,18 @@ button {
             rafPending = false;
             syncSettingsInjection();
         });
+    }
+
+    function syncObserverForRoute() {
+        if (!observer) return;
+        const onSettings = active && location.hash.startsWith("#/settings");
+        if (onSettings && !observingSettings && document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+            observingSettings = true;
+        } else if (!onSettings && observingSettings) {
+            observer.disconnect();
+            observingSettings = false;
+        }
     }
 
     function onDocumentClick(e) {
@@ -2594,6 +2892,7 @@ button {
             dropdownOpen = false;
             updateDropdownUI();
         }
+        syncObserverForRoute();
         scheduleSync();
         if (/^#\/settings\/enhanced\/ui(?:[/?]|$)/.test(location.hash)) {
             setTimeout(() => {
@@ -2604,11 +2903,19 @@ button {
         }
     }
 
+    function onExternalStateChange() {
+        if (!active) return;
+        syncHideRulesStyle();
+        if (shadowRef) renderStageForCategory();
+    }
+
     function onPluginsChanged(e) {
         const detail = e && e.detail;
         if (detail && detail.pluginName === PLUGIN_FILENAME && detail.loaded === false) {
             cleanup();
+            return;
         }
+        onExternalStateChange();
     }
 
     function cleanup() {
@@ -2616,21 +2923,37 @@ button {
         active = false;
         dropdownOpen = false;
         shadowRef = null;
+        if (readoutWarnTimer) { clearTimeout(readoutWarnTimer); readoutWarnTimer = 0; }
         if (observer) {
             try { observer.disconnect(); } catch {}
             observer = null;
         }
+        observingSettings = false;
         window.removeEventListener("hashchange", onHashChange);
         window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
+        window.removeEventListener("imberio:popup-panels-changed", onExternalStateChange);
+        window.removeEventListener("imberio:profile-hub-changed", onExternalStateChange);
         document.removeEventListener("click", onDocumentClick, true);
         document.removeEventListener("keydown", onKeyDown, true);
 
         document.getElementById(RULES_STYLE_ID)?.remove();
-        document.getElementById(ROUTE_STYLE_ID)?.remove();
-        document.querySelectorAll(`[${NAV_ITEM_ATTR}]`).forEach((el) => el.remove());
+        document.getElementById(HOST_ID)?.remove();
+        document.getElementById(LEGACY_HOST_ID)?.remove();
 
-        if (/^#\/settings\/enhanced\/ui(?:[/?]|$)/.test(location.hash)) {
-            location.hash = "#/settings/enhanced/plugins";
+        const uiCat = document.querySelector(`.enhanced-category[data-category="${CATEGORY_KEY}"]`);
+        const otherUiHostsRemain = Boolean(
+            uiCat && (
+                uiCat.querySelector("#imberio-ssc-settings-host") ||
+                Array.from(uiCat.children).some((ch) => !ch.classList.contains("enhanced-category-heading"))
+            )
+        );
+        if (!otherUiHostsRemain) {
+            document.getElementById(ROUTE_STYLE_ID)?.remove();
+            uiCat?.remove();
+            document.querySelectorAll(`[${NAV_ITEM_ATTR}]`).forEach((el) => el.remove());
+            if (/^#\/settings\/enhanced\/ui(?:[/?]|$)/.test(location.hash)) {
+                location.hash = "#/settings/enhanced/plugins";
+            }
         }
     }
 
@@ -2642,12 +2965,13 @@ button {
 
     window.addEventListener("hashchange", onHashChange);
     window.addEventListener("imberio:plugins-changed", onPluginsChanged);
+    window.addEventListener("imberio:popup-panels-changed", onExternalStateChange);
+    window.addEventListener("imberio:profile-hub-changed", onExternalStateChange);
     document.addEventListener("click", onDocumentClick, true);
     document.addEventListener("keydown", onKeyDown, true);
 
     observer = new MutationObserver(() => {
-        if (!active) return;
-        if (!location.hash.startsWith("#/settings")) return;
+        if (!active || !location.hash.startsWith("#/settings")) return;
         const nav = document.querySelector('[class*="settings-content-"] > nav');
         const prefsGroup = nav?.querySelector('a[href="#/settings/integrations"]')?.closest('div[class*="group-"]');
         const navShortcuts = prefsGroup?.querySelector('a[data-enhanced-moved="shortcuts"], a[href="#/settings/shortcuts"]');
@@ -2661,10 +2985,10 @@ button {
         const needsHub = Boolean(prefsCard && (!hubUi || (hubShortcuts && hubShortcuts.nextElementSibling !== hubUi)));
 
         const enhancedPage = document.getElementById("enhanced");
-        const needsCat = Boolean(enhancedPage && !enhancedPage.querySelector(`.enhanced-category[data-category="${CATEGORY_KEY}"]`));
-        if (needsNav || needsHub || needsCat) {
+        const needsHost = Boolean(enhancedPage && !enhancedPage.querySelector(`#${HOST_ID}`));
+        if (needsNav || needsHub || needsHost) {
             scheduleSync();
         }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    syncObserverForRoute();
 })();

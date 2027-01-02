@@ -1,11 +1,11 @@
 /**
  * @name Board Catalogs
  * @description Officially customize your Stremio Home Board and Spotlight catalogs: swap Popular for New (Series & Movie), enable up to 6 native Cinemeta rows, add official catalog packs (Streaming Catalogs, Anime Kitsu, or any custom addon), toggle individual rows on/off, reorder rows, and sync natively to your Stremio account.
- * @version 1.1.1
+ * @version 1.1.3
  * @author iiMBdr
- * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/icons/board-catalogs.png
+ * @icon https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/board-catalogs.png
  * @default false
- * @changelog Kept Popular visible in Discover (with all genres) and Search working when Popular is hidden from the Home Board.
+ * @changelog Preserved third-party Discover-only catalogs on Apply & Sync, fixed Ctrl+R Spotlight inversion via boot CSS, improved drag-and-drop with edge auto-scroll & keyboard support, live updates behind PopupPanels, and clean unload on disable.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/BoardCatalogs.plugin.js
  */
 
@@ -27,10 +27,12 @@
     const ROW_ID = "imberio-bc-settings-row";
     const PICKER_BTN_ID = "imberio-bc-picker-manage-btn";
     const STYLE_ID = "imberio-bc-inline-css";
+    const ORDER_STYLE_ID = "imberio-bc-order-css";
 
+    const CURRENT_YEAR = new Date().getFullYear();
     const CINEMETA_DEFS = [
-        { key: "series:year", type: "series", id: "year", defaultName: "New", label: "New - Series", desc: "Latest 2026 series directly from official Cinemeta" },
-        { key: "movie:year", type: "movie", id: "year", defaultName: "New", label: "New - Movie", desc: "Latest 2026 movies directly from official Cinemeta" },
+        { key: "series:year", type: "series", id: "year", defaultName: "New", label: "New - Series", desc: `Latest ${CURRENT_YEAR} series directly from official Cinemeta` },
+        { key: "movie:year", type: "movie", id: "year", defaultName: "New", label: "New - Movie", desc: `Latest ${CURRENT_YEAR} movies directly from official Cinemeta` },
         { key: "series:top", type: "series", id: "top", defaultName: "Popular", label: "Popular - Series", desc: "Most popular series on Stremio (Search stays safe if hidden)" },
         { key: "movie:top", type: "movie", id: "top", defaultName: "Popular", label: "Popular - Movie", desc: "Most popular movies on Stremio (Search stays safe if hidden)" },
         { key: "series:imdbRating", type: "series", id: "imdbRating", defaultName: "Featured", label: "Featured - Series", desc: "Top IMDb-rated & featured series from Cinemeta" },
@@ -58,14 +60,20 @@
     let observer = null;
     let syncTimer = null;
     let officialCinemetaManifestCache = null;
+    let domReadyHandler = null;
+    let draftLoadSeq = 0;
+    let activeDragCancel = null;
+    const rowCountTimers = [];
 
     // Modal state
     let modalOpen = false;
     let modalTab = "rows"; // "rows" | "add"
     let modalBusy = false;
     let modalStatus = null; // { type: "ok" | "err" | "info", text: string }
+    let pendingConfirm = null; // { text: string, run: () => void }
     let draftAddons = []; // Working copy of addon groups for UI editing
     let dirty = false;
+    let groupOrderDirty = false;
     let autoSyncSpotlight = true;
     let customUrlInput = "";
     let backdropDown = false;
@@ -300,20 +308,7 @@
         };
     }
 
-    async function loadDraftState() {
-        const ctx = await getCtx();
-        const authKey = ctx?.profile?.auth?.key || null;
-        const [officialCinemeta, cloudAddons] = await Promise.all([
-            fetchOfficialCinemetaManifest(),
-            fetchCloudAddons(authKey),
-        ]);
-
-        const liveAddons = Array.isArray(cloudAddons) && cloudAddons.length
-            ? cloudAddons
-            : Array.isArray(ctx?.profile?.addons)
-                ? ctx.profile.addons
-                : [];
-
+    function buildGroupsFromAddons(liveAddons, officialCinemeta) {
         const originals = loadOriginalsCache();
         const groups = [];
 
@@ -366,6 +361,7 @@
 
                 groups.push({
                     isCinemeta: true,
+                    addonDirty: false,
                     addonIndex: i,
                     transportUrl: addon.transportUrl,
                     addonId: addon.manifest.id,
@@ -377,39 +373,45 @@
                 continue;
             }
 
-            // Non-Cinemeta catalog addons
+            // Non-Cinemeta catalog addons:
+            // Only remember & manage originally Board-eligible catalogs — NEVER touch Discover-only catalogs!
             rememberAddonCatalogs(addon.transportUrl, cats);
             const cachedList = Array.isArray(originals[normalizeUrl(addon.transportUrl)])
                 ? originals[normalizeUrl(addon.transportUrl)]
                 : [];
 
-            // Merge live + cached catalogs (excluding system/search-only catalogs)
-            const liveMap = new Map();
             const activeOrder = [];
+            const allBoardDefsMap = new Map();
+            const liveDiscoverOnlyKeys = new Set();
+
             for (const c of cats) {
                 if (!c || !c.type || !c.id || isSystemCatalog(c) || isSearchOnlyCatalog(c)) continue;
                 const k = `${c.type}:${c.id}`;
-                liveMap.set(k, c);
-                if (isBoardCatalog(c)) activeOrder.push(k);
-            }
-
-            const allDefsMap = new Map();
-            for (const c of cats) {
-                if (!c || !c.type || !c.id || isSystemCatalog(c) || isSearchOnlyCatalog(c)) continue;
-                allDefsMap.set(`${c.type}:${c.id}`, deepClone(c));
+                if (isBoardCatalog(c)) {
+                    if (!allBoardDefsMap.has(k)) {
+                        allBoardDefsMap.set(k, deepClone(c));
+                        activeOrder.push(k);
+                    }
+                } else {
+                    liveDiscoverOnlyKeys.add(k);
+                }
             }
             for (const c of cachedList) {
                 if (!c || !c.type || !c.id || isSystemCatalog(c) || isSearchOnlyCatalog(c)) continue;
+                // Only include cached catalogs that were ORIGINALLY Board catalogs (never Discover-only genre-required catalogs)
+                if (!isBoardCatalog(c)) continue;
                 const k = `${c.type}:${c.id}`;
-                if (!allDefsMap.has(k)) allDefsMap.set(k, deepClone(c));
+                if (!allBoardDefsMap.has(k) && !liveDiscoverOnlyKeys.has(k)) {
+                    allBoardDefsMap.set(k, deepClone(c));
+                }
             }
 
-            if (allDefsMap.size === 0) continue;
+            if (allBoardDefsMap.size === 0) continue;
 
             const rows = [];
             const seen = new Set();
             for (const k of activeOrder) {
-                const c = allDefsMap.get(k);
+                const c = allBoardDefsMap.get(k);
                 if (!c || seen.has(k)) continue;
                 seen.add(k);
                 const typeTitle = c.type.charAt(0).toUpperCase() + c.type.slice(1);
@@ -423,7 +425,7 @@
                     rawCatalog: c,
                 });
             }
-            for (const [k, c] of allDefsMap.entries()) {
+            for (const [k, c] of allBoardDefsMap.entries()) {
                 if (seen.has(k)) continue;
                 seen.add(k);
                 const typeTitle = c.type.charAt(0).toUpperCase() + c.type.slice(1);
@@ -440,6 +442,7 @@
 
             groups.push({
                 isCinemeta: false,
+                addonDirty: false,
                 addonIndex: i,
                 transportUrl: addon.transportUrl,
                 addonId: addon.manifest.id,
@@ -449,8 +452,38 @@
             });
         }
 
-        draftAddons = groups;
+        return groups;
+    }
+
+    async function fetchLiveGroupsSnapshot() {
+        const ctx = await getCtx();
+        if (!alive) return null;
+        const authKey = ctx?.profile?.auth?.key || null;
+        const [officialCinemeta, cloudAddons] = await Promise.all([
+            fetchOfficialCinemetaManifest(),
+            fetchCloudAddons(authKey),
+        ]);
+        if (!alive) return null;
+
+        const liveAddons = Array.isArray(cloudAddons) && cloudAddons.length
+            ? cloudAddons
+            : Array.isArray(ctx?.profile?.addons)
+                ? ctx.profile.addons
+                : [];
+        return {
+            fromCloud: Boolean(Array.isArray(cloudAddons) && cloudAddons.length),
+            groups: buildGroupsFromAddons(liveAddons, officialCinemeta),
+        };
+    }
+
+    async function loadDraftState() {
+        const mySeq = ++draftLoadSeq;
+        const snap = await fetchLiveGroupsSnapshot();
+        if (!alive || !snap || mySeq !== draftLoadSeq) return;
+        draftAddons = snap.groups;
         dirty = false;
+        groupOrderDirty = false;
+        pendingConfirm = null;
     }
 
     // ========================================================================
@@ -490,13 +523,17 @@
             return nextManifest;
         }
 
-        // Non-Cinemeta catalog addon: keep enabled rows in exact order, preserve system & search-only catalogs
+        // Non-Cinemeta catalog addon:
+        // Keep enabled Board rows in exact order, AND preserve ALL Discover-only (!isBoardCatalog),
+        // system, search-only, and untouched catalogs intact!
         const origCats = Array.isArray(origAddon.manifest?.catalogs) ? origAddon.manifest.catalogs : [];
-        const preservedSpecial = origCats.filter((c) => isSystemCatalog(c) || isSearchOnlyCatalog(c)).map(deepClone);
+        const managedKeys = new Set(group.rows.map((r) => r.key));
+        const enabledKeys = new Set();
 
         const nextCats = [];
         for (const row of group.rows) {
             if (!row.enabled) continue;
+            enabledKeys.add(row.key);
             const c = deepClone(row.rawCatalog);
             if (Array.isArray(c.extra)) {
                 c.extra = c.extra.map((ex) => {
@@ -508,7 +545,23 @@
             c.extraRequired = [];
             nextCats.push(c);
         }
-        for (const sp of preservedSpecial) nextCats.push(sp);
+
+        for (const c of origCats) {
+            if (!c) continue;
+            const k = `${c.type}:${c.id}`;
+            if (isSystemCatalog(c) || isSearchOnlyCatalog(c)) {
+                nextCats.push(deepClone(c));
+            } else if (!isBoardCatalog(c)) {
+                // Preserve Discover-only (genre-required / extra-required) catalogs untouched!
+                if (!enabledKeys.has(k)) {
+                    nextCats.push(deepClone(c));
+                }
+            } else if (!managedKeys.has(k)) {
+                // Preserve any board catalog not managed in draft
+                nextCats.push(deepClone(c));
+            }
+        }
+
         nextManifest.catalogs = nextCats;
         return nextManifest;
     }
@@ -520,10 +573,12 @@
         }
 
         const ctx = await core.getState("ctx");
+        if (!alive) return { cloudSynced: false, guestMode: true, nextAddons: [] };
         const authKey = ctx?.profile?.auth?.key || null;
 
         // Always start from freshest cloud collection when signed in so we NEVER drop or corrupt any other addon
         const cloudAddons = await fetchCloudAddons(authKey);
+        if (!alive) return { cloudSynced: false, guestMode: !authKey, nextAddons: [] };
         const baseAddons = Array.isArray(cloudAddons) && cloudAddons.length
             ? deepClone(cloudAddons)
             : Array.isArray(ctx?.profile?.addons)
@@ -539,9 +594,11 @@
             throw new Error("Could not read your Stremio addon collection.");
         }
 
-        const nextAddons = await mutatorFn(baseAddons);
+        const nextAddons = await mutatorFn(deepClone(baseAddons));
+        if (!alive) return { cloudSynced: false, guestMode: !authKey, nextAddons: [] };
 
         let cloudSynced = false;
+        const guestMode = !authKey;
         if (authKey) {
             const resp = await fetch(`${STREMIO_API}/addonCollectionSet`, {
                 method: "POST",
@@ -559,19 +616,52 @@
             cloudSynced = true;
             core.dispatch({ action: "Ctx", args: { action: "PullAddonsFromAPI" } });
         } else {
-            // Guest / offline fallback via official Ctx UpgradeAddon / InstallAddon
-            for (const addon of nextAddons) {
-                core.dispatch({
-                    action: "Ctx",
-                    args: {
-                        action: "UpgradeAddon",
+            // Guest / offline fallback via official Ctx InstallAddon / UninstallAddon / UpgradeAddon
+            const baseByUrl = new Map(baseAddons.map((a) => [normalizeUrl(a.transportUrl), a]));
+            const nextByUrl = new Map(nextAddons.map((a) => [normalizeUrl(a.transportUrl), a]));
+
+            for (const [u, prev] of baseByUrl.entries()) {
+                if (!nextByUrl.has(u)) {
+                    core.dispatch({
+                        action: "Ctx",
                         args: {
-                            transportUrl: addon.transportUrl,
-                            manifest: addon.manifest,
-                            flags: addon.flags || {},
+                            action: "UninstallAddon",
+                            args: {
+                                transportUrl: prev.transportUrl,
+                                manifest: prev.manifest,
+                                flags: prev.flags || {},
+                            },
                         },
-                    },
-                });
+                    });
+                }
+            }
+            for (const [u, next] of nextByUrl.entries()) {
+                const prev = baseByUrl.get(u);
+                if (!prev) {
+                    core.dispatch({
+                        action: "Ctx",
+                        args: {
+                            action: "InstallAddon",
+                            args: {
+                                transportUrl: next.transportUrl,
+                                manifest: next.manifest,
+                                flags: next.flags || {},
+                            },
+                        },
+                    });
+                } else if (JSON.stringify(prev.manifest) !== JSON.stringify(next.manifest)) {
+                    core.dispatch({
+                        action: "Ctx",
+                        args: {
+                            action: "UpgradeAddon",
+                            args: {
+                                transportUrl: next.transportUrl,
+                                manifest: next.manifest,
+                                flags: next.flags || {},
+                            },
+                        },
+                    });
+                }
             }
         }
 
@@ -620,13 +710,17 @@
 
         // Give Core a brief moment to ingest PullAddonsFromAPI
         await new Promise((r) => setTimeout(r, 420));
-        return { cloudSynced, nextAddons };
+        return { cloudSynced, guestMode, nextAddons };
     }
 
     async function applyDraftChanges(spotlightMode = "auto") {
+        if (!alive) return;
+        pendingConfirm = null;
         modalBusy = true;
         modalStatus = { type: "info", text: "Syncing with your Stremio account..." };
         renderModal();
+
+        const intendedOrderSnapshot = buildOrderEntriesFromGroups(draftAddons);
 
         try {
             const groupByUrl = new Map();
@@ -637,62 +731,76 @@
                 groupOrder.push(k);
             }
 
-            const { cloudSynced } = await syncUpdatedCollection(async (baseAddons) => {
-                // 1. Update each catalog addon's manifest cleanly
+            const { cloudSynced, guestMode } = await syncUpdatedCollection(async (baseAddons) => {
+                // 1. Update ONLY catalog addons the user actually modified (`addonDirty`)
                 const updated = baseAddons.map((addon) => {
                     const g = groupByUrl.get(normalizeUrl(addon.transportUrl));
-                    if (!g) return addon;
+                    if (!g || !g.addonDirty) return addon;
                     return {
                         ...addon,
                         manifest: buildUpdatedAddonManifest(addon, g),
                     };
                 });
 
-                // 2. Reorder catalog addon slots to match user's draftAddons group order while leaving non-catalog addons in place
-                const catalogIndices = [];
-                const catalogMap = new Map();
-                for (let i = 0; i < updated.length; i++) {
-                    const k = normalizeUrl(updated[i].transportUrl);
-                    if (groupByUrl.has(k)) {
-                        catalogIndices.push(i);
-                        catalogMap.set(k, updated[i]);
+                // 2. Reorder catalog addon slots only when group order was changed
+                if (groupOrderDirty) {
+                    const catalogIndices = [];
+                    const catalogMap = new Map();
+                    for (let i = 0; i < updated.length; i++) {
+                        const k = normalizeUrl(updated[i].transportUrl);
+                        if (groupByUrl.has(k)) {
+                            catalogIndices.push(i);
+                            catalogMap.set(k, updated[i]);
+                        }
                     }
-                }
-                const orderedCatalogAddons = [];
-                for (const k of groupOrder) {
-                    if (catalogMap.has(k)) {
-                        orderedCatalogAddons.push(catalogMap.get(k));
-                        catalogMap.delete(k);
+                    const orderedCatalogAddons = [];
+                    for (const k of groupOrder) {
+                        if (catalogMap.has(k)) {
+                            orderedCatalogAddons.push(catalogMap.get(k));
+                            catalogMap.delete(k);
+                        }
                     }
-                }
-                for (const leftover of catalogMap.values()) orderedCatalogAddons.push(leftover);
+                    for (const leftover of catalogMap.values()) orderedCatalogAddons.push(leftover);
 
-                for (let j = 0; j < catalogIndices.length && j < orderedCatalogAddons.length; j++) {
-                    updated[catalogIndices[j]] = orderedCatalogAddons[j];
+                    for (let j = 0; j < catalogIndices.length && j < orderedCatalogAddons.length; j++) {
+                        updated[catalogIndices[j]] = orderedCatalogAddons[j];
+                    }
                 }
                 return updated;
             }, spotlightMode);
 
+            if (!alive) return;
             await loadDraftState();
-            saveBoardRowOrderFromDraft();
+            if (!alive) return;
+
+            if (guestMode) {
+                // Guest mode cannot persist addon-slot order in Stremio Core, so preserve user's visual row order locally
+                saveBoardRowOrderEntries(intendedOrderSnapshot);
+            } else {
+                saveBoardRowOrderFromDraft();
+            }
             applyBoardRowOrderNow();
+
             const totalActive = countDraftActiveRows();
             modalStatus = {
                 type: "ok",
                 text: cloudSynced
                     ? `Synced to Stremio Cloud — ${totalActive} active row${totalActive === 1 ? "" : "s"} on Board & Spotlight.`
-                    : `Applied locally — ${totalActive} active row${totalActive === 1 ? "" : "s"} on Board & Spotlight.`,
+                    : `Applied locally (Guest mode — sign in to sync row order across devices; ${totalActive} active row${totalActive === 1 ? "" : "s"}).`,
             };
-            updateSettingsRowCount();
+            refreshSettingsRowCountAfterSync(totalActive);
         } catch (err) {
+            if (!alive) return;
             modalStatus = { type: "err", text: err?.message || "Failed to sync catalogs." };
         } finally {
+            if (!alive) return;
             modalBusy = false;
             renderModal();
         }
     }
 
     async function installCatalogAddon(manifestUrl, packName) {
+        if (!alive) return;
         const cleanUrl = String(manifestUrl || "").trim();
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
             modalStatus = { type: "err", text: "Please enter a valid http(s)://.../manifest.json URL." };
@@ -700,14 +808,17 @@
             return;
         }
 
+        pendingConfirm = null;
         modalBusy = true;
         modalStatus = { type: "info", text: `Fetching ${packName || "catalog addon"} manifest...` };
         renderModal();
 
         try {
             const res = await fetch(cleanUrl, { cache: "no-store" });
+            if (!alive) return;
             if (!res.ok) throw new Error(`Manifest returned HTTP ${res.status}`);
             const manifest = await res.json();
+            if (!alive) return;
             if (!manifest || !manifest.id || !manifest.name) {
                 throw new Error("Invalid Stremio addon manifest.");
             }
@@ -737,43 +848,64 @@
                 return baseAddons;
             }, "keep");
 
+            if (!alive) return;
             customUrlInput = "";
             await loadDraftState();
+            if (!alive) return;
+            saveBoardRowOrderFromDraft();
+            applyBoardRowOrderNow();
             modalTab = "rows";
             modalStatus = {
                 type: "ok",
-                text: `Added ${manifest.name} (${manifest.catalogs.filter(isBoardCatalog).length} rows)${cloudSynced ? " and synced to Stremio Cloud" : ""}. Toggle any row below.`,
+                text: `Added ${manifest.name} (${manifest.catalogs.filter(isBoardCatalog).length} rows)${cloudSynced ? " and synced to Stremio Cloud" : " locally (Guest mode)"}. Toggle any row below.`,
             };
-            updateSettingsRowCount();
+            refreshSettingsRowCountAfterSync(countDraftActiveRows());
         } catch (err) {
+            if (!alive) return;
             modalStatus = { type: "err", text: err?.message || "Could not install catalog addon." };
         } finally {
+            if (!alive) return;
             modalBusy = false;
             renderModal();
         }
     }
 
     async function removeCatalogAddon(transportUrl, addonName) {
+        if (!alive) return;
+        pendingConfirm = null;
         modalBusy = true;
         modalStatus = { type: "info", text: `Removing ${addonName}...` };
         renderModal();
 
         try {
-            await syncUpdatedCollection(async (baseAddons) => {
+            const { cloudSynced } = await syncUpdatedCollection(async (baseAddons) => {
                 return baseAddons.filter((a) => normalizeUrl(a.transportUrl) !== normalizeUrl(transportUrl));
             }, "auto");
+            if (!alive) return;
             await loadDraftState();
-            modalStatus = { type: "ok", text: `Removed ${addonName} from your Stremio account.` };
-            updateSettingsRowCount();
+            if (!alive) return;
+            saveBoardRowOrderFromDraft();
+            applyBoardRowOrderNow();
+            modalStatus = {
+                type: "ok",
+                text: cloudSynced
+                    ? `Removed ${addonName} from your Stremio account.`
+                    : `Removed ${addonName} locally (Guest mode).`,
+            };
+            refreshSettingsRowCountAfterSync(countDraftActiveRows());
         } catch (err) {
+            if (!alive) return;
             modalStatus = { type: "err", text: err?.message || "Failed to remove addon." };
         } finally {
+            if (!alive) return;
             modalBusy = false;
             renderModal();
         }
     }
 
     async function restoreOfficialCinemeta() {
+        if (!alive) return;
+        pendingConfirm = null;
         modalBusy = true;
         modalStatus = { type: "info", text: "Restoring official Cinemeta factory manifest..." };
         renderModal();
@@ -781,21 +913,45 @@
         try {
             officialCinemetaManifestCache = null;
             const fresh = await fetchOfficialCinemetaManifest();
+            if (!alive) return;
             if (!fresh) throw new Error("Could not reach v3-cinemeta.strem.io.");
 
-            await syncUpdatedCollection(async (baseAddons) => {
+            const { cloudSynced } = await syncUpdatedCollection(async (baseAddons) => {
                 return baseAddons.map((a) => (isCinemetaAddon(a) ? { ...a, manifest: fresh } : a));
             }, "reset");
 
+            if (!alive) return;
+            try { localStorage.removeItem(ORDER_KEY); } catch {}
+            clearBoardRowOrderStyles();
             await loadDraftState();
-            modalStatus = { type: "ok", text: "Restored official factory Cinemeta manifest." };
-            updateSettingsRowCount();
+            if (!alive) return;
+            modalStatus = {
+                type: "ok",
+                text: cloudSynced
+                    ? "Restored official factory Cinemeta manifest."
+                    : "Restored official factory Cinemeta manifest locally (Guest mode).",
+            };
+            refreshSettingsRowCountAfterSync(countDraftActiveRows());
         } catch (err) {
+            if (!alive) return;
             modalStatus = { type: "err", text: err?.message || "Failed to restore Cinemeta." };
         } finally {
+            if (!alive) return;
             modalBusy = false;
             renderModal();
         }
+    }
+
+    function runWithDirtyGuard(actionLabel, fn) {
+        if (dirty) {
+            pendingConfirm = {
+                text: `You have unsaved row changes. ${actionLabel} will discard them — continue?`,
+                run: fn,
+            };
+            renderModal();
+            return;
+        }
+        fn();
     }
 
     function applyCinemetaPreset(presetKey) {
@@ -823,7 +979,9 @@
             }
         }
         cm.rows = nextRows;
+        cm.addonDirty = true;
         dirty = true;
+        pendingConfirm = null;
         modalStatus = {
             type: "info",
             text: `Preset staged (${enabledKeys.length} Cinemeta rows). Click "Apply & Sync" to save officially to Stremio.`,
@@ -963,6 +1121,14 @@
             .status-bar.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.34); color: #bbf7d0; }
             .status-bar.err { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.34); color: #fecaca; }
             .status-bar.info { background: rgba(123, 91, 245, 0.16); border: 1px solid rgba(167, 139, 250, 0.34); color: #ddd6fe; }
+            .status-bar.warn {
+                background: rgba(245, 158, 11, 0.15);
+                border: 1px solid rgba(251, 191, 36, 0.42);
+                color: #fde68a;
+                justify-content: space-between;
+                flex-wrap: wrap;
+            }
+            .confirm-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 
             .body {
                 flex: 1 1 auto;
@@ -1027,6 +1193,12 @@
             }
             .row-card.off { opacity: 0.62; }
             .row-card:hover { opacity: 1; border-color: rgba(167, 139, 250, 0.38); }
+            .row-card:focus-visible {
+                opacity: 1;
+                outline: 2px solid #a78bfa;
+                outline-offset: 2px;
+                border-color: rgba(167, 139, 250, 0.65);
+            }
             .row-card.bc-placeholder {
                 opacity: 0.25 !important;
                 background: rgba(123, 91, 245, 0.08) !important;
@@ -1176,9 +1348,9 @@
                     .map((r, rIdx) => {
                         const typeCls = r.type === "series" ? "series" : r.type === "movie" ? "movie" : r.type === "anime" ? "anime" : "";
                         return `
-                            <div class="row-card ${r.enabled ? "on" : "off"}" data-bc-drag-row="1" data-bc-gi="${gIdx}" data-bc-ri="${rIdx}" data-bc-key="${escapeHtml(r.key)}">
+                            <div class="row-card ${r.enabled ? "on" : "off"}" tabindex="0" aria-label="${escapeHtml(r.label)} — press Up or Down arrows to reorder" data-bc-drag-row="1" data-bc-gi="${gIdx}" data-bc-ri="${rIdx}" data-bc-key="${escapeHtml(r.key)}">
                                 <div class="row-left">
-                                    <span class="drag-handle" title="Drag to reorder">
+                                    <span class="drag-handle" title="Drag or use ↑ / ↓ arrow keys to reorder">
                                         <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                                             <circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/>
                                             <circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/>
@@ -1195,7 +1367,15 @@
                                     </div>
                                 </div>
                                 <div class="row-right">
-                                    <button type="button" class="sw ${r.enabled ? "on" : ""}" data-bc-toggle-row="${gIdx}:${rIdx}" ${modalBusy ? "disabled" : ""} title="${r.enabled ? "Hide from Board & Spotlight" : "Show on Board & Spotlight"}"></button>
+                                    ${
+                                        g.rows.length > 1
+                                            ? `<div class="order-btns">
+                                                   <button type="button" class="ord-btn" data-bc-move-row="${gIdx}:${rIdx}:-1" ${rIdx === 0 || modalBusy ? "disabled" : ""} title="Move row up" aria-label="Move ${escapeHtml(r.label)} up">↑</button>
+                                                   <button type="button" class="ord-btn" data-bc-move-row="${gIdx}:${rIdx}:1" ${rIdx === g.rows.length - 1 || modalBusy ? "disabled" : ""} title="Move row down" aria-label="Move ${escapeHtml(r.label)} down">↓</button>
+                                               </div>`
+                                            : ""
+                                    }
+                                    <button type="button" class="sw ${r.enabled ? "on" : ""}" data-bc-toggle-row="${gIdx}:${rIdx}" ${modalBusy ? "disabled" : ""} title="${r.enabled ? "Hide from Board & Spotlight" : "Show on Board & Spotlight"}" aria-label="${r.enabled ? "Hide" : "Show"} ${escapeHtml(r.label)}"></button>
                                 </div>
                             </div>
                         `;
@@ -1287,13 +1467,25 @@
         return host.shadowRoot || host.attachShadow({ mode: "open" });
     }
 
-    function renderModal() {
-        if (!modalOpen) {
+    function renderModal(focusRowSelector) {
+        if (!alive || !modalOpen) {
+            if (activeDragCancel) activeDragCancel(false);
             document.getElementById(HOST_ID)?.remove();
             return;
         }
+        if (activeDragCancel) activeDragCancel(false);
         const shadow = ensureModalHost();
         const activeCount = countDraftActiveRows();
+
+        const confirmHtml = pendingConfirm
+            ? `<div class="status-bar warn">
+                   <span>${escapeHtml(pendingConfirm.text)}</span>
+                   <div class="confirm-acts">
+                       <button type="button" class="mini-btn" data-bc-confirm-cancel="1">Cancel</button>
+                       <button type="button" class="mini-btn danger" data-bc-confirm-proceed="1">Discard &amp; Continue</button>
+                   </div>
+               </div>`
+            : "";
 
         const statusHtml = modalStatus
             ? `<div class="status-bar ${modalStatus.type}">${escapeHtml(modalStatus.text)}</div>`
@@ -1329,6 +1521,7 @@
                                 : ""
                         }
                     </div>
+                    ${confirmHtml}
                     ${statusHtml}
                     <div class="body" id="bc-body">
                         ${modalTab === "rows" ? renderRowsTabHtml() : renderAddTabHtml()}
@@ -1354,6 +1547,10 @@
         `;
 
         bindModalEvents(shadow);
+        if (focusRowSelector) {
+            const toFocus = shadow.querySelector(focusRowSelector);
+            if (toFocus && typeof toFocus.focus === "function") toFocus.focus();
+        }
     }
 
     function bindModalEvents(shadow) {
@@ -1392,7 +1589,33 @@
         }
 
         const dialog = shadow.getElementById("bc-dialog");
-        // Smooth FLIP Pointer-Events Drag & Drop for catalog rows
+        const bodyEl = shadow.getElementById("bc-body");
+
+        // Accessible keyboard reorder when a row card is focused (ArrowUp / ArrowDown)
+        dialog?.addEventListener("keydown", (e) => {
+            if (modalBusy || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+            const target = e.target;
+            if (!(target instanceof HTMLElement) || !target.matches('[data-bc-drag-row="1"]')) return;
+            const gi = Number(target.getAttribute("data-bc-gi"));
+            const ri = Number(target.getAttribute("data-bc-ri"));
+            const dir = e.key === "ArrowUp" ? -1 : 1;
+            const group = draftAddons[gi];
+            const rows = group?.rows;
+            const ni = ri + dir;
+            if (!rows || ni < 0 || ni >= rows.length) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const movedKey = rows[ri].key;
+            const [item] = rows.splice(ri, 1);
+            rows.splice(ni, 0, item);
+            group.addonDirty = true;
+            dirty = true;
+            pendingConfirm = null;
+            modalStatus = null;
+            renderModal(`[data-bc-drag-row="1"][data-bc-gi="${gi}"][data-bc-key="${CSS.escape(movedKey)}"]`);
+        });
+
+        // Smooth FLIP Pointer-Events Drag & Drop for catalog rows with edge auto-scroll & Escape cancel
         dialog?.addEventListener("pointerdown", (e) => {
             if (modalBusy || e.button !== 0) return;
             const target = e.target;
@@ -1410,23 +1633,44 @@
 
             const startX = e.clientX;
             const startY = e.clientY;
+            let lastClientY = startY;
             let dragging = false;
             let ghost = null;
             let originRect = null;
-            let currentIdx = Array.from(list.children).indexOf(card);
+            const initialIdx = Array.from(list.children).indexOf(card);
+            const initialRowsSnapshot = group.rows.slice();
+            let currentIdx = initialIdx;
             let movedOrder = false;
+            let autoScrollRaf = 0;
+            let finishTimer = null;
 
-            const startDrag = () => {
-                dragging = true;
-                originRect = card.getBoundingClientRect();
-                ghost = card.cloneNode(true);
-                ghost.classList.add("bc-drag-ghost");
-                ghost.style.left = `${originRect.left}px`;
-                ghost.style.top = `${originRect.top}px`;
-                ghost.style.width = `${originRect.width}px`;
-                ghost.style.height = `${originRect.height}px`;
-                shadow.appendChild(ghost);
-                card.classList.add("bc-placeholder");
+            const syncRowDomIndices = () => {
+                const updatedChildren = Array.from(list.children);
+                const len = updatedChildren.length;
+                updatedChildren.forEach((el, idx) => {
+                    el.setAttribute("data-bc-ri", String(idx));
+                    const sw = el.querySelector("[data-bc-toggle-row]");
+                    if (sw) sw.setAttribute("data-bc-toggle-row", `${gi}:${idx}`);
+                    const upBtn = el.querySelector('[data-bc-move-row$=":-1"]');
+                    if (upBtn) {
+                        upBtn.setAttribute("data-bc-move-row", `${gi}:${idx}:-1`);
+                        upBtn.disabled = idx === 0 || modalBusy;
+                    }
+                    const dnBtn = el.querySelector('[data-bc-move-row$=":1"]');
+                    if (dnBtn) {
+                        dnBtn.setAttribute("data-bc-move-row", `${gi}:${idx}:1`);
+                        dnBtn.disabled = idx === len - 1 || modalBusy;
+                    }
+                });
+            };
+
+            const clearFlipStyles = (el) => {
+                if (el._bcFlipTimer) {
+                    clearTimeout(el._bcFlipTimer);
+                    el._bcFlipTimer = null;
+                }
+                el.style.transition = "";
+                el.style.transform = "";
             };
 
             const animateSwap = (nextIdx) => {
@@ -1444,17 +1688,12 @@
                 const refNode = nextIdx > currentIdx ? siblings[nextIdx].nextSibling : siblings[nextIdx];
                 list.insertBefore(card, refNode);
                 currentIdx = nextIdx;
-                movedOrder = true;
+                movedOrder = currentIdx !== initialIdx;
 
-                // Update data-bc-ri attributes on DOM rows
+                syncRowDomIndices();
+
+                // FLIP animate displaced siblings smoothly and clear inline styles cleanly afterwards
                 const updatedChildren = Array.from(list.children);
-                updatedChildren.forEach((el, idx) => {
-                    el.setAttribute("data-bc-ri", String(idx));
-                    const sw = el.querySelector("[data-bc-toggle-row]");
-                    if (sw) sw.setAttribute("data-bc-toggle-row", `${gi}:${idx}`);
-                });
-
-                // FLIP animate displaced siblings smoothly!
                 for (const el of updatedChildren) {
                     if (el === card) continue;
                     const before = beforeRects.get(el);
@@ -1462,16 +1701,129 @@
                     const after = el.getBoundingClientRect();
                     const dy = before.top - after.top;
                     if (Math.abs(dy) > 0.5) {
+                        if (el._bcFlipTimer) {
+                            clearTimeout(el._bcFlipTimer);
+                            el._bcFlipTimer = null;
+                        }
                         el.style.transition = "none";
                         el.style.transform = `translate3d(0, ${dy}px, 0)`;
                         void el.offsetHeight;
                         el.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
                         el.style.transform = "translate3d(0, 0, 0)";
+                        const onEnd = (ev) => {
+                            if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+                            clearFlipStyles(el);
+                        };
+                        el.addEventListener("transitionend", onEnd, { once: true });
+                        el._bcFlipTimer = setTimeout(() => {
+                            el.removeEventListener("transitionend", onEnd);
+                            clearFlipStyles(el);
+                        }, 240);
                     }
                 }
             };
 
+            const evaluateSwapAtPointer = () => {
+                if (!ghost || !originRect) return;
+                const dy = lastClientY - startY;
+                ghost.style.top = `${originRect.top + dy}px`;
+                const ghostMidY = originRect.top + dy + originRect.height / 2;
+                const siblings = Array.from(list.children);
+                for (let idx = 0; idx < siblings.length; idx++) {
+                    if (idx === currentIdx) continue;
+                    const r = siblings[idx].getBoundingClientRect();
+                    const mid = r.top + r.height / 2;
+                    if (idx < currentIdx && ghostMidY < mid) {
+                        animateSwap(idx);
+                        break;
+                    }
+                    if (idx > currentIdx && ghostMidY > mid) {
+                        animateSwap(idx);
+                        break;
+                    }
+                }
+            };
+
+            const stopAutoScroll = () => {
+                if (autoScrollRaf) {
+                    cancelAnimationFrame(autoScrollRaf);
+                    autoScrollRaf = 0;
+                }
+            };
+
+            const stepAutoScroll = () => {
+                autoScrollRaf = 0;
+                if (!dragging || !bodyEl || !alive) return;
+                const rect = bodyEl.getBoundingClientRect();
+                const edgeZone = 54;
+                let delta = 0;
+                if (lastClientY < rect.top + edgeZone && bodyEl.scrollTop > 0) {
+                    const ratio = Math.min(1, (rect.top + edgeZone - lastClientY) / edgeZone);
+                    delta = -Math.ceil(4 + ratio * 12);
+                } else if (
+                    lastClientY > rect.bottom - edgeZone &&
+                    bodyEl.scrollTop + bodyEl.clientHeight < bodyEl.scrollHeight
+                ) {
+                    const ratio = Math.min(1, (lastClientY - (rect.bottom - edgeZone)) / edgeZone);
+                    delta = Math.ceil(4 + ratio * 12);
+                }
+                if (delta !== 0) {
+                    bodyEl.scrollTop += delta;
+                    evaluateSwapAtPointer();
+                    autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+                }
+            };
+
+            const detachListeners = () => {
+                stopAutoScroll();
+                if (finishTimer) {
+                    clearTimeout(finishTimer);
+                    finishTimer = null;
+                }
+                window.removeEventListener("pointermove", onPointerMove, true);
+                window.removeEventListener("pointerup", finishDrag, true);
+                window.removeEventListener("pointercancel", cancelDragImmediate, true);
+                if (activeDragCancel === cancelDrag) activeDragCancel = null;
+            };
+
+            const cancelDrag = (restoreOrder = true) => {
+                const wasDragging = dragging;
+                dragging = false;
+                detachListeners();
+                ghost?.remove();
+                ghost = null;
+                card.classList.remove("bc-placeholder");
+                Array.from(list.children).forEach(clearFlipStyles);
+                if (restoreOrder && wasDragging && movedOrder) {
+                    group.rows = initialRowsSnapshot;
+                    const byKey = new Map(
+                        Array.from(list.children).map((el) => [el.getAttribute("data-bc-key"), el])
+                    );
+                    for (const row of group.rows) {
+                        const node = byKey.get(row.key);
+                        if (node) list.appendChild(node);
+                    }
+                    syncRowDomIndices();
+                }
+            };
+
+            const cancelDragImmediate = () => cancelDrag(false);
+
+            const startDrag = () => {
+                dragging = true;
+                originRect = card.getBoundingClientRect();
+                ghost = card.cloneNode(true);
+                ghost.classList.add("bc-drag-ghost");
+                ghost.style.left = `${originRect.left}px`;
+                ghost.style.top = `${originRect.top}px`;
+                ghost.style.width = `${originRect.width}px`;
+                ghost.style.height = `${originRect.height}px`;
+                shadow.appendChild(ghost);
+                card.classList.add("bc-placeholder");
+            };
+
             const onPointerMove = (ev) => {
+                lastClientY = ev.clientY;
                 const dx = ev.clientX - startX;
                 const dy = ev.clientY - startY;
                 if (!dragging) {
@@ -1479,64 +1831,73 @@
                     startDrag();
                 }
                 ev.preventDefault();
-                if (ghost && originRect) {
-                    ghost.style.top = `${originRect.top + dy}px`;
-                    const ghostMidY = originRect.top + dy + originRect.height / 2;
-                    const siblings = Array.from(list.children);
-                    for (let idx = 0; idx < siblings.length; idx++) {
-                        if (idx === currentIdx) continue;
-                        const r = siblings[idx].getBoundingClientRect();
-                        const mid = r.top + r.height / 2;
-                        if (idx < currentIdx && ghostMidY < mid) {
-                            animateSwap(idx);
-                            break;
-                        }
-                        if (idx > currentIdx && ghostMidY > mid) {
-                            animateSwap(idx);
-                            break;
-                        }
+                evaluateSwapAtPointer();
+                if (!autoScrollRaf && bodyEl) {
+                    const rect = bodyEl.getBoundingClientRect();
+                    if (lastClientY < rect.top + 54 || lastClientY > rect.bottom - 54) {
+                        autoScrollRaf = requestAnimationFrame(stepAutoScroll);
                     }
                 }
             };
 
             const finishDrag = () => {
-                window.removeEventListener("pointermove", onPointerMove, true);
-                window.removeEventListener("pointerup", finishDrag, true);
-                window.removeEventListener("pointercancel", finishDrag, true);
-                if (!dragging) return;
+                const wasDragging = dragging;
+                dragging = false;
+                detachListeners();
+                if (!wasDragging) return;
+
+                // Mark dirty & enable Apply button IMMEDIATELY (zero 185ms race window!)
+                if (movedOrder) {
+                    group.addonDirty = true;
+                    dirty = true;
+                    pendingConfirm = null;
+                    modalStatus = null;
+                    const applyBtn = shadow.querySelector("[data-bc-apply]");
+                    if (applyBtn) {
+                        applyBtn.disabled = false;
+                        applyBtn.textContent = "Apply & Sync";
+                    }
+                }
 
                 const finalRect = card.getBoundingClientRect();
                 if (ghost) {
-                    ghost.style.transition = "top 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms ease, box-shadow 180ms ease";
-                    ghost.style.top = `${finalRect.top}px`;
-                    ghost.style.transform = "scale(1)";
-                    ghost.style.boxShadow = "0 4px 12px rgba(0,0,0,0.3)";
-                    setTimeout(() => {
-                        ghost?.remove();
+                    const settledGhost = ghost;
+                    ghost = null;
+                    settledGhost.style.transition = "top 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms ease, box-shadow 180ms ease";
+                    settledGhost.style.top = `${finalRect.top}px`;
+                    settledGhost.style.transform = "scale(1)";
+                    settledGhost.style.boxShadow = "0 4px 12px rgba(0,0,0,0.3)";
+                    finishTimer = setTimeout(() => {
+                        finishTimer = null;
+                        settledGhost.remove();
                         card.classList.remove("bc-placeholder");
-                        if (movedOrder) {
-                            dirty = true;
-                            modalStatus = null;
-                            const applyBtn = shadow.querySelector("[data-bc-apply]");
-                            if (applyBtn) {
-                                applyBtn.disabled = false;
-                                applyBtn.textContent = "Apply & Sync";
-                            }
-                        }
                     }, 185);
                 } else {
                     card.classList.remove("bc-placeholder");
                 }
             };
 
+            activeDragCancel = cancelDrag;
             window.addEventListener("pointermove", onPointerMove, true);
             window.addEventListener("pointerup", finishDrag, true);
-            window.addEventListener("pointercancel", finishDrag, true);
+            window.addEventListener("pointercancel", cancelDragImmediate, true);
         });
 
         dialog?.addEventListener("click", (e) => {
             const target = e.target;
             if (!target || typeof target.closest !== "function") return;
+
+            if (target.closest("[data-bc-confirm-cancel]")) {
+                pendingConfirm = null;
+                renderModal();
+                return;
+            }
+            if (target.closest("[data-bc-confirm-proceed]") && !modalBusy) {
+                const action = pendingConfirm?.run;
+                pendingConfirm = null;
+                if (typeof action === "function") action();
+                return;
+            }
 
             if (target.closest("[data-bc-close]")) {
                 if (!modalBusy) closeModal();
@@ -1562,10 +1923,13 @@
             const toggleBtn = target.closest("[data-bc-toggle-row]");
             if (toggleBtn && !modalBusy) {
                 const [gi, ri] = toggleBtn.getAttribute("data-bc-toggle-row").split(":").map(Number);
-                const row = draftAddons[gi]?.rows?.[ri];
+                const group = draftAddons[gi];
+                const row = group?.rows?.[ri];
                 if (row) {
                     row.enabled = !row.enabled;
+                    group.addonDirty = true;
                     dirty = true;
+                    pendingConfirm = null;
                     modalStatus = null;
                     renderModal();
                 }
@@ -1575,12 +1939,15 @@
             const moveRowBtn = target.closest("[data-bc-move-row]");
             if (moveRowBtn && !modalBusy) {
                 const [gi, ri, dir] = moveRowBtn.getAttribute("data-bc-move-row").split(":").map(Number);
-                const rows = draftAddons[gi]?.rows;
+                const group = draftAddons[gi];
+                const rows = group?.rows;
                 const ni = ri + dir;
                 if (rows && ni >= 0 && ni < rows.length) {
                     const [item] = rows.splice(ri, 1);
                     rows.splice(ni, 0, item);
+                    group.addonDirty = true;
                     dirty = true;
+                    pendingConfirm = null;
                     modalStatus = null;
                     renderModal();
                 }
@@ -1594,7 +1961,9 @@
                 if (ni >= 0 && ni < draftAddons.length) {
                     const [item] = draftAddons.splice(gi, 1);
                     draftAddons.splice(ni, 0, item);
+                    groupOrderDirty = true;
                     dirty = true;
+                    pendingConfirm = null;
                     modalStatus = null;
                     renderModal();
                 }
@@ -1607,53 +1976,63 @@
             }
 
             if (target.closest("[data-bc-reset-cinemeta]") && !modalBusy) {
-                void restoreOfficialCinemeta();
+                runWithDirtyGuard("Reset Factory", () => { void restoreOfficialCinemeta(); });
                 return;
             }
 
             const packBtn = target.closest("[data-bc-install-pack]");
             if (packBtn && !modalBusy) {
-                void installCatalogAddon(
-                    packBtn.getAttribute("data-bc-install-pack"),
-                    packBtn.getAttribute("data-bc-pack-name")
-                );
+                const packUrl = packBtn.getAttribute("data-bc-install-pack");
+                const packName = packBtn.getAttribute("data-bc-pack-name");
+                runWithDirtyGuard(`Installing ${packName || "pack"}`, () => {
+                    void installCatalogAddon(packUrl, packName);
+                });
                 return;
             }
 
             if (target.closest("[data-bc-install-custom]") && !modalBusy) {
-                void installCatalogAddon(customUrlInput, "custom catalog addon");
+                runWithDirtyGuard("Installing custom addon", () => {
+                    void installCatalogAddon(customUrlInput, "custom catalog addon");
+                });
                 return;
             }
 
             const remBtn = target.closest("[data-bc-remove-addon]");
             if (remBtn && !modalBusy) {
-                void removeCatalogAddon(
-                    remBtn.getAttribute("data-bc-remove-addon"),
-                    remBtn.getAttribute("data-bc-remove-name")
-                );
+                const remUrl = remBtn.getAttribute("data-bc-remove-addon");
+                const remName = remBtn.getAttribute("data-bc-remove-name");
+                runWithDirtyGuard(`Removing ${remName || "addon"}`, () => {
+                    void removeCatalogAddon(remUrl, remName);
+                });
             }
         });
     }
 
     async function openModal(initialTab = "rows") {
+        if (!alive) return;
         modalOpen = true;
         modalTab = initialTab;
         modalStatus = null;
+        pendingConfirm = null;
         modalBusy = true;
         renderModal();
         try {
             await loadDraftState();
         } catch (err) {
+            if (!alive) return;
             modalStatus = { type: "err", text: err?.message || "Failed to load Stremio catalogs." };
         } finally {
+            if (!alive) return;
             modalBusy = false;
             renderModal();
         }
     }
 
     function closeModal() {
+        if (activeDragCancel) activeDragCancel(false);
         modalOpen = false;
         modalStatus = null;
+        pendingConfirm = null;
         document.getElementById(HOST_ID)?.remove();
     }
 
@@ -1734,11 +2113,32 @@
         (document.head || document.documentElement).appendChild(st);
     }
 
-    async function updateSettingsRowCount() {
+    async function updateSettingsRowCount(knownCount) {
+        if (!alive) return;
         const countEl = document.getElementById("imberio-bc-row-count");
         if (!countEl) return;
+        if (typeof knownCount === "number" && Number.isFinite(knownCount)) {
+            countEl.textContent = knownCount > 0 ? `${knownCount} rows` : "Customize";
+            return;
+        }
         const n = await getActiveBoardCount();
-        countEl.textContent = n > 0 ? `${n} rows` : "Customize";
+        if (!alive) return;
+        const liveEl = document.getElementById("imberio-bc-row-count");
+        if (liveEl) liveEl.textContent = n > 0 ? `${n} rows` : "Customize";
+    }
+
+    function refreshSettingsRowCountAfterSync(expectedCount) {
+        void updateSettingsRowCount(expectedCount);
+        for (const delay of [900, 2200]) {
+            const tid = setTimeout(() => {
+                const idx = rowCountTimers.indexOf(tid);
+                if (idx >= 0) rowCountTimers.splice(idx, 1);
+                if (!alive) return;
+                void updateSettingsRowCount();
+                applyBoardRowOrderNow();
+            }, delay);
+            rowCountTimers.push(tid);
+        }
     }
 
     function injectIntoSettingsBoard() {
@@ -1825,18 +2225,34 @@
             .trim();
     }
 
-    function saveBoardRowOrderFromDraft() {
-        try {
-            const orderedLabels = [];
-            for (const g of draftAddons) {
-                for (const r of g.rows) {
-                    if (r.enabled && r.label) {
-                        orderedLabels.push(normalizeRowTitle(r.label));
-                    }
+    function makeStableRowKey(transportUrl, type, id) {
+        const cleanBase = normalizeUrl(String(transportUrl || "").replace(/\/manifest\.json$/i, ""));
+        return `${cleanBase}|${String(type || "").toLowerCase()}|${String(id || "")}`;
+    }
+
+    function buildOrderEntriesFromGroups(groups) {
+        const entries = [];
+        for (const g of groups || []) {
+            for (const r of g.rows || []) {
+                if (r.enabled && r.type && r.id) {
+                    entries.push({
+                        key: makeStableRowKey(g.transportUrl, r.type, r.id),
+                        label: normalizeRowTitle(r.label),
+                    });
                 }
             }
-            localStorage.setItem(ORDER_KEY, JSON.stringify(orderedLabels));
+        }
+        return entries;
+    }
+
+    function saveBoardRowOrderEntries(entries) {
+        try {
+            localStorage.setItem(ORDER_KEY, JSON.stringify(entries || []));
         } catch {}
+    }
+
+    function saveBoardRowOrderFromDraft() {
+        saveBoardRowOrderEntries(buildOrderEntriesFromGroups(draftAddons));
     }
 
     function getSavedBoardRowOrder() {
@@ -1844,38 +2260,183 @@
             const raw = localStorage.getItem(ORDER_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed) && parsed.length) return parsed;
+                if (Array.isArray(parsed) && parsed.length) {
+                    return parsed
+                        .map((item) => {
+                            if (typeof item === "string") {
+                                return { key: "", label: normalizeRowTitle(item) };
+                            }
+                            if (item && typeof item === "object") {
+                                return {
+                                    key: String(item.key || ""),
+                                    label: normalizeRowTitle(item.label || ""),
+                                };
+                            }
+                            return null;
+                        })
+                        .filter(Boolean);
+                }
             }
         } catch {}
         return [];
     }
 
+    function ensureBoardOrderStyle() {
+        const savedOrder = getSavedBoardRowOrder();
+        const existing = document.getElementById(ORDER_STYLE_ID);
+        if (!savedOrder.length) {
+            if (existing) existing.remove();
+            return;
+        }
+        if (existing) return;
+        const target = document.head || document.documentElement;
+        if (!target) return;
+        const st = document.createElement("style");
+        st.id = ORDER_STYLE_ID;
+        st.textContent = `
+            [class*="board-content-"]:not([class*="board-content-container-"]) {
+                display: flex !important;
+                flex-direction: column !important;
+            }
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="board-spotlight-"],
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="spotlight-"],
+            #imberio-cw-spotlight-host {
+                order: -200 !important;
+                flex-shrink: 0 !important;
+            }
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="continue-watching-row-"],
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="continue-watching-"] {
+                order: -100 !important;
+                flex-shrink: 0 !important;
+            }
+            [class*="board-content-"]:not([class*="board-content-container-"]) > [class*="board-row-"]:not([class*="continue-watching-"]) {
+                order: 500;
+                flex-shrink: 0 !important;
+            }
+        `;
+        target.appendChild(st);
+    }
+
+    function clearBoardRowOrderStyles(scopeRoot) {
+        const root = scopeRoot || document;
+        root.querySelectorAll('[data-imberio-bc-flex="1"]').forEach((el) => {
+            if (el instanceof HTMLElement) {
+                el.style.removeProperty("display");
+                el.style.removeProperty("flex-direction");
+            }
+            el.removeAttribute("data-imberio-bc-flex");
+        });
+        root.querySelectorAll('[data-imberio-bc-order="1"]').forEach((el) => {
+            if (el instanceof HTMLElement) {
+                el.style.removeProperty("order");
+            }
+            el.removeAttribute("data-imberio-bc-order");
+        });
+    }
+
+    function findTargetBoardContainer() {
+        const hash = (location.hash || "").split("?")[0].toLowerCase();
+        const isBoard = hash === "" || hash === "#" || hash === "#/" || hash === "#/board";
+        const isPopupBehind =
+            (hash === "#/settings" || hash.startsWith("#/settings/") || hash === "#/addons" || hash.startsWith("#/addons/")) &&
+            (document.documentElement.classList.contains("imberio-route-modal-active") ||
+                Boolean(document.querySelector('.route-container[data-imberio-rm-bg="1"]')));
+
+        if (isPopupBehind) {
+            const bgRoute = document.querySelector('.route-container[data-imberio-rm-bg="1"]');
+            if (bgRoute && bgRoute.querySelector('[class*="board-row-"]')) {
+                return bgRoute;
+            }
+            return null;
+        }
+        if (!isBoard) return null;
+
+        const routeContainers = Array.from(document.querySelectorAll(".route-container"));
+        for (let i = routeContainers.length - 1; i >= 0; i--) {
+            const rc = routeContainers[i];
+            if (!rc || !rc.isConnected) continue;
+            const cs = window.getComputedStyle(rc);
+            if (cs.display === "none" || cs.visibility === "hidden") continue;
+            if (rc.querySelector('[class*="board-row-"]')) return rc;
+        }
+
+        const boardContents = Array.from(document.querySelectorAll('[class*="board-content-"]'));
+        for (let i = boardContents.length - 1; i >= 0; i--) {
+            const bc = boardContents[i];
+            if (!bc || !bc.isConnected) continue;
+            const cs = window.getComputedStyle(bc);
+            if (cs.display === "none" || cs.visibility === "hidden") continue;
+            if (bc.querySelector('[class*="board-row-"]')) return bc;
+        }
+        return null;
+    }
+
+    function extractBoardRowStableKey(row) {
+        const seeAll = row.querySelector('a[href^="#/discover/"]');
+        if (!seeAll) return "";
+        const href = seeAll.getAttribute("href") || "";
+        const path = href.split("?")[0];
+        const segs = path.replace(/^#\/discover\/?/i, "").split("/").filter(Boolean);
+        if (segs.length < 3) return "";
+        try {
+            const transportUrl = decodeURIComponent(segs[0]);
+            const type = decodeURIComponent(segs[1]);
+            const catId = decodeURIComponent(segs[2]);
+            return makeStableRowKey(transportUrl, type, catId);
+        } catch {
+            return makeStableRowKey(segs[0], segs[1], segs[2]);
+        }
+    }
+
     function applyBoardRowOrderNow() {
         if (!alive) return;
-        const hash = (location.hash || "").split("?")[0].toLowerCase();
-        if (hash !== "" && hash !== "#" && hash !== "#/" && hash !== "#/board") return;
+        const boardScope = findTargetBoardContainer();
+        if (!boardScope) return;
 
         const savedOrder = getSavedBoardRowOrder();
-        if (!savedOrder.length) return;
+        if (!savedOrder.length) {
+            clearBoardRowOrderStyles(boardScope);
+            return;
+        }
 
-        const boardRows = Array.from(document.querySelectorAll('[class*="board-row-"]'));
+        const boardRows = Array.from(boardScope.querySelectorAll('[class*="board-row-"]'));
         if (!boardRows.length) return;
 
+        const setOrder = (el, val) => {
+            if (!(el instanceof HTMLElement)) return;
+            el.style.order = String(val);
+            el.setAttribute("data-imberio-bc-order", "1");
+        };
+
         const parent = boardRows[0].parentElement;
-        if (parent) {
+        if (parent instanceof HTMLElement) {
             const cs = window.getComputedStyle(parent);
             if (cs.display !== "flex" || cs.flexDirection !== "column") {
                 parent.style.setProperty("display", "flex", "important");
                 parent.style.setProperty("flex-direction", "column", "important");
+                parent.setAttribute("data-imberio-bc-flex", "1");
             }
-            // Keep Spotlight & Continue Watching always pinned above catalog rows
-            Array.from(parent.children).forEach((child) => {
+            const children = Array.from(parent.children);
+            const firstCatalogChildIdx = children.findIndex((ch) => {
+                const cls = typeof ch.className === "string" ? ch.className : "";
+                return /board-row-/i.test(cls) && !/continue-watching-/i.test(cls);
+            });
+
+            // Keep Spotlight (-200) & Continue Watching (-100) pinned above catalog rows,
+            // and keep trailing non-board-row elements (footers/loaders) AFTER rows instead of jumping to order:0!
+            children.forEach((child, childIdx) => {
                 if (!(child instanceof HTMLElement)) return;
                 const cls = typeof child.className === "string" ? child.className : "";
                 if (child.id === "imberio-cw-spotlight-host" || /spotlight-/i.test(cls)) {
-                    child.style.order = "-200";
+                    setOrder(child, -200);
                 } else if (/continue-watching-/i.test(cls)) {
-                    child.style.order = "-100";
+                    setOrder(child, -100);
+                } else if (!/board-row-/i.test(cls)) {
+                    if (firstCatalogChildIdx !== -1 && childIdx < firstCatalogChildIdx) {
+                        setOrder(child, -50 + childIdx);
+                    } else {
+                        setOrder(child, 1000 + childIdx);
+                    }
                 }
             });
         }
@@ -1884,21 +2445,59 @@
             if (!(row instanceof HTMLElement)) return;
             const cls = typeof row.className === "string" ? row.className : "";
             if (/continue-watching-/i.test(cls)) {
-                row.style.order = "-100";
+                setOrder(row, -100);
                 return;
             }
+
+            const stableKey = extractBoardRowStableKey(row);
             const titleEl = row.querySelector('[class*="title-"]');
             const titleNorm = normalizeRowTitle(titleEl ? titleEl.textContent : "");
-            if (!titleNorm) return;
 
-            let matchIdx = savedOrder.indexOf(titleNorm);
-            if (matchIdx === -1) {
-                // Fallback loose match (e.g. "new - movie" vs "new movie")
-                const stripped = titleNorm.replace(/\s*-\s*/g, " ");
-                matchIdx = savedOrder.findIndex((s) => s.replace(/\s*-\s*/g, " ") === stripped);
+            let matchIdx = -1;
+            if (stableKey) {
+                matchIdx = savedOrder.findIndex((entry) => entry.key && entry.key === stableKey);
             }
-            row.style.order = matchIdx >= 0 ? String(matchIdx + 1) : String(500 + naturalIdx);
+            if (matchIdx === -1 && titleNorm) {
+                matchIdx = savedOrder.findIndex((entry) => entry.label === titleNorm);
+            }
+            if (matchIdx === -1 && titleNorm) {
+                const stripped = titleNorm.replace(/\s*-\s*/g, " ");
+                matchIdx = savedOrder.findIndex((entry) => entry.label.replace(/\s*-\s*/g, " ") === stripped);
+            }
+            setOrder(row, matchIdx >= 0 ? matchIdx + 1 : 500 + naturalIdx);
         });
+    }
+
+    async function syncInitialOrderFromCloud() {
+        try {
+            const snap = await fetchLiveGroupsSnapshot();
+            if (!alive || !snap || !snap.groups.length) return;
+            // Never overwrite edits if the user already opened the modal or made edits!
+            if (modalOpen || dirty) return;
+
+            const cloudEntries = buildOrderEntriesFromGroups(snap.groups);
+            if (!cloudEntries.length) return;
+
+            const saved = getSavedBoardRowOrder();
+            const isLegacyFormat = saved.some((e) => !e.key);
+            const savedKeySet = new Set(saved.map((e) => e.key).filter(Boolean));
+            const cloudKeySet = new Set(cloudEntries.map((e) => e.key));
+
+            let isStale = !saved.length || isLegacyFormat || savedKeySet.size !== cloudKeySet.size;
+            if (!isStale) {
+                for (const k of cloudKeySet) {
+                    if (!savedKeySet.has(k)) {
+                        isStale = true;
+                        break;
+                    }
+                }
+            }
+
+            if (isStale) {
+                saveBoardRowOrderEntries(cloudEntries);
+                applyBoardRowOrderNow();
+            }
+        } catch {}
     }
 
     function scheduleSync(delay = 60) {
@@ -1906,6 +2505,7 @@
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
             syncTimer = null;
+            if (!alive) return;
             injectIntoSettingsBoard();
             applyBoardRowOrderNow();
         }, delay);
@@ -1917,49 +2517,87 @@
             e.preventDefault();
             e.stopPropagation();
             e.stopImmediatePropagation();
+            if (activeDragCancel) {
+                activeDragCancel(true);
+                return;
+            }
+            if (pendingConfirm) {
+                pendingConfirm = null;
+                renderModal();
+                return;
+            }
             if (!modalBusy) closeModal();
+        }
+    }
+
+    function onPluginsChanged(e) {
+        if (e?.detail?.pluginName === PLUGIN_ID && e.detail.loaded === false) {
+            cleanup();
         }
     }
 
     function cleanup() {
         alive = false;
+        draftLoadSeq++;
+        if (activeDragCancel) activeDragCancel(false);
         if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+        while (rowCountTimers.length) {
+            clearTimeout(rowCountTimers.pop());
+        }
         if (observer) { try { observer.disconnect(); } catch {} observer = null; }
+        if (domReadyHandler) {
+            document.removeEventListener("DOMContentLoaded", domReadyHandler);
+            domReadyHandler = null;
+        }
         window.removeEventListener("hashchange", onHashChange);
         window.removeEventListener("keydown", onKeyDownCapture, true);
+        window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
+        clearBoardRowOrderStyles(document);
         document.getElementById(HOST_ID)?.remove();
         document.getElementById(ROW_ID)?.remove();
         document.getElementById(PICKER_BTN_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
+        document.getElementById(ORDER_STYLE_ID)?.remove();
         delete window.__imberioBoardCatalogsCleanup;
     }
 
     function onHashChange() {
+        applyBoardRowOrderNow();
         scheduleSync(80);
     }
 
     window.__imberioBoardCatalogsCleanup = cleanup;
     window.addEventListener("hashchange", onHashChange);
     window.addEventListener("keydown", onKeyDownCapture, true);
+    window.addEventListener("imberio:plugins-changed", onPluginsChanged);
+    ensureBoardOrderStyle();
 
     observer = new MutationObserver(() => {
         if (!alive) return;
         const h = (location.hash || "").split("?")[0].toLowerCase();
-        if (h.startsWith("#/settings") || h === "" || h === "#" || h === "#/" || h === "#/board") {
+        if (h === "" || h === "#" || h === "#/" || h === "#/board") {
+            applyBoardRowOrderNow();
+        } else if (h.startsWith("#/settings") || h.startsWith("#/addons")) {
             scheduleSync(60);
         }
     });
-    if (document.body) {
+
+    function startObserver() {
+        if (!alive || !document.body || !observer) return;
+        ensureBoardOrderStyle();
         observer.observe(document.body, { childList: true, subtree: true });
+        void syncInitialOrderFromCloud();
+        applyBoardRowOrderNow();
+        scheduleSync(120);
     }
-    // Sync initial order from live Cinemeta/addons if not yet stored in localStorage
-    if (!getSavedBoardRowOrder().length) {
-        loadDraftState().then(() => {
-            if (draftAddons.length) {
-                saveBoardRowOrderFromDraft();
-                applyBoardRowOrderNow();
-            }
-        }).catch(() => {});
+
+    if (document.body) {
+        startObserver();
+    } else {
+        domReadyHandler = () => {
+            domReadyHandler = null;
+            startObserver();
+        };
+        document.addEventListener("DOMContentLoaded", domReadyHandler, { once: true });
     }
-    scheduleSync(120);
 })();

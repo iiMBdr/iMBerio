@@ -1,11 +1,11 @@
 /**
  * @name StremioSync
- * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
+ * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/StremioSync.plugin.js
- * @version 2.2.0
+ * @version 2.3.8
  * @author LogicalKarma & iiMBdr
  * @default true
- * @changelog Redesigned Watch Party invite notifications with full-bleed movie and series artwork, a smooth self-filling Join button timer, and clean slide-out transitions.
+ * @changelog Added clean plugin unload teardown & panel-close bridge, restored the Friends Now Watching card with smart watch-state polling, fixed duplicate dock IDs, and hardened Nostr relay CLOSE handling & exponential reconnect backoff.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -3455,8 +3455,35 @@
   // plugin.js
   (function() {
     "use strict";
+    const PLUGIN_FILENAME = "StremioSync.plugin.js";
+    if (typeof window.__imberioStremioSyncCleanup === "function") {
+      try { window.__imberioStremioSyncCleanup(); } catch (e) {}
+    }
     if (window.__stremioSync) return;
     window.__stremioSync = true;
+    let alive = true;
+    const _intervals = [];
+    const _observers = [];
+    const _globalListeners = [];
+    const _wrappedProtos = [];
+    const _wrappedShellChannels = [];
+    let gapTrapSetter = null;
+    let syncIdleTimerRef = null;
+    let manageProfilesTimerRef = 0;
+    let settingsSavedUnsub = null;
+    const addInterval = (fn, ms) => {
+      const id = setInterval(() => { if (alive) fn(); }, ms);
+      _intervals.push(id);
+      return id;
+    };
+    const trackObserver = (obs) => {
+      _observers.push(obs);
+      return obs;
+    };
+    const onGlobal = (target, type, fn, opts) => {
+      target.addEventListener(type, fn, opts);
+      _globalListeners.push([target, type, fn, opts]);
+    };
     const STORE_KEY = "stremiosync:v1";
     const PROTO = 5;
     const DEFAULT_DELAY = 60;
@@ -5512,7 +5539,7 @@
           h.fatal(msg);
         }
         const clockOff = (s, way) => "Your clock is " + Math.max(1, Math.round(s / 60)) + " minutes " + way + " the host's. Set it to update automatically, then join again.";
-        function close() {
+        function close(immediate) {
           if (closed) return;
           closed = true;
           clearInterval(timer);
@@ -5523,7 +5550,11 @@
             } else publish({ k: "c", m: { t: "bye" } });
           }
           const p = pl;
-          setTimeout(() => p && p.close(), 1500);
+          if (immediate) {
+            if (p) p.close();
+          } else {
+            setTimeout(() => p && p.close(), 1500);
+          }
         }
         const timer = setInterval(tick2, T.tick);
         (async () => {
@@ -5679,15 +5710,16 @@
       retries = 0;
       scheduleReconnect();
     }
-    setInterval(() => {
+    addInterval(() => {
       if (ws && ws.readyState === 1 && S.conn === "connected" && Clock.mono() - lastFromServer > 3e3) reconnectNow("nothing from the server for 3 s");
     }, 500);
     function onNetworkChange() {
+      if (!alive) return;
       if (nl && nl.kick) nl.kick();
       if (ws) reconnectNow("the network changed");
     }
-    window.addEventListener("online", onNetworkChange);
-    function closeLinks() {
+    onGlobal(window, "online", onNetworkChange);
+    function closeLinks(immediate) {
       clearInterval(burstT);
       clearTimeout(retryT);
       if (ws) {
@@ -5701,7 +5733,7 @@
       if (nl) {
         const l = nl;
         nl = null;
-        l.close();
+        l.close(immediate);
       }
     }
     function startSession(sess) {
@@ -5717,6 +5749,7 @@
       S.conn = "connecting";
       S.connMsg = "";
       retries = 0;
+      if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
       connect();
       render();
       setTimeout(render, BUSY_AFTER + 20);
@@ -5878,11 +5911,15 @@
       render();
     }
     function leave(silent) {
+      const leavingCode = roomCode();
       const snap = nl && S.session && S.session.code ? nl.snapshot() : null;
       if (snap && snap.rememberHost) {
         snap.savedAt = Date.now();
         keepHosted(S.session.code, snap);
         if (silent) save();
+      }
+      if (leavingCode && typeof Friends === "object" && Friends && typeof Friends.expireOutgoingInvitesForRoom === "function") {
+        Friends.expireOutgoingInvitesForRoom(leavingCode, silent ? "Host opened another lobby" : "Lobby closed");
       }
       if (!silent) {
         settings.active = null;
@@ -5906,6 +5943,7 @@
       S.rtt = -1;
       closeLinks();
       sentKey = null;
+      if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
       if (!silent) render();
     }
     function send(m) {
@@ -6114,7 +6152,16 @@
         this._seekAt = 0;
         this._seekSeen = false;
         this._seekTo = null;
-        ipc.addEventListener("message", (evt) => this._onMessage(evt && evt.data));
+        this._ipc = ipc;
+        this._boundOnMessage = (evt) => { if (alive) this._onMessage(evt && evt.data); };
+        ipc.addEventListener("message", this._boundOnMessage);
+      }
+      destroy() {
+        try {
+          if (this._ipc && this._boundOnMessage) this._ipc.removeEventListener("message", this._boundOnMessage);
+        } catch (e) {}
+        this._ipc = null;
+        this._boundOnMessage = null;
       }
       _send(action, payload) {
         sendShell(action, payload);
@@ -6429,7 +6476,8 @@
     }
     let pick = null;
     let navs = 0;
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+      if (!alive) return;
       navs++;
       if (pick && pick.played && isPlayer()) pick.played.reached = true;
     });
@@ -6757,7 +6805,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
     }
     let scanning = false;
-    setInterval(() => {
+    addInterval(() => {
       if (scanning || (!inRoom() && !hostBtn && !pick)) return;
       scanning = true;
       scanSources().finally(() => {
@@ -6863,18 +6911,34 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       };
     }
 
+    let watchPollTimer = null;
+    const hasAcceptedFriendsNow = () => Array.isArray(settings.friends) && settings.friends.some((f) => f && f.status === "friend");
+    const shouldPollWatchState = () => alive && isPlayer() && (inRoom() || (settings.shareWatching !== false && hasAcceptedFriendsNow()));
+    const syncWatchPollTimer = () => {
+      const need = shouldPollWatchState();
+      if (need && !watchPollTimer) {
+        watchPollTimer = setInterval(() => { void pollPlayerWatchState(); }, 1500);
+      } else if (!need && watchPollTimer) {
+        clearInterval(watchPollTimer);
+        watchPollTimer = null;
+      }
+    };
     const pollPlayerWatchState = async () => {
-      if (!isPlayer()) {
-        if (!playerTitle && !playerKeyNow) return;
+      if (!alive) return;
+      syncWatchPollTimer();
+      if (!isPlayer() || (!inRoom() && (settings.shareWatching === false || !hasAcceptedFriendsNow()))) {
+        if (!playerTitle && !playerKeyNow && !playerSeriesInfo) return;
         playerTitle = "";
         playerKeyNow = "";
         playerSeriesInfo = null;
+        lastWatchSig = "";
         if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
           Friends.notifyWatchingChanged();
         }
         return;
       }
       const p = await coreState("player");
+      if (!alive) return;
       playerTitle = p && typeof p.title === "string" ? p.title.replace(/\s+/g, " ").trim() : "";
       playerKeyNow = mediaKey() || "";
       playerSeriesInfo = (p && p.seriesInfo && typeof p.seriesInfo === "object") ? p.seriesInfo : null;
@@ -6887,8 +6951,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         }
       }
     };
-    window.addEventListener("hashchange", () => { void pollPlayerWatchState(); });
-    setInterval(pollPlayerWatchState, 1500);
+    onGlobal(window, "hashchange", () => { syncWatchPollTimer(); void pollPlayerWatchState(); });
+    syncWatchPollTimer();
     const mediaTitle = () => playerTitle.slice(0, 120);
     const NOTICE_VIDEOS = /* @__PURE__ */ new Map();
     for (const [bytes, dur] of [[10125, 30], [15357, 120], [14363, 30], [19935, 120], [11975, 30], [17965, 120], [14816, 30], [20125, 120], [16440, 30], [21982, 120], [17692, 30], [23322, 120], [14302, 30], [19856, 120], [20550, 30], [29947, 120], [13755, 30], [19276, 120], [25028, 30], [31449, 120], [14879, 30], [20308, 120], [22680, 30], [28282, 120], [406089, 8], [429636, 10], [417188, 8], [436829, 10], [406404, 8], [431187, 10], [406636, 8], [430778, 10], [410052, 8], [431405, 10], [409851, 8], [434631, 10], [407336, 8], [431680, 10], [422926, 8], [437552, 10], [417231, 8], [432813, 10], [411630, 8], [429427, 10], [416584, 8], [437210, 10], [420256, 8], [439631, 10], [416056, 8], [432944, 10], [429881, 8], [447519, 10], [425199, 8], [438738, 10], [410511, 8], [435090, 10], [409719, 8], [434002, 10], [414378, 8], [436973, 10], [416002, 8], [431172, 10], [400976, 8], [423363, 10], [416182, 8], [435078, 10], [412188, 8], [429961, 10], [407389, 8], [431785, 10], [137472, 10], [405654, 8], [427005, 10], [414436, 8], [431578, 10], [414298, 8], [431657, 10], [433923, 8], [456547, 10], [415943, 8], [437865, 10], [408922, 8], [432012, 10], [416228, 8], [438974, 10], [413778, 8], [434794, 10], [402648, 8], [426254, 10], [403784, 8], [428818, 10], [434596, 8], [455676, 10], [55838, 10], [415159, 8], [433313, 10], [415250, 8], [432035, 10], [419446, 8], [434857, 10], [409183, 8], [433754, 10], [413419, 8], [431406, 10], [419051, 8], [437162, 10], [411119, 8], [431514, 10], [408125, 8], [431808, 10], [302671, 10], [421667, 8], [436264, 10], [416961, 8], [434055, 10], [416790, 8], [436485, 10], [92557, 30], [126277, 30], [155660, 30], [114476, 30], [120032, 30], [44168, 20], [100260, 30], [75761, 30], [111921, 30], [136997, 30], [103926, 30], [119005, 30], [52477, 20], [71602, 30], [119053, 30], [110583, 30], [72786, 30], [68203, 30], [101310, 30], [66340, 20], [101139, 30], [103694, 30], [61751, 30], [108177, 30], [72563, 30], [52312, 20], [71592, 30], [105436, 30], [154751, 30], [49408, 20], [109148, 30], [99802, 30], [74934, 30], [113779, 30], [87705, 30], [107701, 30], [47684, 20], [81867, 30], [73615, 30], [64080, 30], [98862, 30], [68828, 30], [92203, 30], [63669, 20], [73819, 30], [103398, 30], [11992, 30], [18911, 30], [14766, 30], [18677, 30], [23172, 30], [20404, 30], [22722, 30], [18408, 30], [18847, 30], [17361, 30], [27966, 30], [19987, 30], [1302411, 30], [150996, 30], [46250, 6], [1599648, 30.058], [133138, 30], [32080, 4], [1184727, 30.058], [118743, 30], [56139, 7], [2044281, 30.058], [149660, 30], [2119075, 30], [148959, 30], [2850807, 30.058], [174313, 30], [44614, 5], [1996230, 30.058], [148989, 30], [2952485, 30], [134544, 30], [143452, 30], [36189, 4], [1543594, 30.058], [136909, 30], [1328447, 30], [149707, 30]]) NOTICE_VIDEOS.set(bytes, (NOTICE_VIDEOS.get(bytes) || []).concat(dur));
@@ -6985,6 +7049,10 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         enumerable: rawTime.enumerable,
         get: rawTime.get,
         set(t) {
+          if (!alive) {
+            rawTime.set.call(this, t);
+            return;
+          }
           if (preload(this)) {
           } else if (inPlayerFix) {
             if (this === getVideo()) note("the player moved itself", fmt(rawTime.get.call(this)), "→", fmt(Number(t)), "to get past a stall: not a skip");
@@ -6999,6 +7067,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       if (!proto || typeof proto.poll !== "function" || proto.poll.__stremiosync) return false;
       const poll = proto.poll;
       const wrapped = function() {
+        if (!alive) return poll.apply(this, arguments);
         inPlayerFix++;
         try {
           return poll.apply(this, arguments);
@@ -7008,14 +7077,13 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       };
       wrapped.__stremiosync = true;
       proto.poll = wrapped;
+      _wrappedProtos.push([proto, "poll", poll, wrapped]);
       return true;
     }
     (function armGapTrap() {
       const P = Object.prototype;
       if (Object.getOwnPropertyDescriptor(P, "gapController")) return;
-      Object.defineProperty(P, "gapController", { configurable: true, enumerable: false, get() {
-        return void 0;
-      }, set(first) {
+      gapTrapSetter = function(first) {
         let cur = first;
         Object.defineProperty(this, "gapController", {
           configurable: true,
@@ -7025,11 +7093,14 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           },
           set(x) {
             cur = x;
-            if (wrapGapController(x)) delete P.gapController;
+            if (alive && wrapGapController(x)) delete P.gapController;
           }
         });
-        if (wrapGapController(first)) delete P.gapController;
-      } });
+        if (alive && wrapGapController(first)) delete P.gapController;
+      };
+      Object.defineProperty(P, "gapController", { configurable: true, enumerable: false, get() {
+        return void 0;
+      }, set: gapTrapSetter });
     })();
     let ourShellMessage = false;
     function noteShellOut(data) {
@@ -7173,6 +7244,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       ctl = obj;
       ctlDispatch = fn;
       const wrapped = function(action, options) {
+        if (!alive) return fn.call(this, action, options);
         return gateCommand(this, action, options, fn);
       };
       wrapped.__stremiosyncOrig = fn;
@@ -7232,7 +7304,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         adoptController(c, c.dispatch);
       }
     }
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+      if (!alive) return;
       ctl = null;
       ctlDispatch = null;
       if (!isPlayer()) {
@@ -7243,7 +7316,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       if (c && c.dispatch && c.dispatch.__stremiosyncOrig) adoptController(c, c.dispatch);
       armControllerTrap();
     });
-    if (isPlayer()) setTimeout(syncController, 0);
+    if (isPlayer()) setTimeout(() => { if (alive) syncController(); }, 0);
     function stremioCommand(propName, propValue) {
       if (!ctlActive() || !ctlDispatch) return false;
       ourCommand = true;
@@ -7434,10 +7507,12 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
     }
     function wrapShellChannel() {
+      if (!alive) return;
       [[window.ipc, "postMessage"], [window.qt && window.qt.webChannelTransport, "send"], [window.chrome && window.chrome.webview, "postMessage"]].forEach(([obj, name]) => {
         if (!obj || typeof obj[name] !== "function" || obj[name].__stremiosync) return;
         const orig = obj[name];
         const wrapped = function(data) {
+          if (!alive) return orig.call(this, data);
           if (!ourShellMessage) noteShellOut(data);
           const out = ourShellMessage ? data : rewriteShellMessage(data);
           if (out === null) return void 0;
@@ -7446,13 +7521,14 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         wrapped.__stremiosync = true;
         try {
           obj[name] = wrapped;
+          _wrappedShellChannels.push([obj, name, orig, wrapped]);
         } catch (e) {
         }
       });
     }
     wrapShellChannel();
-    window.addEventListener("hashchange", wrapShellChannel);
-    setInterval(() => {
+    onGlobal(window, "hashchange", wrapShellChannel);
+    addInterval(() => {
       if (isPlayer() || inRoom()) wrapShellChannel();
     }, 15e3);
     let lastSeekFix = 0, last = null;
@@ -7582,7 +7658,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
         return hideCover("add-ons too slow");
       }
     }
-    window.addEventListener("keydown", (e) => {
+    onGlobal(window, "keydown", (e) => {
+      if (!alive) return;
       if (cover && e.key === "Escape" && e.isTrusted) {
         e.stopImmediatePropagation();
         e.preventDefault();
@@ -7631,7 +7708,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       setTimeout(wait, 100);
     }
     let bootKey = null, opened = { key: null, at: 0 };
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
       bootKey = null;
     });
     function currentVisit() {
@@ -7777,8 +7854,8 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       const kick = () => setTimeout(tick, 0);
       ["play", "pause", "seeked"].forEach((e) => v.addEventListener(e, kick));
     }
-    new MutationObserver((records) => {
-      if (!isPlayer()) return;
+    trackObserver(new MutationObserver((records) => {
+      if (!alive || !isPlayer()) return;
       for (const r of records) for (const n of r.addedNodes) {
         const vids = n.nodeName === "VIDEO" ? [n] : n.querySelectorAll ? n.querySelectorAll("video") : [];
         for (const v of vids) {
@@ -7792,11 +7869,11 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
           }
           holdPaused(v);
           setTimeout(() => {
-            if (v.isConnected && v.id !== "stremio-shell-bridge-video") hook(v);
+            if (alive && v.isConnected && v.id !== "stremio-shell-bridge-video") hook(v);
           }, 0);
         }
       }
-    }).observe(document.documentElement, { childList: true, subtree: true });
+    })).observe(document.documentElement, { childList: true, subtree: true });
     function applyPlay(v, shouldPause) {
       pending.paused = !!shouldPause;
       pending.pausedAt = Date.now();
@@ -8516,7 +8593,7 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
       render();
     }
-    setInterval(checkDrop, 1e3);
+    addInterval(checkDrop, 1e3);
     function awayInfo() {
       if (!S.session) return null;
       if (viaNostr()) return nostrAway && { ...nostrAway, locked: !nostrAway.dropped };
@@ -8892,10 +8969,12 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     let tickTimer = null;
     function scheduleNextTick() {
       if (tickTimer) clearTimeout(tickTimer);
+      if (!alive) return;
       const active = inRoom() || !!S.session || isPlayer() || !!pick || !!opening || !!following;
       const delay = active ? 250 : 2500;
       tickTimer = setTimeout(() => {
         tickTimer = null;
+        if (!alive) return;
         if (!document.hidden || inRoom() || !!S.session || isPlayer()) {
           tick();
         }
@@ -8904,9 +8983,11 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
     }
     scheduleNextTick();
     const pageName = () => location.hash.split("?")[0].split("/")[1] || "home";
-    window.addEventListener("hashchange", () => {
+    onGlobal(window, "hashchange", () => {
+      if (!alive) return;
       note("page:", pageName(), mediaKey() || "");
       setTimeout(() => {
+        if (!alive) return;
         tick();
         scheduleNextTick();
       }, 50);
@@ -9103,7 +9184,7 @@ ${SERVERS_CSS}
 .fr-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
 .fr-row{display:flex;flex-direction:column;gap:8px;padding:8px 10px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid var(--ss-line)}
 .fr-row-top{display:flex;align-items:center;gap:10px;width:100%}
-.fr-watch-card{display:flex;align-items:center;gap:9px;width:100%;padding:6px 8px;border-radius:calc(var(--ss-radius) - 2px);background:rgba(123,91,245,.1);border:1px solid rgba(123,91,245,.28);color:inherit;text-align:left;cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s,transform .12s}
+.fr-watch-card{display:flex;align-items:center;gap:9px;width:100%;box-sizing:border-box;margin-top:2px;padding:6px 8px;border-radius:calc(var(--ss-radius) - 2px);background:rgba(123,91,245,.1);border:1px solid rgba(123,91,245,.28);color:inherit;text-align:left;cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s,transform .12s}
 .fr-watch-card:hover{background:rgba(123,91,245,.18);border-color:rgba(167,139,250,.55)}
 .fr-watch-card.room{background:rgba(34,197,94,.08);border-color:rgba(34,197,94,.28)}
 .fr-watch-card.room:hover{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.52)}
@@ -9277,8 +9358,116 @@ ${SERVERS_CSS}
 .ss-dd-opt{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.84);font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background-color .13s,color .13s;outline:none}
 .ss-dd-opt:hover{background:rgba(255,255,255,.08);color:#fff}
 .ss-dd-opt.on{background:rgba(123,91,245,.26);color:#ede9fe}
+.fr-row.fr-clean .fr-btn.chat-ic{position:relative;width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06);border:1px solid transparent;color:rgba(255,255,255,.72);transition:background-color .15s,color .15s,border-color .15s}
+.fr-row.fr-clean .fr-btn.chat-ic:hover{background:rgba(123,91,245,.24);border-color:rgba(167,139,250,.45);color:#fff;opacity:1}
+.fr-row.fr-clean .fr-btn.chat-ic svg{width:14px;height:14px;display:block;pointer-events:none}
+.fr-chat-dot{position:absolute;top:-1px;right:-1px;width:8px;height:8px;border-radius:50%;background:var(--ss-accent,#7b5bf5);box-shadow:0 0 0 2px var(--ss-modal,#141320)}
+/* 1B Stacked Dual Party Tab */
+.ss-party-card{padding:13px;border-radius:16px;background:linear-gradient(135deg,rgba(123,91,245,.16),rgba(123,91,245,.05));border:1px solid rgba(167,139,250,.28)}
+.ss-party-card-hd{font-size:13px;font-weight:800;color:#fff;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between}
+.ss-party-card .btn{margin-top:12px}
+.ss-party-or{display:flex;align-items:center;gap:10px;margin:14px 0 12px;font-size:10.5px;font-weight:800;letter-spacing:.08em;color:rgba(255,255,255,.36);text-transform:uppercase}
+.ss-party-or::before,.ss-party-or::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.09)}
+.ss-party-join-card{padding:13px;border-radius:16px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08)}
+.ss-party-join-card .btn{margin-top:10px}
+/* 2A Seamless Chat Inbox & Slide-In Thread */
+.ss-chat-empty{padding:24px 12px;text-align:center;color:var(--ss-dim);font-size:12.5px;line-height:1.5}
+.ss-chat-row-time{font-size:10.5px;color:rgba(255,255,255,.42);flex:none;font-variant-numeric:tabular-nums}
+.ss-chat-row-prev{font-size:11.5px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.ss-chat-row-prev.live{color:#86efac;font-weight:600}
+.ss-chat-row-prev.unread{color:#e9e4ff;font-weight:600}
+.ss-chat-unread-dot{width:8px;height:8px;border-radius:50%;background:var(--ss-accent,#7b5bf5);flex:none;box-shadow:0 0 8px rgba(123,91,245,.65)}
+.ss-chat-thread{display:flex;flex-direction:column;height:390px;margin:0 -6px}
+.ss-chat-hd{display:flex;align-items:center;gap:8px;padding:0 6px 10px;border-bottom:1px solid rgba(255,255,255,.08);flex:none}
+.ss-chat-back{width:28px;height:28px;border-radius:50%;border:0;background:rgba(255,255,255,.07);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s}
+.ss-chat-back:hover{background:rgba(255,255,255,.15)}
+.ss-chat-clear{height:28px;min-width:28px;padding:0;border-radius:999px;border:1px solid transparent;background:rgba(255,255,255,.06);color:rgba(255,255,255,.62);display:inline-flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;flex:none;transition:background .14s,color .14s,border-color .14s,padding .14s}
+.ss-chat-clear:hover{background:rgba(248,113,113,.16);color:#fca5a5}
+.ss-chat-clear.armed{padding:0 10px;background:rgba(239,68,68,.22);border-color:rgba(248,113,113,.52);color:#fecaca;font-size:11px;font-weight:700}
+.ss-chat-clear[hidden]{display:none}
+.ss-chat-hd-info{flex:1;min-width:0}
+.ss-chat-hd-name{font-size:13.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-chat-hd-sub{font-size:11px;color:var(--ss-dim)}
+.ss-chat-msgs{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:10px 6px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin}
+.ss-msg-wrap{display:flex;flex-direction:column;max-width:88%}
+.ss-msg-wrap.me{align-self:flex-end;align-items:flex-end}
+.ss-msg-wrap.them{align-self:flex-start;align-items:flex-start}
+.ss-msg-wrap.card-msg{width:100%;max-width:100%}
+.ss-msg-bub{padding:8px 12px;border-radius:16px;font-size:12.5px;line-height:1.4;word-break:break-word;white-space:pre-wrap}
+.ss-msg-wrap.me .ss-msg-bub{background:var(--ss-accent,#7b5bf5);color:#fff;border-bottom-right-radius:5px}
+.ss-msg-wrap.them .ss-msg-bub{background:rgba(255,255,255,.08);color:var(--ss-fg);border-bottom-left-radius:5px}
+.ss-msg-ts{font-size:10px;color:rgba(255,255,255,.38);margin-top:3px;padding:0 4px}
+/* 3B Cinematic Banner Movie/Show Embed Card */
+.ss-media-card{position:relative;width:100%;border-radius:16px;overflow:hidden;border:1px solid rgba(196,181,253,.28);background:#151226;cursor:pointer;text-align:left;padding:0;color:#fff;font-family:inherit;display:block;transition:transform .14s ease,border-color .16s ease,box-shadow .16s ease}
+.ss-media-card:hover{transform:translateY(-1px);border-color:rgba(196,181,253,.62);box-shadow:0 10px 26px rgba(0,0,0,.48)}
+.ss-media-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.42;filter:blur(1.5px) saturate(1.2);transform:scale(1.06);pointer-events:none}
+.ss-media-scrim{position:absolute;inset:0;background:linear-gradient(135deg,rgba(16,13,32,.92) 0%,rgba(28,20,58,.72) 55%,rgba(16,13,32,.88) 100%);pointer-events:none}
+.ss-media-body{position:relative;z-index:2;padding:11px;display:flex;flex-direction:column;gap:9px}
+.ss-media-top{display:flex;align-items:center;gap:10px;min-width:0}
+.ss-media-poster{width:40px;height:58px;border-radius:7px;object-fit:cover;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);flex:none}
+.ss-media-meta{flex:1;min-width:0}
+.ss-media-title{font-size:13.5px;font-weight:800;color:#fff;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-media-sub{font-size:11px;color:rgba(255,255,255,.76);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-media-open{width:100%;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,.15);backdrop-filter:blur(8px);text-align:center;font-size:11.5px;font-weight:700;color:#fff;transition:background .15s}
+.ss-media-card:hover .ss-media-open{background:var(--ss-accent,#7b5bf5)}
+/* 4A In-Chat Invite Card (reuses .fr-inv3a + dimmed expired state) */
+.ss-chat-inv{width:100%;border-radius:18px;overflow:hidden;background:#100d20;border:1px solid rgba(196,181,253,.26);box-shadow:0 10px 26px rgba(0,0,0,.48)}
+.ss-chat-inv .fr-inv3a-hero{height:126px}
+.ss-chat-inv .fr-inv3a-title{font-size:16.5px}
+.ss-chat-inv .fr-inv3a-acts{padding:8px 12px 12px}
+.ss-chat-inv .fr-inv3a-join{height:36px;font-size:12.5px}
+.ss-chat-inv .fr-inv3a-close{width:36px;height:36px}
+.ss-chat-inv .fr-inv3a-fill{transform:scaleX(1)}
+.ss-chat-inv.is-expired{opacity:.62;filter:grayscale(.85);border-color:rgba(255,255,255,.1);box-shadow:none}
+.ss-chat-inv.is-expired .fr-inv3a-hero{height:106px}
+.ss-chat-inv-expired-btn{width:100%;height:34px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.06);color:rgba(255,255,255,.48);font-size:11.5px;font-weight:700;display:grid;place-items:center}
+/* Chat Composer + Paste-to-Embed Bar */
+.ss-chat-paste-bar{margin:6px 6px 0;padding:7px 9px;border-radius:12px;background:rgba(123,91,245,.16);border:1px solid rgba(167,139,250,.38);display:flex;align-items:center;gap:8px;flex:none}
+.ss-chat-paste-thumb{width:28px;height:40px;border-radius:5px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
+.ss-chat-paste-info{flex:1;min-width:0}
+.ss-chat-paste-kicker{font-size:9.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#c4b5fd}
+.ss-chat-paste-title{font-size:12px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-chat-paste-x{width:22px;height:22px;border-radius:50%;border:0;background:rgba(255,255,255,.1);color:#fff;font-size:11px;cursor:pointer;flex:none;display:grid;place-items:center}
+.ss-chat-compose{display:flex;align-items:center;gap:6px;padding:8px 6px 2px;border-top:1px solid rgba(255,255,255,.08);flex:none}
+.ss-chat-compose input{flex:1;min-width:0;height:36px;padding:0 13px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);font-size:12.5px}
+.ss-chat-compose input:focus{border-color:var(--ss-accent)}
+.ss-chat-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--ss-accent,#7b5bf5);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:filter .14s}
+.ss-chat-send:hover{filter:brightness(1.14)}
+/* Incoming DM Notification Popup (with smooth timeout bar, hover-pause, clean slide-out) */
+.fr-pop.fr-dm-pop{position:relative;overflow:hidden;padding:13px 14px 15px;border-radius:20px;background:color-mix(in srgb,#131024 94%,transparent);border:1px solid rgba(196,181,253,.28);box-shadow:0 2px 10px rgba(0,0,0,.45),0 20px 48px rgba(0,0,0,.76),inset 0 1px 0 rgba(255,255,255,.12);animation:ssEnterSlideRight 360ms cubic-bezier(.16,1,.3,1) forwards}
+.fr-pop.fr-dm-pop.is-exiting{pointer-events:none;animation:ssExitSlideOut 320ms cubic-bezier(.4,0,.2,1) forwards}
+.fr-dm-hd{display:flex;align-items:center;gap:10px;min-width:0}
+.fr-dm-open-hit{display:block;width:100%;padding:0;border:0;background:none;color:inherit;text-align:left;cursor:pointer;font-family:inherit;outline:none}
+.fr-dm-open-hit:hover .fr-dm-name{color:#c4b5fd}
+.fr-dm-meta{flex:1;min-width:0}
+.fr-dm-top{display:flex;align-items:center;gap:6px;min-width:0}
+.fr-dm-name{font-size:13px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .14s}
+.fr-dm-tag{font-size:10px;font-weight:700;padding:1.5px 7px;border-radius:999px;background:rgba(123,91,245,.26);color:#d8ccff;flex:none}
+.fr-dm-msgs{display:flex;flex-direction:column;gap:2px;margin-top:3px}
+.fr-dm-text{font-size:12.5px;color:rgba(255,255,255,.9);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.fr-dm-text.older{font-size:12px;color:rgba(255,255,255,.52);-webkit-line-clamp:1}
+.fr-dm-media{margin-top:8px;padding:7px 9px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(196,181,253,.22);display:flex;align-items:center;gap:9px;min-width:0}
+.fr-dm-poster{width:30px;height:44px;border-radius:5px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
+.fr-dm-mtitle{font-size:12.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-dm-msub{font-size:11px;color:rgba(255,255,255,.62);margin-top:1px}
+.fr-dm-acts{display:flex;align-items:center;gap:6px;margin-top:10px}
+.fr-dm-input{flex:1;min-width:0;height:32px;padding:0 12px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.07);color:#fff;font-size:12px;outline:none;transition:border-color .15s,background .15s}
+.fr-dm-input::placeholder{color:rgba(255,255,255,.45)}
+.fr-dm-input:focus{border-color:#a78bfa;background:rgba(255,255,255,.1)}
+.fr-dm-send{width:32px;height:32px;border-radius:999px;border:0;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;transition:filter .14s,transform .12s}
+.fr-dm-send:hover{filter:brightness(1.14);transform:translateY(-1px)}
+@keyframes frDmBubIn{from{opacity:0;transform:translateY(6px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
+.fr-dm-acts.is-sent{justify-content:flex-end;margin-top:9px}
+.fr-dm-sent-bub{max-width:88%;padding:5.5px 11px;border-radius:14px 14px 4px 14px;background:linear-gradient(135deg,#6347f5,#8b6cf8);color:#fff;font-size:12px;font-weight:500;line-height:1.35;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 14px rgba(99,71,245,.36);animation:frDmBubIn .2s cubic-bezier(.22,1,.36,1)}
+.fr-dm-sent-bub span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fr-dm-sent-bub svg{flex:none;opacity:.88}
+.fr-dm-x{width:32px;height:32px;border-radius:999px;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.07);color:rgba(255,255,255,.75);display:grid;place-items:center;cursor:pointer;flex:none;transition:background .14s,color .14s}
+.fr-dm-x:hover{background:rgba(255,255,255,.16);color:#fff}
+.fr-dm-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.08)}
+.fr-dm-bar i{display:block;width:100%;height:100%;background:linear-gradient(90deg,#7b5bf5,#c4b5fd);transform-origin:left center;transform:scaleX(1);will-change:transform}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
+    let chatForceScrollBottom = false, chatAutoFocusPending = false, chatClearConfirmPub = "", chatClearConfirmTimer = 0;
     const Friends = (function() {
       const KIND = 20692;
       const DIR_KIND = 30078;
@@ -9318,6 +9507,573 @@ ${SERVERS_CSS}
       const lastStoredCalPushAt = new Map(); // pub -> ms
       let storedCalPushTimer = null;
       let storedCalInFlight = false;
+
+      // ---- E2E Friend Chat, 3B Movie/Show Embeds & 4A Expiring Chat Invites ----
+      const CHAT_STORAGE_KEY = "stremiosync_chat_v1";
+      const MAX_CHAT_PER_FRIEND = 80;
+      const CHAT_POPUP_TTL_MS = 6500;
+      const incomingChatPopups = new Map(); // pub -> { pub, msgId, name, username, avatar, text, media, at }
+      let activeChatPub = "";
+      let pendingChatEmbed = null; // { type, id, imdb, title, year, rating, poster, backdrop }
+      let chatDraftText = "";
+      const sentRoomInvites = new Map(); // roomCode -> Set<pub>
+      const mediaMetaCache = new Map(); // "type:id" -> resolved meta
+      let chatStore = (() => {
+        try {
+          const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && typeof parsed === "object" && parsed.threads && typeof parsed.threads === "object") {
+            return {
+              threads: parsed.threads,
+              unread: parsed.unread && typeof parsed.unread === "object" ? parsed.unread : {},
+              clearedAt: parsed.clearedAt && typeof parsed.clearedAt === "object" ? parsed.clearedAt : {}
+            };
+          }
+        } catch {}
+        return { threads: {}, unread: {}, clearedAt: {} };
+      })();
+
+      function saveChatStore() {
+        try {
+          localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatStore));
+        } catch {}
+      }
+
+      function getThread(pub) {
+        if (!pub) return [];
+        if (!Array.isArray(chatStore.threads[pub])) chatStore.threads[pub] = [];
+        return chatStore.threads[pub];
+      }
+
+      function appendChatMsg(pub, msgObj, isIncoming, isStored) {
+        if (!pub || !msgObj || !msgObj.id) return false;
+        const clearedTs = Number(chatStore.clearedAt && chatStore.clearedAt[pub]) || 0;
+        if (clearedTs && msgObj.ts && (isStored || (isIncoming && Date.now() - Number(msgObj.ts) > 3e4)) && Number(msgObj.ts) <= clearedTs) {
+          return false;
+        }
+        const list = getThread(pub);
+        if (list.some((m) => m && m.id === msgObj.id)) return false;
+        list.push(msgObj);
+        list.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        if (list.length > MAX_CHAT_PER_FRIEND) {
+          list.splice(0, list.length - MAX_CHAT_PER_FRIEND);
+        }
+        if (isIncoming) {
+          const viewingThisThread = S.open && settings.tab === "chat" && activeChatPub === pub;
+          if (!viewingThisThread) {
+            chatStore.unread[pub] = (Number(chatStore.unread[pub]) || 0) + 1;
+          }
+        }
+        saveChatStore();
+        return true;
+      }
+
+      function markChatRead(pub) {
+        if (!pub) return;
+        if (chatStore.unread[pub]) {
+          delete chatStore.unread[pub];
+          saveChatStore();
+        }
+      }
+
+      function unreadChatFor(pub) {
+        return Number(chatStore.unread[pub]) || 0;
+      }
+
+      function unreadChatCount() {
+        let sum = 0;
+        for (const pub of Object.keys(chatStore.unread)) {
+          if (settings.friends.some((f) => f.pub === pub && f.status === "friend")) {
+            sum += Number(chatStore.unread[pub]) || 0;
+          }
+        }
+        return sum;
+      }
+
+      function formatRelTime(ts) {
+        const diff = Math.max(0, Date.now() - (Number(ts) || 0));
+        if (diff < 60e3) return "now";
+        if (diff < 3600e3) return Math.floor(diff / 60e3) + "m";
+        if (diff < 86400e3) return Math.floor(diff / 3600e3) + "h";
+        return Math.floor(diff / 86400e3) + "d";
+      }
+
+      function parseStreamUrlForChat(rawText) {
+        const s = String(rawText || "").trim();
+        if (!s) return null;
+        const urlMatch = s.match(/(?:https?:\/\/\S+|magnet:\?\S+)/i);
+        if (!urlMatch) return null;
+        const matchedUrl = urlMatch[0];
+        let rawName = "";
+        let isStreamLike = false;
+
+        if (/^magnet:\?/i.test(matchedUrl)) {
+          isStreamLike = true;
+          const dnMatch = matchedUrl.match(/[?&]dn=([^&]+)/i);
+          if (dnMatch) {
+            try { rawName = decodeURIComponent(dnMatch[1].replace(/\+/g, " ")); } catch { rawName = dnMatch[1]; }
+          }
+        } else {
+          let u;
+          try { u = new URL(matchedUrl); } catch { return null; }
+          const host = (u.hostname || "").toLowerCase();
+          const pathname = u.pathname || "";
+          const segments = pathname.split("/").filter(Boolean);
+          const lastSegRaw = segments.length ? segments[segments.length - 1] : "";
+          let lastSeg = lastSegRaw;
+          try { lastSeg = decodeURIComponent(lastSegRaw.replace(/\+/g, " ")); } catch {}
+          const hasVideoExt = /\.(mkv|mp4|avi|m4v|mov|webm|ts|m2ts)$/i.test(lastSeg);
+          const isAddonOrDebrid = /(?:torrentio|strem\.fun|mediafusion|comet|jackettio|debridio|stremthru|elfhosted|real-debrid|alldebrid|premiumize|torbox|rdeb\.io|debrid)/i.test(host) ||
+            /\/(?:resolve|playback|stream|download)\//i.test(pathname) ||
+            /^(?:127\.0\.0\.1|localhost)$/i.test(host);
+          if (!hasVideoExt && !isAddonOrDebrid) return null;
+          isStreamLike = true;
+          rawName = lastSeg.replace(/\.(mkv|mp4|avi|m4v|mov|webm|ts|m2ts)$/i, "");
+        }
+
+        if (!isStreamLike) return null;
+
+        let cleaned = String(rawName || "")
+          .replace(/^\[[^\]]+\]\s*/, "")
+          .replace(/^\([^)]+\)\s*/, "")
+          .trim();
+
+        let type = "movie";
+        let year = "";
+        let season = 0;
+        let episode = 0;
+        let cutIdx = cleaned.length;
+
+        const seMatch = cleaned.match(/(?:^|[._\s-])S(\d{1,2})[._\s-]*E(\d{1,3})\b/i) ||
+          cleaned.match(/(?:^|[._\s-])(\d{1,2})x(\d{1,3})\b/i);
+        if (seMatch) {
+          season = parseInt(seMatch[1], 10) || 0;
+          episode = parseInt(seMatch[2], 10) || 0;
+        }
+        const qMatch = cleaned.match(/(?:^|[._\s-(\[])(2160p|1080p|720p|480p|4K)(?:[._\s-)\]]|$)/i);
+        const streamQuality = qMatch ? qMatch[1].toUpperCase().replace("P", "p") : "";
+
+        const epMatch = cleaned.match(/(?:^|[._\s-])(?:S\d{1,2}[._\s-]*E\d{1,3}|Season[._\s-]+\d{1,2}|\d{1,2}x\d{1,3}|(?:Episode|Ep)[._\s-]+\d{1,4}|S\d{1,2}(?=[._\s-]+(?:Complete|Pack|2160p|1080p|720p|480p|WEB|BluRay|HDTV)))/i);
+        if (epMatch && typeof epMatch.index === "number" && epMatch.index > 0) {
+          type = "series";
+          cutIdx = Math.min(cutIdx, epMatch.index);
+        }
+
+        const techRe = /(?:^|[._\s-(\[])(2160p|1080p|720p|480p|4K|UHD|HDR\d*|SDR|DV|DoVi|WEB[._-]?DL|WEBRip|Blu[._-]?Ray|BDRip|BRRip|REMUX|HDTV|DVDRip|HDCAM|CAM|TS|TELESYNC|DCP|x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|AAC|AC3|EAC3|DDP|DTS|TrueHD|Atmos|FLAC|10bit|NF|AMZN|ATVP|DSNP|HMAX|PROPER|REPACK|EXTENDED|UNRATED|IMAX|MULTI|DUAL)(?:[._\s-)\]]|$)/i;
+        const techMatch = cleaned.slice(0, cutIdx).match(techRe);
+        if (techMatch && typeof techMatch.index === "number" && techMatch.index > 0) {
+          cutIdx = Math.min(cutIdx, techMatch.index);
+        }
+
+        let head = cleaned.slice(0, cutIdx);
+        const yearMatches = Array.from(head.matchAll(/(?:^|[._\s(\[-])(19\d{2}|20[0-3]\d)(?:[._\s)\]-]|$)/g));
+        if (yearMatches.length) {
+          const picked = yearMatches[yearMatches.length - 1];
+          const yIdx = typeof picked.index === "number" ? picked.index : -1;
+          if (yIdx > 0) {
+            year = picked[1];
+            head = head.slice(0, yIdx);
+          }
+        }
+
+        const query = head
+          .replace(/\[[^\]]*\]/g, " ")
+          .replace(/[._]+/g, " ")
+          .replace(/[\s-]+$/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        const safeStreamUrl = /^(?:https?:\/\/|magnet:\?)/i.test(matchedUrl) ? matchedUrl.slice(0, 1500) : "";
+        const isGeneric = !query || query.length < 2 || /^(?:video|stream|file|movie|episode|index|playlist|master|null|\d+)$/i.test(query);
+        if (isGeneric) {
+          const curHash = String(window.location && window.location.hash || "");
+          const curDetail = curHash.match(/^#\/detail\/(movie|series)\/([^/?#]+)/i);
+          if (curDetail) {
+            const dtype = curDetail[1].toLowerCase();
+            const did = decodeURIComponent(curDetail[2]);
+            const dimdbMatch = did.match(/(tt\d{6,10})/i);
+            const dimdb = dimdbMatch ? dimdbMatch[1].toLowerCase() : "";
+            return {
+              type: dtype,
+              id: did,
+              imdb: dimdb,
+              title: dimdb || did,
+              year: "",
+              rating: "",
+              poster: dimdb ? "https://images.metahub.space/poster/small/" + dimdb + "/img" : "",
+              backdrop: dimdb ? "https://images.metahub.space/background/large/" + dimdb + "/img" : "",
+              streamUrl: safeStreamUrl,
+              streamQuality,
+              season,
+              episode,
+              _matchedUrl: matchedUrl,
+              _isStreamUrl: true
+            };
+          }
+          if (safeStreamUrl && (/\.(mkv|mp4|avi|m4v|mov|webm|ts|m2ts)(?:[?#]|$)/i.test(safeStreamUrl) || /^magnet:\?/i.test(safeStreamUrl))) {
+            return {
+              type: "movie",
+              id: "",
+              imdb: "",
+              title: rawName || "Direct Stream",
+              year: "",
+              rating: "",
+              poster: "",
+              backdrop: "",
+              streamUrl: safeStreamUrl,
+              streamQuality,
+              season,
+              episode,
+              _matchedUrl: matchedUrl,
+              _isStreamUrl: true
+            };
+          }
+          return null;
+        }
+
+        return {
+          type,
+          id: "",
+          imdb: "",
+          title: query,
+          year,
+          rating: "",
+          poster: "",
+          backdrop: "",
+          searchQuery: query,
+          searchYear: year,
+          streamUrl: safeStreamUrl,
+          streamQuality,
+          season,
+          episode,
+          _matchedUrl: matchedUrl,
+          _isStreamUrl: true
+        };
+      }
+
+      function parseMediaUrlForChat(rawText) {
+        const s = String(rawText || "").trim();
+        if (!s) return null;
+        // Stremio detail URL or deep link: web.stremio.com/#/detail/movie/tt1234567 or stremio:///detail/series/tt1234567
+        const mStremio = s.match(/(?:stremio:\/\/\/|#\/)detail\/(movie|series)\/([^/?#\s]+)/i);
+        if (mStremio) {
+          const type = mStremio[1].toLowerCase();
+          const id = decodeURIComponent(mStremio[2]);
+          const imdbMatch = id.match(/(tt\d{6,10})/i);
+          const imdb = imdbMatch ? imdbMatch[1].toLowerCase() : "";
+          return {
+            type,
+            id,
+            imdb,
+            title: imdb || id,
+            year: "",
+            rating: "",
+            poster: imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : "",
+            backdrop: imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : ""
+          };
+        }
+        // IMDb URL or bare tt1234567
+        const mImdb = s.match(/(?:imdb\.com\/title\/|\b)(tt\d{6,10})\b/i);
+        if (mImdb) {
+          const imdb = mImdb[1].toLowerCase();
+          return {
+            type: "movie",
+            id: imdb,
+            imdb,
+            title: imdb,
+            year: "",
+            rating: "",
+            poster: "https://images.metahub.space/poster/small/" + imdb + "/img",
+            backdrop: "https://images.metahub.space/background/large/" + imdb + "/img"
+          };
+        }
+        // TMDb URL: themoviedb.org/(movie|tv)/12345-slug
+        const mTmdb = s.match(/themoviedb\.org\/(movie|tv)\/(\d+)(?:-([a-z0-9-]+))?/i);
+        if (mTmdb) {
+          const type = mTmdb[1].toLowerCase() === "tv" ? "series" : "movie";
+          const slug = (mTmdb[3] || "").replace(/-/g, " ").trim();
+          return { type, id: "tmdb:" + mTmdb[2], imdb: "", title: slug || (type === "series" ? "TV Series" : "Movie"), year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
+        }
+        // Trakt or Letterboxd URL
+        const mTrakt = s.match(/trakt\.tv\/(movies|shows)\/([a-z0-9-]+)/i);
+        if (mTrakt) {
+          const type = mTrakt[1].toLowerCase() === "shows" ? "series" : "movie";
+          const slug = mTrakt[2].replace(/-\d{4}$/, "").replace(/-/g, " ").trim();
+          return { type, id: "", imdb: "", title: slug || "Title", year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
+        }
+        const mLb = s.match(/letterboxd\.com\/film\/([a-z0-9-]+)/i);
+        if (mLb) {
+          const slug = mLb[1].replace(/-/g, " ").trim();
+          return { type: "movie", id: "", imdb: "", title: slug || "Movie", year: "", rating: "", poster: "", backdrop: "", searchQuery: slug };
+        }
+        // Copied streaming / debrid / addon resolve / magnet URLs
+        const mStream = parseStreamUrlForChat(s);
+        if (mStream) return mStream;
+        return null;
+      }
+
+      function pickBestCinemetaMatch(metas, query, targetYear) {
+        if (!Array.isArray(metas) || !metas.length) return null;
+        const norm = (str) => String(str || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const qNorm = norm(query);
+        let best = null;
+        let bestScore = -1;
+        for (let i = 0; i < Math.min(metas.length, 12); i++) {
+          const item = metas[i];
+          if (!item || !item.id || !item.name) continue;
+          let score = Math.max(0, 12 - i);
+          const nNorm = norm(item.name);
+          if (nNorm === qNorm) score += 120;
+          else if (nNorm.startsWith(qNorm) || qNorm.startsWith(nNorm)) score += 65;
+          else if (nNorm.includes(qNorm)) score += 35;
+          if (targetYear) {
+            const rel = String(item.releaseInfo || item.year || "");
+            if (rel.includes(String(targetYear))) score += 55;
+          }
+          if (/^tt\d+$/i.test(item.id)) score += 15;
+          if (score > bestScore) {
+            bestScore = score;
+            best = { item, score };
+          }
+        }
+        return best;
+      }
+
+      async function hydrateMediaMeta(media) {
+        if (!media || typeof media !== "object") return media;
+        const key = (media.type || "movie") + ":" + (media.imdb || media.id || media.searchQuery || media.title || "") + ":" + (media.searchYear || "");
+        const cached = mediaMetaCache.get(key);
+        if (cached) {
+          Object.assign(media, cached);
+          return media;
+        }
+        try {
+          if (media.imdb && /^tt\d{6,10}$/i.test(media.imdb)) {
+            const order = media.type === "series" ? ["series", "movie"] : ["movie", "series"];
+            for (const kind of order) {
+              const r = await fetch("https://v3-cinemeta.strem.io/meta/" + kind + "/" + encodeURIComponent(media.imdb) + ".json");
+              if (!r.ok) continue;
+              const j = await r.json();
+              const m = j && j.meta;
+              if (m && m.name) {
+                const resolved = {
+                  type: kind,
+                  id: media.imdb,
+                  imdb: media.imdb,
+                  title: String(m.name).slice(0, 100),
+                  year: String(m.releaseInfo || m.year || "").slice(0, 16),
+                  rating: m.imdbRating ? String(m.imdbRating).slice(0, 6) : "",
+                  poster: (typeof m.poster === "string" && /^https:\/\//i.test(m.poster)) ? m.poster : "https://images.metahub.space/poster/small/" + media.imdb + "/img",
+                  backdrop: (typeof m.background === "string" && /^https:\/\//i.test(m.background)) ? m.background : "https://images.metahub.space/background/large/" + media.imdb + "/img"
+                };
+                mediaMetaCache.set(key, resolved);
+                Object.assign(media, resolved);
+                return media;
+              }
+            }
+          } else if (media.searchQuery) {
+            const order = media.type === "series" ? ["series", "movie"] : ["movie", "series"];
+            let winning = null;
+            for (const kind of order) {
+              const r = await fetch("https://v3-cinemeta.strem.io/catalog/" + kind + "/top/search=" + encodeURIComponent(media.searchQuery) + ".json");
+              if (!r.ok) continue;
+              const j = await r.json();
+              const cand = pickBestCinemetaMatch(j && j.metas, media.searchQuery, media.searchYear || media.year);
+              if (cand && (!winning || cand.score > winning.score)) {
+                winning = { kind, item: cand.item, score: cand.score };
+              }
+              if (winning && winning.score >= 130) break;
+            }
+            if (winning && winning.item && winning.item.id) {
+              const first = winning.item;
+              const kind = winning.kind;
+              const imdb = /^tt\d+$/i.test(first.id) ? first.id : "";
+              const resolved = {
+                type: kind,
+                id: first.id,
+                imdb,
+                title: String(first.name || media.title || first.id).slice(0, 100),
+                year: String(first.releaseInfo || first.year || media.searchYear || "").slice(0, 16),
+                rating: first.imdbRating ? String(first.imdbRating).slice(0, 6) : "",
+                poster: (typeof first.poster === "string" && /^https:\/\//i.test(first.poster)) ? first.poster : (imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : ""),
+                backdrop: (typeof first.background === "string" && /^https:\/\//i.test(first.background)) ? first.background : (imdb ? "https://images.metahub.space/background/large/" + imdb + "/img" : "")
+              };
+              mediaMetaCache.set(key, resolved);
+              Object.assign(media, resolved);
+              return media;
+            }
+          }
+        } catch {}
+        return media;
+      }
+
+      function expireInvitesInChat(pub, matchFn, reason) {
+        const list = getThread(pub);
+        let changed = false;
+        for (const m of list) {
+          if (m && m.kind === "invite" && !m.expired && matchFn(m)) {
+            m.expired = true;
+            m.expiredReason = reason || "Lobby ended";
+            changed = true;
+          }
+        }
+        if (changed) {
+          saveChatStore();
+          renderSoon();
+        }
+        return changed;
+      }
+
+      function expireOutgoingInvitesForRoom(code, reason) {
+        if (!code) return;
+        const cleanCode = String(code).trim();
+        const invitedPubs = sentRoomInvites.get(cleanCode);
+        if (invitedPubs) {
+          for (const pub of invitedPubs) {
+            sendDirect(pub, { t: "room_invite_expire", roomCode: cleanCode, reason: reason || "Lobby ended" }, "ss-invexp-" + cleanCode.slice(0, 8));
+            expireInvitesInChat(pub, (m) => m.fromMe && (!m.roomCode || m.roomCode === cleanCode), reason || "Lobby ended");
+          }
+          sentRoomInvites.delete(cleanCode);
+        } else {
+          // Also expire any local outgoing live invite matching this roomCode
+          for (const pub of Object.keys(chatStore.threads)) {
+            expireInvitesInChat(pub, (m) => m.fromMe && m.roomCode === cleanCode, reason || "Lobby ended");
+          }
+        }
+      }
+
+      function sendChatMessage(pub, rawText, explicitMedia) {
+        const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
+        if (!f) return { ok: false, error: "Friend not found" };
+        let text = String(rawText || "").trim();
+        let media = explicitMedia ? Object.assign({}, explicitMedia) : (pendingChatEmbed ? Object.assign({}, pendingChatEmbed) : null);
+        if (!media && text) {
+          const parsed = parseMediaUrlForChat(text);
+          if (parsed) {
+            media = parsed;
+            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^magnet:\?\S+$|^tt\d{6,10}$/i.test(text)) {
+              text = "";
+            } else if (parsed._isStreamUrl && parsed._matchedUrl) {
+              text = text.split(parsed._matchedUrl).join("").replace(/\s+/g, " ").trim();
+            }
+          }
+        }
+        if (media) {
+          delete media._matchedUrl;
+          delete media._isStreamUrl;
+        }
+        if (!text && !media) return { ok: false, error: "Empty message" };
+        const msgId = "dm_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+        const now = Date.now();
+        const entry = {
+          id: msgId,
+          kind: media ? "media" : "text",
+          fromMe: true,
+          text: text.slice(0, 1000),
+          media: media || null,
+          ts: now
+        };
+        appendChatMsg(pub, entry, false);
+        pendingChatEmbed = null;
+        chatDraftText = "";
+        renderSoon();
+
+        const finalizeAndSend = async () => {
+          if (entry.media && (!entry.media.imdb || !entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
+            await hydrateMediaMeta(entry.media);
+            saveChatStore();
+            renderSoon();
+          }
+          const prof = myProfilePayload();
+          sendDirect(pub, {
+            t: "chat_msg",
+            id: entry.id,
+            text: entry.text,
+            media: entry.media ? {
+              type: entry.media.type || "movie",
+              id: entry.media.id || entry.media.imdb || "",
+              imdb: entry.media.imdb || "",
+              title: String(entry.media.title || "").slice(0, 100),
+              year: String(entry.media.year || "").slice(0, 16),
+              rating: String(entry.media.rating || "").slice(0, 6),
+              poster: entry.media.poster || "",
+              backdrop: entry.media.backdrop || "",
+              streamUrl: entry.media.streamUrl || "",
+              streamQuality: entry.media.streamQuality || "",
+              season: Number(entry.media.season) || 0,
+              episode: Number(entry.media.episode) || 0
+            } : null,
+            ts: entry.ts,
+            username: prof.username,
+            name: prof.name,
+            avatar: prof.avatar
+          }, "ss-dm-" + entry.id);
+        };
+        void finalizeAndSend();
+        return { ok: true, id: msgId, friendName: displayLabel(f), displayText: entry.text || (entry.media ? entry.media.title : "") };
+      }
+
+      function openChatWith(pub) {
+        if (!pub) return;
+        activeChatPub = pub;
+        pendingChatEmbed = null;
+        chatDraftText = "";
+        chatClearConfirmPub = "";
+        clearTimeout(chatClearConfirmTimer);
+        chatForceScrollBottom = true;
+        chatAutoFocusPending = true;
+        markChatRead(pub);
+        dismissChatPopup(pub, true);
+        if (!S.open) toggle();
+        settings.tab = "chat";
+        save();
+        lastView = "";
+        render();
+      }
+
+      function closeChatThread() {
+        activeChatPub = "";
+        pendingChatEmbed = null;
+        chatDraftText = "";
+        chatClearConfirmPub = "";
+        clearTimeout(chatClearConfirmTimer);
+        chatAutoFocusPending = false;
+        lastView = "";
+        render();
+      }
+
+      function clearChatThread(pub) {
+        if (!pub) return;
+        chatStore.threads[pub] = [];
+        delete chatStore.unread[pub];
+        if (!chatStore.clearedAt || typeof chatStore.clearedAt !== "object") chatStore.clearedAt = {};
+        chatStore.clearedAt[pub] = Date.now();
+        chatClearConfirmPub = "";
+        clearTimeout(chatClearConfirmTimer);
+        dismissChatPopup(pub, true);
+        saveChatStore();
+        renderSoon();
+      }
+
+      function hasChatMessages(pub) {
+        return getThread(pub).length > 0;
+      }
+
+      function setPendingChatEmbedFromText(raw) {
+        const parsed = parseMediaUrlForChat(raw);
+        if (!parsed) return false;
+        pendingChatEmbed = parsed;
+        renderSoon();
+        void hydrateMediaMeta(parsed).then(() => {
+          if (pendingChatEmbed === parsed) renderSoon();
+        });
+        return true;
+      }
+
+      function clearPendingChatEmbed() {
+        pendingChatEmbed = null;
+        renderSoon();
+      }
       const searchSubs = new Map(); // subId -> { query, results: Map<pub, entry>, doneCount, total }
       let searchState = { query: "", loading: false, results: [], error: "" };
       let editingUsername = false;
@@ -9383,6 +10139,7 @@ ${SERVERS_CSS}
           if (patch.status) f.status = patch.status;
         }
         save();
+        if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
         return f;
       }
 
@@ -9394,6 +10151,7 @@ ${SERVERS_CSS}
           if (inv.pub === pub) incomingInvites.delete(id);
         }
         save();
+        if (typeof syncWatchPollTimer === "function") syncWatchPollTimer();
       }
 
       function relaysList() {
@@ -9739,6 +10497,10 @@ ${SERVERS_CSS}
           if (oldJob.pub === pub) {
             clearTimeout(oldJob.timer);
             pendingStoredCal.delete(oldSub);
+            const closeFrame = JSON.stringify(["CLOSE", oldSub]);
+            for (const ws2 of openSockets) {
+              try { ws2.send(closeFrame); } catch (e) {}
+            }
           }
         }
         const subId = "ssc-" + Math.random().toString(36).slice(2, 8);
@@ -10229,7 +10991,89 @@ ${SERVERS_CSS}
 
         if (msg.t === "offline") {
           if (isStored || !existing || existing.status !== "friend") return;
-          if (online.delete(from)) renderSoon();
+          for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
+          expireInvitesInChat(from, (m) => !m.fromMe, "Host went offline");
+          if (online.delete(from)) {
+            renderPopups();
+            renderSoon();
+          }
+          return;
+        }
+
+        if (msg.t === "chat_msg") {
+          if (!existing || existing.status !== "friend") return;
+          const msgId = String(msg.id || ev.id.slice(0, 16));
+          const safeText = typeof msg.text === "string" ? msg.text.slice(0, 1000) : "";
+          let safeMedia = null;
+          if (msg.media && typeof msg.media === "object") {
+            const mt = msg.media.type === "series" ? "series" : "movie";
+            const mid = String(msg.media.id || msg.media.imdb || "").slice(0, 80);
+            const mimdb = typeof msg.media.imdb === "string" && /^tt\d{6,10}$/i.test(msg.media.imdb) ? msg.media.imdb.toLowerCase() : "";
+            const mp = typeof msg.media.poster === "string" && /^https:\/\//i.test(msg.media.poster) ? msg.media.poster.slice(0, 300) : (mimdb ? "https://images.metahub.space/poster/small/" + mimdb + "/img" : "");
+            const mb = typeof msg.media.backdrop === "string" && /^https:\/\//i.test(msg.media.backdrop) ? msg.media.backdrop.slice(0, 300) : (mimdb ? "https://images.metahub.space/background/large/" + mimdb + "/img" : "");
+            const msu = typeof msg.media.streamUrl === "string" && /^(?:https?:\/\/|magnet:\?)/i.test(msg.media.streamUrl) ? msg.media.streamUrl.slice(0, 1500) : "";
+            const msq = typeof msg.media.streamQuality === "string" ? msg.media.streamQuality.slice(0, 16) : "";
+            const mseason = Number.isInteger(Number(msg.media.season)) && Number(msg.media.season) > 0 ? Number(msg.media.season) : 0;
+            const mepisode = Number.isInteger(Number(msg.media.episode)) && Number(msg.media.episode) > 0 ? Number(msg.media.episode) : 0;
+            if (mid || mimdb || msg.media.title || msu) {
+              safeMedia = {
+                type: mt,
+                id: mid || mimdb,
+                imdb: mimdb,
+                title: String(msg.media.title || mimdb || mid || "Direct Stream").slice(0, 100),
+                year: String(msg.media.year || "").slice(0, 16),
+                rating: String(msg.media.rating || "").slice(0, 6),
+                poster: mp,
+                backdrop: mb,
+                streamUrl: msu,
+                streamQuality: msq,
+                season: mseason,
+                episode: mepisode
+              };
+            }
+          }
+          if (!safeText && !safeMedia) return;
+          const tsVal = typeof msg.ts === "number" && Number.isFinite(msg.ts) ? msg.ts : evSec * 1e3;
+          const entry = {
+            id: msgId,
+            kind: safeMedia ? "media" : "text",
+            fromMe: false,
+            text: safeText,
+            media: safeMedia,
+            ts: tsVal
+          };
+          const added = appendChatMsg(from, entry, true, isStored);
+          if (added) {
+            if (entry.media && (!entry.media.title || /^tt\d+$/i.test(entry.media.title) || !entry.media.backdrop)) {
+              void hydrateMediaMeta(entry.media).then(() => { saveChatStore(); renderSoon(); });
+            }
+            if (!isStored && !(S.open && settings.tab === "chat" && activeChatPub === from)) {
+              queueChatPopupNotification(from, {
+                msgId: entry.id,
+                name: fromName,
+                username: fromUser || existing.username || "",
+                avatar: fromAvatar !== null ? fromAvatar : (existing.avatar ?? null),
+                text: safeText,
+                media: safeMedia
+              });
+            }
+            renderSoon();
+          }
+          return;
+        }
+
+        if (msg.t === "room_invite_expire") {
+          if (!existing || existing.status !== "friend") return;
+          const rc = String(msg.roomCode || "").trim();
+          const reason = String(msg.reason || "Lobby ended").slice(0, 60);
+          for (const [k, v2inv] of incomingInvites) {
+            if (v2inv.pub === from && (!rc || !v2inv.roomCode || v2inv.roomCode === rc)) {
+              incomingInvites.delete(k);
+            }
+          }
+          expireInvitesInChat(from, (m) => !m.fromMe && (!rc || !m.roomCode || m.roomCode === rc), reason);
+          renderPopups();
+          renderSoon();
           return;
         }
 
@@ -10261,6 +11105,15 @@ ${SERVERS_CSS}
           if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
           if (fromName && existing.name !== fromName) { existing.name = fromName; save(); }
           if (fromAvatar !== null && existing.avatar !== fromAvatar) { existing.avatar = fromAvatar; save(); }
+          if (!isStored && !msg.inRoom) {
+            // Host is no longer in a room — expire any older live invites from this friend
+            const nowMs = Date.now();
+            for (const [k, v2inv] of incomingInvites) {
+              if (v2inv.pub === from && nowMs - (v2inv.at || 0) > 6e3) incomingInvites.delete(k);
+            }
+            expireInvitesInChat(from, (m) => !m.fromMe && nowMs - (m.ts || 0) > 6e3, "Host left lobby");
+            renderPopups();
+          }
           renderSoon();
           return;
         }
@@ -10297,9 +11150,11 @@ ${SERVERS_CSS}
             inRoom: true
           });
           for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
+          expireInvitesInChat(from, (m) => !m.fromMe, "Host opened another lobby");
           const invObj = {
             id: invId,
             pub: from,
+            roomCode: String(msg.roomCode || "").trim(),
             username: fromUser || existing.username || "",
             name: fromName,
             avatar: safeAvatar,
@@ -10314,6 +11169,27 @@ ${SERVERS_CSS}
           };
           incomingInvites.set(invId, invObj);
           dismissedPopups.delete(invId);
+          appendChatMsg(from, {
+            id: "inv_" + invId,
+            kind: "invite",
+            invId,
+            roomCode: invObj.roomCode,
+            fromMe: false,
+            pub: from,
+            username: invObj.username,
+            name: invObj.name,
+            avatar: invObj.avatar,
+            invite: invObj.invite,
+            title: invObj.title,
+            mediaKey: invObj.mediaKey,
+            mediaType: invObj.mediaType,
+            ep: invObj.ep,
+            backdrop: invObj.backdrop,
+            poster: invObj.poster,
+            expired: false,
+            expiredReason: "",
+            ts: invObj.at
+          }, true);
           renderPopups();
           resolveInviteArtwork(invObj);
           renderSoon();
@@ -10333,23 +11209,70 @@ ${SERVERS_CSS}
         } catch (e) {}
       }
 
+      const RELAY_BACKOFF_MIN_MS = 6e3;
+      const RELAY_BACKOFF_MAX_MS = 60e3;
+      const relayBackoffMs = new Map();
+      const relayReconnectTimers = new Map();
+      let calPrefetchTimer1 = null;
+      let calPrefetchTimer2 = null;
+      let calPrefetchInterval = null;
+      let onlinePruneInterval = null;
+      let presenceInterval = null;
+      let inboxRefreshInterval = null;
+
+      function scheduleRelayReconnect(url) {
+        if (!started || !alive) return;
+        if (relayReconnectTimers.has(url)) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+        const delay = relayBackoffMs.get(url) || RELAY_BACKOFF_MIN_MS;
+        relayBackoffMs.set(url, Math.min(RELAY_BACKOFF_MAX_MS, delay * 2));
+        const tid = setTimeout(() => {
+          relayReconnectTimers.delete(url);
+          if (!started || !alive) return;
+          if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+          connectRelay(url);
+        }, delay);
+        relayReconnectTimers.set(url, tid);
+      }
+
+      function onRelaysOnline() {
+        if (!started || !alive) return;
+        for (const r of relaysList()) {
+          relayBackoffMs.set(r, RELAY_BACKOFF_MIN_MS);
+          const tid = relayReconnectTimers.get(r);
+          if (tid) {
+            clearTimeout(tid);
+            relayReconnectTimers.delete(r);
+          }
+          if (!sockets.has(r)) connectRelay(r);
+        }
+      }
+
       function connectRelay(url) {
-        if (sockets.has(url)) return;
+        if (!started || !alive || sockets.has(url)) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return;
         let ws2;
-        try { ws2 = new WebSocket(url); } catch (e) { return; }
+        try { ws2 = new WebSocket(url); } catch (e) { scheduleRelayReconnect(url); return; }
         sockets.set(url, ws2);
         const subLive = "ssf-" + Math.random().toString(36).slice(2, 8);
         ws2.onopen = () => {
+          if (!started || !alive) {
+            try { ws2.close(); } catch (e) {}
+            return;
+          }
+          relayBackoffMs.set(url, RELAY_BACKOFF_MIN_MS);
           try {
             ws2.send(JSON.stringify(["REQ", subLive, { kinds: [KIND], "#p": [myPub] }]));
           } catch (e) {}
           refreshInboxOnSocket(ws2);
           setTimeout(() => {
+            if (!started || !alive) return;
             if (settings.username) publishProfile();
             broadcastPresence(false, ws2);
           }, 400);
         };
         ws2.onmessage = (m) => {
+          if (!started || !alive) return;
           try {
             const arr = JSON.parse(m.data);
             if (!Array.isArray(arr)) return;
@@ -10380,23 +11303,40 @@ ${SERVERS_CSS}
         ws2.onclose = () => {
           inboxSubIds.delete(ws2);
           if (sockets.get(url) === ws2) sockets.delete(url);
-          setTimeout(() => { if (started) connectRelay(url); }, 6e3);
+          if (started && alive) scheduleRelayReconnect(url);
         };
         ws2.onerror = () => { try { ws2.close(); } catch (e) {} };
       }
 
       async function start() {
-        if (started) return;
+        if (started || !alive) return;
         started = true;
         await initKeys();
-        for (const r of relaysList()) connectRelay(r);
+        if (!started || !alive) return;
+        for (const r of relaysList()) {
+          relayBackoffMs.set(r, RELAY_BACKOFF_MIN_MS);
+          connectRelay(r);
+        }
         window.addEventListener("tvtc:snapshot-updated", scheduleStoredCalendarPublish);
         window.addEventListener("beforeunload", sendOfflineNow);
         window.addEventListener("pagehide", sendOfflineNow);
-        setTimeout(() => { void publishStoredCalendarToAllFriends(false); prefetchAllFriendsStoredCalendars(); }, 5e3);
-        setTimeout(prefetchAllFriendsStoredCalendars, 14e3);
-        setInterval(prefetchAllFriendsStoredCalendars, 5 * 60e3);
-        setInterval(() => {
+        window.addEventListener("online", onRelaysOnline);
+        calPrefetchTimer1 = setTimeout(() => {
+          calPrefetchTimer1 = null;
+          if (!started || !alive) return;
+          void publishStoredCalendarToAllFriends(false);
+          prefetchAllFriendsStoredCalendars();
+        }, 5e3);
+        calPrefetchTimer2 = setTimeout(() => {
+          calPrefetchTimer2 = null;
+          if (!started || !alive) return;
+          prefetchAllFriendsStoredCalendars();
+        }, 14e3);
+        calPrefetchInterval = setInterval(() => {
+          if (started && alive) prefetchAllFriendsStoredCalendars();
+        }, 5 * 60e3);
+        onlinePruneInterval = setInterval(() => {
+          if (!started || !alive) return;
           const nowMs = Date.now();
           let changed = false;
           for (const [pub, st] of online) {
@@ -10404,7 +11344,8 @@ ${SERVERS_CSS}
           }
           if (changed) renderSoon();
         }, 3e3);
-        setInterval(() => {
+        presenceInterval = setInterval(() => {
+          if (!started || !alive) return;
           const now = Date.now();
           for (const [id, inv] of incomingInvites) {
             if (now - inv.at > INVITE_TTL) incomingInvites.delete(id);
@@ -10413,10 +11354,45 @@ ${SERVERS_CSS}
           flushPendingInvites();
           renderPopups();
         }, 6e3);
-        setInterval(() => {
+        inboxRefreshInterval = setInterval(() => {
+          if (!started || !alive) return;
           for (const ws2 of sockets.values()) refreshInboxOnSocket(ws2);
           void publishStoredCalendarToAllFriends(false);
         }, 45e3);
+      }
+
+      function stop() {
+        started = false;
+        window.removeEventListener("tvtc:snapshot-updated", scheduleStoredCalendarPublish);
+        window.removeEventListener("beforeunload", sendOfflineNow);
+        window.removeEventListener("pagehide", sendOfflineNow);
+        window.removeEventListener("online", onRelaysOnline);
+        if (calPrefetchTimer1) { clearTimeout(calPrefetchTimer1); calPrefetchTimer1 = null; }
+        if (calPrefetchTimer2) { clearTimeout(calPrefetchTimer2); calPrefetchTimer2 = null; }
+        if (calPrefetchInterval) { clearInterval(calPrefetchInterval); calPrefetchInterval = null; }
+        if (onlinePruneInterval) { clearInterval(onlinePruneInterval); onlinePruneInterval = null; }
+        if (presenceInterval) { clearInterval(presenceInterval); presenceInterval = null; }
+        if (inboxRefreshInterval) { clearInterval(inboxRefreshInterval); inboxRefreshInterval = null; }
+        if (pendingInviteTimer) { clearInterval(pendingInviteTimer); pendingInviteTimer = null; }
+        if (presencePushTimer) { clearTimeout(presencePushTimer); presencePushTimer = null; }
+        if (storedCalPushTimer) { clearTimeout(storedCalPushTimer); storedCalPushTimer = null; }
+        for (const tid of relayReconnectTimers.values()) clearTimeout(tid);
+        relayReconnectTimers.clear();
+        for (const job of pendingCalendar.values()) clearTimeout(job.timer);
+        pendingCalendar.clear();
+        for (const job of pendingStoredCal.values()) clearTimeout(job.timer);
+        pendingStoredCal.clear();
+        for (const job of searchSubs.values()) clearTimeout(job.timer);
+        searchSubs.clear();
+        for (const key of [...popupControllers.keys()]) stopPopupTimer(key);
+        try { sendOfflineNow(); } catch (e) {}
+        for (const ws2 of sockets.values()) {
+          if (!ws2) continue;
+          ws2.onopen = ws2.onmessage = ws2.onclose = ws2.onerror = null;
+          try { ws2.close(); } catch (e) {}
+        }
+        sockets.clear();
+        inboxSubIds.clear();
       }
 
       let pendingInviteTimer = null;
@@ -10534,9 +11510,12 @@ ${SERVERS_CSS}
         const backdropUrl = (meta && meta.backdrop) || wk.backdrop || "";
         const posterUrl = (meta && meta.poster) || w.watchingPoster || wk.poster || "";
         const prof = myProfilePayload();
+        const curCode = roomCode();
+        const invNonce = Math.random().toString(36).slice(2, 10);
         const ok = sendDirect(pub, {
           t: "room_invite",
           invite: INVITE_PAGE + inv,
+          roomCode: curCode,
           title: rawTitle.slice(0, 120),
           mediaKey: mKey,
           mediaType: wk.type || w.watchingType || "",
@@ -10546,8 +11525,35 @@ ${SERVERS_CSS}
           username: prof.username,
           name: prof.name,
           avatar: prof.avatar,
-          nonce: Math.random().toString(36).slice(2, 10)
+          nonce: invNonce
         });
+        if (curCode) {
+          let set = sentRoomInvites.get(curCode);
+          if (!set) { set = new Set(); sentRoomInvites.set(curCode, set); }
+          set.add(pub);
+        }
+        expireInvitesInChat(pub, (m) => m.fromMe && (!curCode || m.roomCode !== curCode), "Host opened another lobby");
+        appendChatMsg(pub, {
+          id: "inv_out_" + invNonce,
+          kind: "invite",
+          invId: "out:" + invNonce,
+          roomCode: curCode,
+          fromMe: true,
+          pub: myPub,
+          username: prof.username,
+          name: prof.name,
+          avatar: prof.avatar,
+          invite: INVITE_PAGE + inv,
+          title: rawTitle.slice(0, 120),
+          mediaKey: mKey,
+          mediaType: wk.type || w.watchingType || "",
+          ep: wk.ep || w.watchingEp || "",
+          backdrop: backdropUrl && /^https:\/\//i.test(backdropUrl) ? backdropUrl.slice(0, 300) : "",
+          poster: posterUrl && /^https:\/\//i.test(posterUrl) ? posterUrl.slice(0, 300) : "",
+          expired: false,
+          expiredReason: "",
+          ts: Date.now()
+        }, false);
         invitedAt.set(pub, Date.now());
         toast(ok ? "Invited " + label + " to your room!" : "Reconnecting to relays — try again in a moment", true);
         renderSoon();
@@ -10939,6 +11945,176 @@ ${SERVERS_CSS}
         return el;
       }
 
+      function dismissChatPopup(pub, immediate) {
+        const popKey = "dm:" + pub;
+        incomingChatPopups.delete(pub);
+        const ctrl = popupControllers.get(popKey);
+        if (!immediate && ctrl && ctrl.el && ctrl.el.isConnected && !ctrl.exiting) {
+          ctrl.exiting = true;
+          cancelAnimationFrame(ctrl.raf);
+          clearTimeout(ctrl.exitTimer);
+          ctrl.el.classList.add("is-exiting");
+          ctrl.exitTimer = setTimeout(() => {
+            popupControllers.delete(popKey);
+            if (ctrl.el && ctrl.el.parentNode) ctrl.el.remove();
+          }, 320);
+          return;
+        }
+        stopPopupTimer(popKey);
+        if (frPopups) {
+          const el = frPopups.querySelector('[data-pop-id="' + popKey + '"]');
+          if (el) el.remove();
+        }
+      }
+
+      function attachChatPopupTimer(cardEl, pub) {
+        const popKey = "dm:" + pub;
+        stopPopupTimer(popKey);
+        const bar = cardEl.querySelector(".fr-dm-bar i");
+        const input = cardEl.querySelector(".fr-dm-input");
+        const ctrl = {
+          el: cardEl,
+          elapsed: 0,
+          hovering: false,
+          focused: false,
+          exiting: false,
+          raf: 0,
+          exitTimer: 0,
+          lastTs: performance.now()
+        };
+        const isPaused = () => ctrl.hovering || ctrl.focused || (input && input.value.trim().length > 0);
+        cardEl.addEventListener("mouseenter", () => { ctrl.hovering = true; });
+        cardEl.addEventListener("mouseleave", () => { ctrl.hovering = false; ctrl.lastTs = performance.now(); });
+        if (input) {
+          input.addEventListener("focus", () => { ctrl.focused = true; });
+          input.addEventListener("blur", () => { ctrl.focused = false; ctrl.lastTs = performance.now(); });
+          input.addEventListener("click", (ev) => ev.stopPropagation());
+          input.addEventListener("keydown", (ev) => {
+            ev.stopPropagation();
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              sendQuickReplyFromPopup(cardEl, pub);
+            } else if (ev.key === "Escape") {
+              ev.preventDefault();
+              dismissChatPopup(pub, false);
+            }
+          });
+        }
+        const tick = (now) => {
+          if (ctrl.exiting || !cardEl.isConnected) return;
+          const dt = Math.min(64, Math.max(0, now - ctrl.lastTs));
+          ctrl.lastTs = now;
+          if (!isPaused()) {
+            ctrl.elapsed += dt;
+            const rem = Math.max(0, 1 - ctrl.elapsed / CHAT_POPUP_TTL_MS);
+            if (bar) bar.style.transform = "scaleX(" + rem.toFixed(4) + ")";
+            if (ctrl.elapsed >= CHAT_POPUP_TTL_MS) {
+              dismissChatPopup(pub, false);
+              return;
+            }
+          }
+          ctrl.raf = requestAnimationFrame(tick);
+        };
+        popupControllers.set(popKey, ctrl);
+        ctrl.raf = requestAnimationFrame(tick);
+      }
+
+      function sendQuickReplyFromPopup(cardEl, pub) {
+        if (!cardEl || !pub) return;
+        const input = cardEl.querySelector(".fr-dm-input");
+        const txt = input ? input.value.trim() : "";
+        if (!txt) {
+          if (input) input.focus();
+          return;
+        }
+        const res = sendChatMessage(pub, txt, null);
+        if (!res || !res.ok) return;
+        markChatRead(pub);
+        const acts = cardEl.querySelector(".fr-dm-acts");
+        if (acts) {
+          const shown = res.displayText || txt;
+          acts.classList.add("is-sent");
+          acts.innerHTML = `<div class="fr-dm-sent-bub"><span>${esc(shown)}</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>`;
+        }
+        const popKey = "dm:" + pub;
+        const ctrl = popupControllers.get(popKey);
+        if (ctrl) {
+          cancelAnimationFrame(ctrl.raf);
+          clearTimeout(ctrl.exitTimer);
+        }
+        setTimeout(() => dismissChatPopup(pub, false), 720);
+      }
+
+      function queueChatPopupNotification(pub, info) {
+        if (!pub || !info) return;
+        const popKey = "dm:" + pub;
+        const ctrl = popupControllers.get(popKey);
+        const prev = (!ctrl || !ctrl.exiting) ? incomingChatPopups.get(pub) : null;
+        const nextLines = prev && Array.isArray(prev.lines) ? prev.lines.slice(-2) : [];
+        if (info.text) nextLines.push(info.text);
+        const nextCount = prev ? (prev.count || 1) + 1 : 1;
+        incomingChatPopups.set(pub, {
+          pub,
+          msgId: info.msgId || ("dm_" + Date.now() + "_" + nextCount),
+          name: info.name || (prev && prev.name) || "Friend",
+          username: info.username || (prev && prev.username) || "",
+          avatar: info.avatar !== undefined && info.avatar !== null ? info.avatar : (prev ? prev.avatar : null),
+          text: info.text || "",
+          lines: nextLines,
+          count: nextCount,
+          media: info.media || (prev ? prev.media : null),
+          at: Date.now()
+        });
+        renderPopups();
+      }
+
+      function chatPopupBodyHTML(n) {
+        const who = senderShortName(n);
+        const count = n.count || 1;
+        const tag = count > 1
+          ? `${count} new messages`
+          : (n.media ? (n.media.type === "series" ? "Shared a show" : "Shared a movie") : "New message");
+        const lines = Array.isArray(n.lines) && n.lines.length ? n.lines.slice(-3) : (n.text ? [n.text] : []);
+        const msgsHtml = lines.length
+          ? `<div class="fr-dm-msgs">${lines.map((line, i) => `<div class="fr-dm-text${i < lines.length - 1 ? " older" : ""}">${esc(line)}</div>`).join("")}</div>`
+          : "";
+        const mediaHtml = n.media ? `<div class="fr-dm-media">
+            ${n.media.poster ? `<img class="fr-dm-poster" src="${esc(n.media.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
+            <div style="flex:1;min-width:0">
+              <div class="fr-dm-mtitle">${esc(n.media.title || n.media.imdb || "Open Title")}</div>
+              <div class="fr-dm-msub">${esc([n.media.type === "series" ? "Series" : "Movie", n.media.year, n.media.rating ? "★ " + n.media.rating : ""].filter(Boolean).join(" · "))}</div>
+            </div>
+          </div>` : "";
+        return `<div class="fr-dm-hd">
+            <div class="fr-av" style="width:34px;height:34px;background:${colorFor(n.pub)}33;color:${colorFor(n.pub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(pictureFor(n.avatar))}" alt=""><span class="fr-st on"></span></div>
+            <div class="fr-dm-meta">
+              <div class="fr-dm-top"><span class="fr-dm-name">${esc(who)}</span><span class="fr-dm-tag">${esc(tag)}</span></div>
+              ${msgsHtml}
+            </div>
+          </div>
+          ${mediaHtml}`;
+      }
+
+      function buildChatPopupEl(n) {
+        const who = senderShortName(n);
+        const el = document.createElement("div");
+        el.className = "fr-pop fr-dm-pop";
+        el.dataset.popId = "dm:" + n.pub;
+        el.dataset.msgId = n.msgId || "";
+        el.innerHTML = `<button type="button" class="fr-dm-open-hit" data-a="openchatpop" data-pub="${esc(n.pub)}" title="Open full chat with ${esc(who)}">
+            ${chatPopupBodyHTML(n)}
+          </button>
+          <div class="fr-dm-acts">
+            <input type="text" class="fr-dm-input" placeholder="Reply to ${esc(who)}…" spellcheck="true" autocomplete="off">
+            <button type="button" class="fr-dm-send" data-a="sendchatpop" data-pub="${esc(n.pub)}" title="Send reply" aria-label="Send reply">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+            </button>
+            <button type="button" class="fr-dm-x" data-a="dismisschatpop" data-pub="${esc(n.pub)}" title="Dismiss" aria-label="Dismiss">✕</button>
+          </div>
+          <div class="fr-dm-bar"><i></i></div>`;
+        return el;
+      }
+
       function renderPopups() {
         if (!frPopups) return;
         const wanted = new Set();
@@ -10970,6 +12146,34 @@ ${SERVERS_CSS}
           wanted.add(pid);
           if (existingMap.has(pid)) continue;
           frPopups.appendChild(buildFriendReqCardEl(f));
+        }
+
+        for (const [pub, n] of incomingChatPopups) {
+          const popKey = "dm:" + pub;
+          wanted.add(popKey);
+          const cur = existingMap.get(popKey);
+          const ctrl = popupControllers.get(popKey);
+          if (cur && (!ctrl || !ctrl.exiting)) {
+            if (cur.dataset.msgId !== String(n.msgId || "")) {
+              cur.dataset.msgId = String(n.msgId || "");
+              const hit = cur.querySelector(".fr-dm-open-hit");
+              if (hit) hit.innerHTML = chatPopupBodyHTML(n);
+              if (ctrl) {
+                ctrl.elapsed = 0;
+                ctrl.lastTs = performance.now();
+                const bar = cur.querySelector(".fr-dm-bar i");
+                if (bar) bar.style.transform = "scaleX(1)";
+              }
+            }
+            continue;
+          }
+          if (cur) {
+            stopPopupTimer(popKey);
+            cur.remove();
+          }
+          const cardEl = buildChatPopupEl(n);
+          frPopups.appendChild(cardEl);
+          attachChatPopupTimer(cardEl, pub);
         }
 
         for (const [pid, el] of existingMap) {
@@ -11044,22 +12248,26 @@ ${SERVERS_CSS}
 
         if (accepted.length) {
           const DOTS_V = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+          const CHAT_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
           const CAL_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`;
           const TRASH_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
           const renderRow = (f, openUp) => {
             const st = statusOf(f.pub);
             const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
-            const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Active now") : "Offline";
+            const topSub = st.online ? (st.inRoom ? "In a Watch Room" : st.watching ? "Watching now" : "Active now") : "Offline";
             const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
-            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}">
+            const unreadDm = unreadChatFor(f.pub);
+            const watchCard = st.online && st.watching ? friendWatchCardHTML(st) : "";
+            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}${watchCard ? " has-watch" : ""}">
               <div class="fr-row-top">
                 <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="View ${esc(displayLabel(f))} profile">
-                  <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                  <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st ${st.watching ? "watch" : "on"}"></span>` : ""}</span>
                   <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
                 </button>
-                <div class="fr-acts"><button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
+                <div class="fr-acts">${compactForRoom ? "" : `<button type="button" class="fr-btn chat-ic" data-a="openchat" data-pub="${esc(f.pub)}" title="Chat with ${esc(displayLabel(f))}" aria-label="Chat with ${esc(displayLabel(f))}">${CHAT_IC}${unreadDm > 0 ? `<span class="fr-chat-dot"></span>` : ""}</button>`}<button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
               </div>
+              ${watchCard}
               ${menuOpen ? `<div class="fr-dd-pill${openUp ? " up" : ""}" role="menu"><button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button><button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button></div>` : ""}
             </div>`;
           };
@@ -11093,8 +12301,276 @@ ${SERVERS_CSS}
         return out;
       }
 
+      async function encodeStreamSegment(streamObj) {
+        const json = JSON.stringify(streamObj);
+        if (typeof CompressionStream === "function") {
+          const cs = new CompressionStream("deflate");
+          const w = cs.writable.getWriter();
+          w.write(new TextEncoder().encode(json));
+          w.close();
+          const buf = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+          return encodeURIComponent(btoa(bin));
+        }
+        return encodeURIComponent(btoa(unescape(encodeURIComponent(json))));
+      }
+
+      async function playChatMediaById(pub, msgId) {
+        if (!pub || !msgId) return false;
+        const msg = getThread(pub).find((m) => m && m.id === msgId);
+        const m = msg && msg.media;
+        if (!m || !m.streamUrl || !/^(?:https?:\/\/|magnet:\?)/i.test(m.streamUrl)) return false;
+        const streamUrl = m.streamUrl;
+        let streamObj = null;
+        if (/^magnet:\?/i.test(streamUrl)) {
+          const ih = streamUrl.match(/xt=urn:btih:([0-9a-f]{40})/i);
+          if (!ih) {
+            if (S.open) toggle();
+            location.hash = "#/search?search=" + encodeURIComponent(streamUrl);
+            return true;
+          }
+          streamObj = { infoHash: ih[1].toLowerCase(), title: m.title || "Direct Stream" };
+        } else {
+          streamObj = {
+            url: streamUrl,
+            name: m.streamQuality ? ("Direct Stream · " + m.streamQuality) : "Direct Stream",
+            description: m.title || ""
+          };
+        }
+        const enc = await encodeStreamSegment(streamObj);
+        const imdb = (m.imdb && /^tt\d{6,10}$/i.test(m.imdb)) ? m.imdb : ((m.id && /^tt\d{6,10}$/i.test(m.id)) ? m.id : "");
+        const type = m.type === "series" ? "series" : "movie";
+        if (S.open) toggle();
+        if (imdb) {
+          const mt = encodeURIComponent("https://v3-cinemeta.strem.io/manifest.json");
+          const videoId = (type === "series" && m.season > 0 && m.episode > 0) ? (imdb + ":" + m.season + ":" + m.episode) : imdb;
+          location.hash = "#/player/" + enc + "/" + mt + "/" + mt + "/" + type + "/" + encodeURIComponent(imdb) + "/" + encodeURIComponent(videoId);
+        } else {
+          location.hash = "#/player/" + enc;
+        }
+        return true;
+      }
+
+      function renderMediaEmbedCardHTML(m, msgId) {
+        if (!m) return "";
+        const type = m.type === "series" ? "series" : "movie";
+        const id = m.id || m.imdb || "";
+        const href = id ? "#/detail/" + type + "/" + encodeURIComponent(id) : "";
+        const isDirectStream = Boolean(m.streamUrl && /^(?:https?:\/\/|magnet:\?)/i.test(m.streamUrl));
+        const title = m.title || m.imdb || id || (isDirectStream ? "Direct Stream" : "Open Title");
+        const subBits = [type === "series" ? "Series" : "Movie"];
+        if (type === "series" && m.season > 0 && m.episode > 0) {
+          subBits.push("S" + String(m.season).padStart(2, "0") + "E" + String(m.episode).padStart(2, "0"));
+        }
+        if (m.year) subBits.push(m.year);
+        if (isDirectStream) subBits.push(m.streamQuality || "Direct Stream");
+        else if (m.rating) subBits.push("★ " + m.rating);
+        const bgUrl = m.backdrop || m.poster || "";
+        const posterUrl = m.poster || "";
+        const actionAttr = isDirectStream && msgId
+          ? `data-a="playchatstream" data-msgid="${esc(msgId)}" data-href="${esc(href)}" title="Play ${esc(title)} directly in iMBerio"`
+          : `data-a="openchatmedia" data-href="${esc(href)}" title="Open ${esc(title)} in iMBerio"`;
+        const ctaText = isDirectStream ? "▶ Play Stream" : "▶ Open in iMBerio";
+        return `<button type="button" class="ss-media-card" ${actionAttr}>
+          ${bgUrl ? `<img class="ss-media-bg" src="${esc(bgUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+          <div class="ss-media-scrim"></div>
+          <div class="ss-media-body">
+            <div class="ss-media-top">
+              ${posterUrl ? `<img class="ss-media-poster" src="${esc(posterUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+              <div class="ss-media-meta">
+                <div class="ss-media-title">${esc(title)}</div>
+                <div class="ss-media-sub">${esc(subBits.join(" · "))}</div>
+              </div>
+            </div>
+            <div class="ss-media-open">${ctaText}</div>
+          </div>
+        </button>`;
+      }
+
+      function renderChatInviteCardHTML(msg, friendObj) {
+        const parsed = parseInviteDisplay(msg);
+        const expired = !!msg.expired || (Date.now() - (msg.ts || 0) > INVITE_TTL * 6);
+        const who = msg.fromMe ? "You" : senderShortName(msg);
+        const invTxt = msg.fromMe ? ("invited " + (friendObj ? displayLabel(friendObj) : "friend")) : "invited you";
+        const subBits = [];
+        if (parsed.epBadge) subBits.push(`<span class="fr-inv3a-ep">${esc(parsed.epBadge)}</span>`);
+        if (parsed.epBadge && parsed.epName) subBits.push(`<span class="fr-inv3a-dot">·</span>`);
+        if (parsed.epName) subBits.push(`<span class="fr-inv3a-epname">${esc(parsed.epName)}</span>`);
+        if (expired) {
+          subBits.push(`<span class="fr-inv3a-dot">·</span><span class="fr-inv3a-epname">${esc(msg.expiredReason || "Lobby ended")}</span>`);
+        }
+        const bgUrl = msg.backdrop || msg.poster || "";
+        const avPub = msg.fromMe ? myPub : msg.pub;
+        const avPic = msg.fromMe ? pictureFor(myAvatar()) : pictureFor(msg.avatar);
+        const actsHtml = expired
+          ? `<div class="ss-chat-inv-expired-btn">Expired</div>`
+          : msg.fromMe
+            ? `<div class="ss-chat-inv-expired-btn" style="color:#86efac;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.1)">● Live Lobby Invite</div>`
+            : `<button type="button" class="fr-inv3a-join" data-a="acceptchatinvite" data-msgid="${esc(msg.id)}" data-pub="${esc(msg.pub)}" data-invite="${esc(msg.invite || "")}">
+                <span class="fr-inv3a-fill"></span>
+                <span class="fr-inv3a-label"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg> Join</span>
+              </button>
+              <button type="button" class="fr-inv3a-close" data-a="declinechatinvite" data-msgid="${esc(msg.id)}" data-pub="${esc(msg.pub)}" title="Decline" aria-label="Decline">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>`;
+        return `<div class="ss-chat-inv${expired ? " is-expired" : ""}">
+          <div class="fr-inv3a-hero">
+            ${bgUrl ? `<img class="fr-inv3a-bg is-loaded" src="${esc(bgUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+            <div class="fr-inv3a-scrim"></div>
+            <div class="fr-inv3a-meta">
+              <div class="fr-inv3a-sender">
+                <span class="fr-inv3a-av" style="background:${colorFor(avPub)}">${esc((who || "?")[0].toUpperCase())}<img src="${esc(avPic)}" alt=""></span>
+                <span class="fr-inv3a-who">${esc(who)}</span>
+                <span class="fr-inv3a-invtxt">${esc(invTxt)}</span>
+              </div>
+              <div class="fr-inv3a-title" title="${esc(parsed.show)}">${esc(parsed.show)}</div>
+              ${subBits.length ? `<div class="fr-inv3a-sub">${subBits.join("")}</div>` : ""}
+            </div>
+          </div>
+          <div class="fr-inv3a-acts">${actsHtml}</div>
+        </div>`;
+      }
+
+      function chatMessagesHTML(pub) {
+        const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
+        const list = getThread(pub);
+        if (!list.length) {
+          return `<div class="ss-chat-empty">No messages yet.<br>Say hi, paste a movie URL, or right-click any poster → <b>Send to Friend</b>.</div>`;
+        }
+        return list.map((m) => {
+          const side = m.fromMe ? "me" : "them";
+          const ts = `<div class="ss-msg-ts">${esc(formatRelTime(m.ts))}</div>`;
+          if (m.kind === "invite") {
+            return `<div class="ss-msg-wrap ${side} card-msg">${renderChatInviteCardHTML(m, f)}${ts}</div>`;
+          }
+          if (m.kind === "media" && m.media) {
+            return `<div class="ss-msg-wrap ${side} card-msg">${m.text ? `<div class="ss-msg-bub" style="margin-bottom:5px">${esc(m.text)}</div>` : ""}${renderMediaEmbedCardHTML(m.media, m.id)}${ts}</div>`;
+          }
+          return `<div class="ss-msg-wrap ${side}"><div class="ss-msg-bub">${esc(m.text || "")}</div>${ts}</div>`;
+        }).join("");
+      }
+
+      function chatPastePreviewHTML() {
+        if (!pendingChatEmbed) return "";
+        const m = pendingChatEmbed;
+        return `<div class="ss-chat-paste-bar">
+          ${m.poster ? `<img class="ss-chat-paste-thumb" src="${esc(m.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
+          <div class="ss-chat-paste-info">
+            <div class="ss-chat-paste-kicker">${m.streamUrl ? "Direct Stream Ready" : (m.type === "series" ? "Series Embed Ready" : "Movie Embed Ready")}</div>
+            <div class="ss-chat-paste-title">${esc(m.title || m.imdb || m.id || "Title")}</div>
+          </div>
+          <button type="button" class="ss-chat-paste-x" data-a="clearembed" title="Remove embed">✕</button>
+        </div>`;
+      }
+
+      function chatInboxHTML() {
+        const accepted = settings.friends.filter((f) => f.status === "friend");
+        if (!accepted.length) {
+          return `<div class="ss-chat-empty">Add friends in the <b>Friends</b> tab to start chatting and sharing movies.</div>`;
+        }
+        const withMsgs = [];
+        const withoutMsgs = [];
+        for (const f of accepted) {
+          const list = getThread(f.pub);
+          if (list.length) withMsgs.push({ f, last: list[list.length - 1], unread: unreadChatFor(f.pub) });
+          else withoutMsgs.push(f);
+        }
+        withMsgs.sort((a, b) => (b.last.ts || 0) - (a.last.ts || 0));
+        let out = "";
+        if (withMsgs.length) {
+          out += `<div class="fr-grp-hd" style="margin-top:4px">Recent Conversations</div><div class="fr-list" style="gap:3px">` +
+            withMsgs.map(({ f, last, unread }) => {
+              const st = statusOf(f.pub);
+              let prev = "";
+              let prevCls = unread > 0 ? " unread" : "";
+              if (last.kind === "invite") {
+                const live = !last.expired && (Date.now() - (last.ts || 0) <= INVITE_TTL * 6);
+                prev = live ? ("● Live Party Invite · " + (last.title || "Watch Room")) : ("Invite ended · " + (last.title || "Watch Room"));
+                if (live) prevCls = " live";
+              } else if (last.kind === "media" && last.media) {
+                prev = (last.fromMe ? "You sent " : "Sent ") + (last.media.title || "a title");
+              } else {
+                prev = (last.fromMe ? "You: " : "") + (last.text || "");
+              }
+              return `<div class="fr-row fr-clean">
+                <div class="fr-row-top">
+                  <button type="button" class="fr-prof-hit" data-a="openchat" data-pub="${esc(f.pub)}">
+                    <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                    <span class="fr-info">
+                      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px"><span class="fr-nick">${esc(displayLabel(f))}</span><span class="ss-chat-row-time">${esc(formatRelTime(last.ts))}</span></div>
+                      <div class="ss-chat-row-prev${prevCls}">${esc(prev)}</div>
+                    </span>
+                  </button>
+                  ${unread > 0 ? `<span class="ss-chat-unread-dot"></span>` : ""}
+                </div>
+              </div>`;
+            }).join("") + `</div>`;
+        }
+        if (withoutMsgs.length) {
+          out += `<div class="fr-grp-hd" style="margin-top:${withMsgs.length ? "14px" : "4px"}">Start a Chat</div><div class="fr-list" style="gap:3px">` +
+            withoutMsgs.map((f) => {
+              const st = statusOf(f.pub);
+              return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}">
+                <div class="fr-row-top">
+                  <button type="button" class="fr-prof-hit" data-a="openchat" data-pub="${esc(f.pub)}">
+                    <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
+                    <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${st.online ? "Active now · Tap to message" : "Offline · Tap to message"}</div></span>
+                  </button>
+                </div>
+              </div>`;
+            }).join("") + `</div>`;
+        }
+        return out;
+      }
+
+      function acceptChatInvite(pub, msgId, invStr) {
+        const list = getThread(pub);
+        const entry = list.find((m) => m && m.id === msgId);
+        if (entry && entry.expired) return;
+        const targetInvite = (entry && entry.invite) || invStr;
+        if (!targetInvite) return;
+        if (entry && entry.invId && incomingInvites.has(entry.invId)) {
+          acceptInvite(entry.invId);
+          return;
+        }
+        toast("Joining room…", true);
+        useInvite(targetInvite);
+      }
+
+      function declineChatInvite(pub, msgId) {
+        const list = getThread(pub);
+        const entry = list.find((m) => m && m.id === msgId);
+        if (entry) {
+          entry.expired = true;
+          entry.expiredReason = "Declined";
+          saveChatStore();
+          if (entry.invId && incomingInvites.has(entry.invId)) {
+            declineInvite(entry.invId);
+          }
+          renderSoon();
+        }
+      }
+
+      function listAcceptedFriendsForBridge() {
+        return settings.friends
+          .filter((f) => f.status === "friend")
+          .map((f) => {
+            const st = statusOf(f.pub);
+            return {
+              pub: f.pub,
+              name: displayLabel(f),
+              username: f.username || "",
+              avatar: pictureFor(f.avatar),
+              online: !!st.online
+            };
+          })
+          .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+      }
+
       return {
         start,
+        stop,
         myId: () => formatFriendId(myPub),
         myShortId: () => shortId(myPub),
         myUsername: () => normalizeUsername(settings.username),
@@ -11118,6 +12594,41 @@ ${SERVERS_CSS}
         acceptInvite,
         declineInvite,
         unreadCount,
+        unreadChatCount,
+        unreadChatFor,
+        getActiveChatPub: () => activeChatPub,
+        openChatWith,
+        closeChatThread,
+        clearChatThread,
+        hasChatMessages,
+        sendChatMessage,
+        setPendingChatEmbedFromText,
+        clearPendingChatEmbed,
+        chatInboxHTML,
+        chatMessagesHTML,
+        chatPastePreviewHTML,
+        acceptChatInvite,
+        declineChatInvite,
+        playChatMediaById,
+        dismissChatPopup,
+        sendQuickReplyFromPopup,
+        previewChatNotification: (pub, text, media) => {
+          const f = settings.friends.find((x) => x.pub === pub && x.status === "friend");
+          queueChatPopupNotification(pub, {
+            msgId: "prev_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+            name: f ? f.name : "Friend",
+            username: f ? f.username : "",
+            avatar: f ? f.avatar : null,
+            text: text || "",
+            media: media || null
+          });
+        },
+        expireOutgoingInvitesForRoom,
+        listAcceptedFriendsForBridge,
+        getFriendByPub: (pub) => settings.friends.find((f) => f.pub === pub && f.status === "friend") || null,
+        statusOf,
+        displayLabel,
+        pictureFor,
         notifyWatchingChanged,
         broadcastPresence,
         renderPopups,
@@ -11127,6 +12638,13 @@ ${SERVERS_CSS}
     })();
     window.StremioSyncCalendarBridge = { request: (pub) => Friends.requestCalendar(pub) };
     window.StremioSyncInviteBridge = { open: () => { if (!S.open) toggle(); } };
+    window.__imberioStremioSyncClosePanel = () => { if (S.open) toggle(); };
+    window.StremioSyncChatBridge = {
+      getFriends: () => Friends.listAcceptedFriendsForBridge(),
+      sendMediaCard: (pub, media) => Friends.sendChatMessage(pub, "", media),
+      openChat: (pub) => Friends.openChatWith(pub),
+      previewNotification: (pub, text, media) => Friends.previewChatNotification(pub, text, media)
+    };
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const COLORS = ["#7b5bf5", "#3ddc84", "#ff6b9a", "#4cc9f0", "#b388ff", "#2ec4b6", "#a3e635", "#f472b6"];
     const colorFor = (id) => {
@@ -11176,15 +12694,17 @@ ${SERVERS_CSS}
     const GROUP_ICON = "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z";
     function makeDock(t) {
       const el = document.createElement("div");
-      el.id = "stremiosync-dock";
       el.dataset.stremiosyncDock = "1";
       el.dataset.kind = t.kind;
       el.setAttribute("role", "button");
       el.tabIndex = -1;
       const iconEl = t.sample && t.sample.querySelector("svg");
       const iconCls = iconEl ? iconEl.getAttribute("class") || "" : "";
-      if (t.sample) el.className = t.sample.className.split(/\s+/).filter((c) => c && !/^(disabled|active|selected|open)$/.test(c)).join(" ");
-      else el.style.cssText = "display:flex;align-items:center;justify-content:center;width:3rem;height:3rem;cursor:pointer;color:#fff;";
+      if (t.sample) el.className = t.sample.className.split(/\s+/).filter((c) => c && !/^(disabled|active|selected|open)$/.test(c)).concat("stremiosync-dock").join(" ");
+      else {
+        el.className = "stremiosync-dock";
+        el.style.cssText = "display:flex;align-items:center;justify-content:center;width:3rem;height:3rem;cursor:pointer;color:#fff;";
+      }
       el.style.position = "relative";
       el.innerHTML = `<svg viewBox="0 0 24 24" class="${esc(iconCls)}"${iconCls ? "" : ' style="width:1.5rem;height:1.5rem"'}><path fill="currentColor" d="${GROUP_ICON}"/></svg><span style="position:absolute;top:22%;right:20%;width:7px;height:7px;border-radius:50%;pointer-events:none;display:none"></span>`;
       el.addEventListener("click", (e) => {
@@ -11333,14 +12853,15 @@ ${SERVERS_CSS}
       makeDraggable();
       uiBuilt = true;
       let lastMove = Date.now(), lastKeepAwake = 0;
-      document.addEventListener("mousemove", () => {
-        if (!isPlayer() && !S.open) return;
+      onGlobal(document, "mousemove", () => {
+        if (!alive || (!isPlayer() && !S.open)) return;
         const now = Date.now();
         if (now - lastMove < 120) return;
         lastMove = now;
         syncIdle();
       }, true);
       const syncIdle = () => {
+        if (!alive) return;
         let hide = false;
         const playerEl = isPlayer() ? document.querySelector('[class*="player-container"]') : null;
         const overlayHidden = Boolean(
@@ -11363,26 +12884,28 @@ ${SERVERS_CSS}
           pc.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
         }
       };
-      let syncIdleTimer = null;
       const scheduleSyncIdle = () => {
-        if (syncIdleTimer) clearTimeout(syncIdleTimer);
+        if (syncIdleTimerRef) clearTimeout(syncIdleTimerRef);
+        if (!alive) return;
         const fast = isPlayer() || S.open;
-        syncIdleTimer = setTimeout(() => {
-          syncIdleTimer = null;
+        syncIdleTimerRef = setTimeout(() => {
+          syncIdleTimerRef = null;
+          if (!alive) return;
           if (!document.hidden || fast) syncIdle();
           scheduleSyncIdle();
         }, fast ? 150 : 2500);
       };
       let dockMicroQueued = false;
       const queueImmediateDockSync = () => {
-        if (dockMicroQueued) return;
+        if (!alive || dockMicroQueued) return;
         dockMicroQueued = true;
         Promise.resolve().then(() => {
           dockMicroQueued = false;
-          syncDock();
+          if (alive) syncDock();
         });
       };
-      const dockObserver = new MutationObserver((mutations) => {
+      const dockObserver = trackObserver(new MutationObserver((mutations) => {
+        if (!alive) return;
         for (let i = 0; i < mutations.length; i++) {
           const added = mutations[i].addedNodes;
           for (let j = 0; j < added.length; j++) {
@@ -11402,25 +12925,27 @@ ${SERVERS_CSS}
             }
           }
         }
-      });
+      }));
       dockObserver.observe(document.getElementById("app") || document.body || document.documentElement, { childList: true, subtree: true });
       syncDock();
       scheduleSyncIdle();
-      window.addEventListener("hashchange", () => {
+      onGlobal(window, "hashchange", () => {
+        if (!alive) return;
         syncIdle();
         queueImmediateDockSync();
         scheduleSyncIdle();
       });
       const leftWindow = (e) => {
-        if (S.open && inPlayerDock() && !e.relatedTarget) e.stopImmediatePropagation();
+        if (alive && S.open && inPlayerDock() && !e.relatedTarget) e.stopImmediatePropagation();
       };
-      ["mouseout", "mouseleave", "pointerout", "pointerleave"].forEach((t) => window.addEventListener(t, leftWindow, true));
-      window.addEventListener("resize", () => {
+      ["mouseout", "mouseleave", "pointerout", "pointerleave"].forEach((t) => onGlobal(window, t, leftWindow, true));
+      onGlobal(window, "resize", () => {
+        if (!alive) return;
         placePill();
         placePanel();
       });
-      document.addEventListener("mousedown", (e) => {
-        if (!S.open) return;
+      onGlobal(document, "mousedown", (e) => {
+        if (!alive || !S.open) return;
         const path = e.composedPath();
         if (path.includes(hostEl) || path.some((n) => isDockEl(n))) return;
         const onControls = path.some((el) => el.classList && [...el.classList].some((c) => /^(control-bar-|nav-bar-layer|horizontal-nav-bar-|menu-layer|side-drawer|buttons-container)/.test(c)));
@@ -11590,7 +13115,7 @@ ${SERVERS_CSS}
       if (S.session && Date.now() - (S.sessionAt || 0) < BUSY_AFTER && lastView.startsWith("idle")) return lastView;
       if (S.session) return "busy";
       if (!isNameConfirmed()) return "welcome";
-      return "idle:" + settings.tab;
+      return "idle:" + settings.tab + (settings.tab === "chat" ? ":" + Friends.getActiveChatPub() : "");
     }
     let swapT = 0;
     function swapIn(from) {
@@ -11660,6 +13185,20 @@ ${SERVERS_CSS}
       }
       updateDynamic(v);
       placePanel();
+      if (chatAutoFocusPending) {
+        const inp = root.getElementById("chatInput");
+        if (inp) {
+          chatAutoFocusPending = false;
+          const focusChatInput = () => {
+            if (!inp.isConnected) return;
+            try { inp.focus({ preventScroll: true }); } catch { inp.focus(); }
+            const len = inp.value.length;
+            try { inp.setSelectionRange(len, len); } catch {}
+          };
+          focusChatInput();
+          requestAnimationFrame(focusChatInput);
+        }
+      }
     }
     const PREFS = [
       {
@@ -11852,6 +13391,8 @@ ${SERVERS_CSS}
       if (settings.server) addServer(settings.server);
       save();
       redrawServers();
+      syncWatchPollTimer();
+      void pollPlayerWatchState();
       if (typeof Friends === "object" && Friends && typeof Friends.broadcastPresence === "function") {
         Friends.broadcastPresence(true);
       }
@@ -11911,7 +13452,10 @@ ${SERVERS_CSS}
           else values[p.key] = v;
         }
         applyPrefs(values);
-        if (typeof seAPI.onSettingsSaved === "function") seAPI.onSettingsSaved((all) => applyPrefs(all || {}));
+        if (typeof seAPI.onSettingsSaved === "function") {
+          const unsub = seAPI.onSettingsSaved((all) => { if (alive) applyPrefs(all || {}); });
+          if (typeof unsub === "function") settingsSavedUnsub = unsub;
+        }
       } catch (e) {
         log.warn("couldn't read the plugin settings:", e);
       }
@@ -12187,14 +13731,15 @@ ${SERVERS_CSS}
       applyCustomAvatarToStremioUI();
       enhanceManageProfilesPage();
     }
-    document.addEventListener("click", (e) => {
+    onGlobal(document, "click", (e) => {
+      if (!alive) return;
       const img = e.target && e.target.closest ? e.target.closest('img[src*="/images/avatars/avatar-"]') : null;
       if (!img || !validCustomAvatar() || !inAvatarPicker(img)) return;
       settings.customAvatar = "";
       save();
       Friends.publishProfile();
       Friends.broadcastPresence(true);
-      setTimeout(refreshAvatarUI, 50);
+      setTimeout(() => { if (alive) refreshAvatarUI(); }, 50);
     }, true);
     function enhanceSettingsPage() {
       const field = document.querySelector('input.plugin-setting-input[data-key="server"]');
@@ -12274,14 +13819,19 @@ ${SERVERS_CSS}
           });
         }
       } else if (v.startsWith("idle")) {
-        const tab = settings.tab === "create" || settings.tab === "join" ? settings.tab : "friends";
+        const tab = settings.tab === "chat" ? "chat" : (settings.tab === "party" || settings.tab === "create" || settings.tab === "join") ? "party" : "friends";
         const unread = Friends.unreadCount();
+        const chatUnread = Friends.unreadChatCount();
         const acceptedCount = settings.friends.filter((f) => f.status === "friend").length;
         const tabCountBadge = unread > 0
           ? `<span class="badge-cnt">${unread}</span>`
           : acceptedCount > 0
           ? `<span class="ss-tab-cnt">${acceptedCount}</span>`
           : "";
+        const chatCountBadge = chatUnread > 0 ? `<span class="badge-cnt">${chatUnread}</span>` : "";
+        const activePub = Friends.getActiveChatPub();
+        const activeFriend = activePub ? Friends.getFriendByPub(activePub) : null;
+        const activeFriendSt = activeFriend ? Friends.statusOf(activeFriend.pub) : null;
         const editingProfile = Friends.isEditingUsername();
         const myName = settings.name || Friends.myUsername() || "Viewer";
         const myUser = Friends.myUsername();
@@ -12323,33 +13873,58 @@ ${SERVERS_CSS}
               </div>` : ""}
               <div class="ss-utabs">
                 <button type="button" data-tab="friends" class="${tab === "friends" ? "on" : ""}">Friends${tabCountBadge}</button>
-                <button type="button" data-tab="create" class="${tab === "create" ? "on" : ""}">Create</button>
-                <button type="button" data-tab="join" class="${tab === "join" ? "on" : ""}">Join</button>
+                <button type="button" data-tab="chat" class="${tab === "chat" ? "on" : ""}">Chat${chatCountBadge}</button>
+                <button type="button" data-tab="party" class="${tab === "party" ? "on" : ""}">Party</button>
               </div>
-              ${tab === "join" ? `
-                <label style="margin-top:4px">Invite</label>
-                <div class="addr"><input id="invite" placeholder="Paste the invite a friend sent you" value="${settings.hideCode ? "" : esc(S.lastInvite || "")}" spellcheck="false"${settings.hideCode ? ' class="masked"' : ""}><button class="copy" data-a="pasteinvite">Paste</button></div>
-                <button class="btn" data-a="joininvite">Join room</button>
-                <button class="linkbtn" data-a="showcode">Have a room code instead?</button>
-                <div id="codeRow"${S.codeOpen ? "" : " hidden"}>
-                  <input id="code" maxlength="24" value="${settings.hideCode ? "" : esc(S.lastCode)}"${settings.hideCode ? ' class="masked"' : ""} placeholder="e.g. ABCD-EFGH-JKMN-PQRS" spellcheck="false" style="margin-top:8px;text-transform:uppercase;letter-spacing:2px;font-weight:700">
-                  ${whereNote()}
-                  <button class="btn ghost" data-a="join">Join with code</button>
-                </div>` : tab === "create" ? `
-                <label style="margin-top:4px">Who controls playback</label>
-                <div class="ss-dd-wrap">
-                  <input type="hidden" id="mode" value="${esc(settings.createMode || "shared")}">
-                  <button type="button" class="ss-dd-trigger${createModeMenuOpen ? " open" : ""}" data-a="togglecreatemode">
-                    <span>${settings.createMode === "host" ? "Only me (host)" : "Everyone"}</span>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                  </button>
-                  ${createModeMenuOpen ? `<div class="ss-dd-menu" role="listbox">
-                    <button type="button" class="ss-dd-opt${settings.createMode !== "host" ? " on" : ""}" data-a="setcreatemode" data-val="shared"><span>Everyone</span>${settings.createMode !== "host" ? "<span>✓</span>" : ""}</button>
-                    <button type="button" class="ss-dd-opt${settings.createMode === "host" ? " on" : ""}" data-a="setcreatemode" data-val="host"><span>Only me (host)</span>${settings.createMode === "host" ? "<span>✓</span>" : ""}</button>
-                  </div>` : ""}
+              ${tab === "party" ? `
+                <div class="ss-party-card">
+                  <div class="ss-party-card-hd"><span>Start a Watch Party</span></div>
+                  <label style="margin-top:2px">Who controls playback</label>
+                  <div class="ss-dd-wrap">
+                    <input type="hidden" id="mode" value="${esc(settings.createMode || "shared")}">
+                    <button type="button" class="ss-dd-trigger${createModeMenuOpen ? " open" : ""}" data-a="togglecreatemode">
+                      <span>${settings.createMode === "host" ? "Only me (host)" : "Everyone"}</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    ${createModeMenuOpen ? `<div class="ss-dd-menu" role="listbox">
+                      <button type="button" class="ss-dd-opt${settings.createMode !== "host" ? " on" : ""}" data-a="setcreatemode" data-val="shared"><span>Everyone</span>${settings.createMode !== "host" ? "<span>✓</span>" : ""}</button>
+                      <button type="button" class="ss-dd-opt${settings.createMode === "host" ? " on" : ""}" data-a="setcreatemode" data-val="host"><span>Only me (host)</span>${settings.createMode === "host" ? "<span>✓</span>" : ""}</button>
+                    </div>` : ""}
+                  </div>
+                  <button class="btn" data-a="create">+ Create Room</button>
                 </div>
-                ${whereNote()}
-                <button class="btn" data-a="create">Create room</button>` : `
+                <div class="ss-party-or"><span>OR JOIN</span></div>
+                <div class="ss-party-join-card">
+                  <div class="addr"><input id="invite" placeholder="Paste room link or invite…" value="${settings.hideCode ? "" : esc(S.lastInvite || "")}" spellcheck="false"${settings.hideCode ? ' class="masked"' : ""}><button class="copy" data-a="pasteinvite">Paste</button></div>
+                  <button class="btn ghost" data-a="joininvite">Join Room</button>
+                  <button class="linkbtn" style="margin-top:10px" data-a="showcode">Have a room code instead?</button>
+                  <div id="codeRow"${S.codeOpen ? "" : " hidden"}>
+                    <input id="code" maxlength="24" value="${settings.hideCode ? "" : esc(S.lastCode)}"${settings.hideCode ? ' class="masked"' : ""} placeholder="e.g. ABCD-EFGH-JKMN-PQRS" spellcheck="false" style="margin-top:8px;text-transform:uppercase;letter-spacing:2px;font-weight:700">
+                    ${whereNote()}
+                    <button class="btn ghost" data-a="join">Join with code</button>
+                  </div>
+                </div>` : tab === "chat" ? (activeFriend ? `
+                <div class="ss-chat-thread">
+                  <div class="ss-chat-hd">
+                    <button type="button" class="ss-chat-back" data-a="chatback" title="Back to conversations" aria-label="Back">←</button>
+                    <span class="fr-av" style="width:30px;height:30px;font-size:12px;background:${colorFor(activeFriend.pub)}33;color:${colorFor(activeFriend.pub)}">${esc((activeFriend.name || activeFriend.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(activeFriend.avatar))}" alt="">${activeFriendSt && activeFriendSt.online ? `<span class="fr-st on"></span>` : ""}</span>
+                    <div class="ss-chat-hd-info">
+                      <div class="ss-chat-hd-name">${esc(Friends.displayLabel(activeFriend))}</div>
+                      <div class="ss-chat-hd-sub">${activeFriendSt && activeFriendSt.online ? "Active now" : "Offline"}</div>
+                    </div>
+                    <button type="button" id="chatClearBtn" class="ss-chat-clear" data-a="armclearchat" data-pub="${esc(activeFriend.pub)}" title="Clear chat" aria-label="Clear chat"${Friends.hasChatMessages(activeFriend.pub) ? "" : " hidden"}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
+                    <button type="button" class="fr-btn" style="padding:5px 11px;font-size:11px" data-a="invitefriend" data-pub="${esc(activeFriend.pub)}">Invite</button>
+                  </div>
+                  <div class="ss-chat-msgs" id="chatMsgsBox"></div>
+                  <div id="chatPasteBox"></div>
+                  <div class="ss-chat-compose">
+                    <input id="chatInput" placeholder="Message ${esc(Friends.displayLabel(activeFriend))} or paste movie URL…" spellcheck="true" autocomplete="off">
+                    <button type="button" class="ss-chat-send" data-a="sendchat" title="Send" aria-label="Send">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>` : `
+                <div id="chatInboxBody"></div>`) : `
                 <div class="ss-search-wrap">
                   <svg class="ss-search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
                   <input id="friendSearchInput" placeholder="Find or add @username…" spellcheck="false">
@@ -12357,6 +13932,24 @@ ${SERVERS_CSS}
                 </div>
                 <div id="friendsBody"></div>`}
               <div id="err"></div>`;
+        const chatIn = root.getElementById("chatInput");
+        if (chatIn) {
+          chatIn.addEventListener("paste", (e) => {
+            const pasted = e.clipboardData && e.clipboardData.getData("text/plain");
+            if (pasted && Friends.setPendingChatEmbedFromText(pasted)) {
+              if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^magnet:\?\S+$|^tt\d{6,10}$/i.test(pasted.trim())) {
+                e.preventDefault();
+                chatIn.value = "";
+              }
+            }
+          });
+          chatIn.addEventListener("input", () => {
+            const v = chatIn.value.trim();
+            if (/^https?:\/\/\S+$|^stremio:\/\/\/\S+$|^magnet:\?\S+$|^tt\d{6,10}$/i.test(v)) {
+              Friends.setPendingChatEmbedFromText(v);
+            }
+          });
+        }
         const sel = root.getElementById("mode");
         if (sel) {
           sel.value = settings.createMode;
@@ -12407,6 +14000,11 @@ ${SERVERS_CSS}
           }
           if (id === "friendSearchInput") {
             const b = panel.querySelector("[data-a=searchfriend]");
+            if (b) b.click();
+            return;
+          }
+          if (id === "chatInput") {
+            const b = panel.querySelector("[data-a=sendchat]");
             if (b) b.click();
             return;
           }
@@ -12474,12 +14072,58 @@ ${SERVERS_CSS}
         if (fb) {
           setHTML(fb, Friends.friendsSectionHTML(false));
         }
+        const cib = root.getElementById("chatInboxBody");
+        if (cib) {
+          setHTML(cib, Friends.chatInboxHTML());
+        }
+        const cmb = root.getElementById("chatMsgsBox");
+        const curChatPub = Friends.getActiveChatPub();
+        if (cmb && curChatPub) {
+          const prevHtml = cmb.__html;
+          const nextHtml = Friends.chatMessagesHTML(curChatPub);
+          if (prevHtml !== nextHtml) {
+            const isInitial = prevHtml === undefined;
+            const distFromBottom = cmb.scrollHeight - cmb.scrollTop - cmb.clientHeight;
+            const wasNearBottom = distFromBottom <= 36;
+            const savedTop = cmb.scrollTop;
+            setHTML(cmb, nextHtml);
+            if (isInitial || chatForceScrollBottom || wasNearBottom) {
+              chatForceScrollBottom = false;
+              cmb.scrollTop = cmb.scrollHeight;
+            } else {
+              cmb.scrollTop = savedTop;
+            }
+          }
+        }
+        const ccb = root.getElementById("chatClearBtn");
+        if (ccb && curChatPub) {
+          const hasMsgs = Friends.hasChatMessages(curChatPub);
+          ccb.hidden = !hasMsgs;
+          const armed = hasMsgs && chatClearConfirmPub === curChatPub;
+          ccb.classList.toggle("armed", armed);
+          ccb.dataset.a = armed ? "confirmclearchat" : "armclearchat";
+          ccb.title = armed ? "Click again to clear all messages" : "Clear chat";
+          const wantIcon = armed
+            ? "Clear?"
+            : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+          if (ccb.innerHTML !== wantIcon) ccb.innerHTML = wantIcon;
+        }
+        const cpb = root.getElementById("chatPasteBox");
+        if (cpb) {
+          setHTML(cpb, Friends.chatPastePreviewHTML());
+        }
         const fTab = panel.querySelector('button[data-tab="friends"]');
         if (fTab) {
           const unread = Friends.unreadCount();
           const acceptedCount = settings.friends.filter((f) => f.status === "friend").length;
           const want = "Friends" + (unread > 0 ? `<span class="badge-cnt">${unread}</span>` : acceptedCount > 0 ? `<span class="ss-tab-cnt">${acceptedCount}</span>` : "");
           if (fTab.innerHTML !== want) fTab.innerHTML = want;
+        }
+        const cTab = panel.querySelector('button[data-tab="chat"]');
+        if (cTab) {
+          const chatUnread = Friends.unreadChatCount();
+          const want = "Chat" + (chatUnread > 0 ? `<span class="badge-cnt">${chatUnread}</span>` : "");
+          if (cTab.innerHTML !== want) cTab.innerHTML = want;
         }
         const w = whereText();
         panel.querySelectorAll(".where").forEach((el) => {
@@ -12858,6 +14502,90 @@ ${SERVERS_CSS}
         case "invitefriend":
           if (t.dataset.pub) Friends.inviteFriend(t.dataset.pub);
           break;
+        case "openchat":
+          if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
+          break;
+        case "openchatpop":
+          e.stopPropagation();
+          if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
+          break;
+        case "sendchatpop":
+          e.stopPropagation();
+          if (t.dataset.pub) Friends.sendQuickReplyFromPopup(t.closest(".fr-dm-pop"), t.dataset.pub);
+          break;
+        case "dismisschatpop":
+          e.stopPropagation();
+          if (t.dataset.pub) Friends.dismissChatPopup(t.dataset.pub, false);
+          break;
+        case "chatback":
+          Friends.closeChatThread();
+          break;
+        case "armclearchat": {
+          const targetPub = t.dataset.pub || Friends.getActiveChatPub();
+          if (!targetPub) break;
+          chatClearConfirmPub = targetPub;
+          clearTimeout(chatClearConfirmTimer);
+          chatClearConfirmTimer = setTimeout(() => {
+            if (chatClearConfirmPub === targetPub) {
+              chatClearConfirmPub = "";
+              renderSoon();
+            }
+          }, 4e3);
+          render();
+          break;
+        }
+        case "confirmclearchat": {
+          const targetPub = t.dataset.pub || Friends.getActiveChatPub();
+          if (!targetPub) break;
+          Friends.clearChatThread(targetPub);
+          const inp = root.getElementById("chatInput");
+          if (inp) inp.focus();
+          break;
+        }
+        case "sendchat": {
+          const activePub = Friends.getActiveChatPub();
+          if (!activePub) break;
+          const inp = root.getElementById("chatInput");
+          const txt = inp ? inp.value : "";
+          chatForceScrollBottom = true;
+          const res = Friends.sendChatMessage(activePub, txt, null);
+          if (res && res.ok && inp) {
+            inp.value = "";
+            inp.focus();
+          } else {
+            chatForceScrollBottom = false;
+          }
+          break;
+        }
+        case "clearembed":
+          Friends.clearPendingChatEmbed();
+          break;
+        case "playchatstream": {
+          const activePub = Friends.getActiveChatPub();
+          const mid = t.dataset.msgid || "";
+          if (activePub && mid) {
+            void Friends.playChatMediaById(activePub, mid);
+          }
+          break;
+        }
+        case "openchatmedia": {
+          const href = t.dataset.href || "";
+          if (href && /^#\/detail\//.test(href)) {
+            if (S.open) toggle();
+            location.hash = href;
+          }
+          break;
+        }
+        case "acceptchatinvite":
+          if (t.dataset.pub && t.dataset.msgid) {
+            Friends.acceptChatInvite(t.dataset.pub, t.dataset.msgid, t.dataset.invite || "");
+          }
+          break;
+        case "declinechatinvite":
+          if (t.dataset.pub && t.dataset.msgid) {
+            Friends.declineChatInvite(t.dataset.pub, t.dataset.msgid);
+          }
+          break;
         case "friendmenu":
           if (t.dataset.pub) Friends.toggleFriendMenu(t.dataset.pub);
           break;
@@ -12904,22 +14632,121 @@ ${SERVERS_CSS}
       const keep = Object.entries(h).filter(([, s]) => s && Date.now() - s.savedAt < 24 * 3600 * 1e3).sort((a, b) => b[1].savedAt - a[1].savedAt).slice(0, 10);
       settings.hosted = Object.fromEntries(keep);
     }
+    function cleanup() {
+      if (!alive) return;
+      alive = false;
+      try { Friends.stop(); } catch (e) {}
+      try { closeLinks(true); } catch (e) {}
+      if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
+      if (coverTimer) { clearInterval(coverTimer); coverTimer = null; }
+      if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+      if (syncIdleTimerRef) { clearTimeout(syncIdleTimerRef); syncIdleTimerRef = null; }
+      if (manageProfilesTimerRef) { clearTimeout(manageProfilesTimerRef); manageProfilesTimerRef = 0; }
+      if (waitPulseT) { clearTimeout(waitPulseT); waitPulseT = null; }
+      if (typeof swapT !== "undefined" && swapT) { clearTimeout(swapT); swapT = null; }
+      for (const id of _intervals) clearInterval(id);
+      _intervals.length = 0;
+      for (const obs of _observers) {
+        try { obs.disconnect(); } catch (e) {}
+      }
+      _observers.length = 0;
+      for (const [target, type, fn, opts] of _globalListeners) {
+        try { target.removeEventListener(type, fn, opts); } catch (e) {}
+      }
+      _globalListeners.length = 0;
+      if (typeof settingsSavedUnsub === "function") {
+        try { settingsSavedUnsub(); } catch (e) {}
+        settingsSavedUnsub = null;
+      }
+      if (mpvShell && typeof mpvShell.destroy === "function") {
+        try { mpvShell.destroy(); } catch (e) {}
+      }
+      try { disarmTrap(); } catch (e) {}
+      if (gapTrapSetter) {
+        const d = Object.getOwnPropertyDescriptor(Object.prototype, "gapController");
+        if (d && d.set === gapTrapSetter) {
+          try { delete Object.prototype.gapController; } catch (e) {}
+        }
+        gapTrapSetter = null;
+      }
+      if (MEDIA && rawTime) {
+        try { Object.defineProperty(MEDIA, "currentTime", rawTime); } catch (e) {}
+      }
+      for (const [proto, key, orig, wrapped] of _wrappedProtos) {
+        try {
+          if (proto && proto[key] === wrapped) proto[key] = orig;
+        } catch (e) {}
+      }
+      _wrappedProtos.length = 0;
+      if (ctl && ctl.dispatch && ctl.dispatch.__stremiosyncOrig) {
+        try {
+          Object.defineProperty(ctl, "dispatch", { configurable: true, writable: true, enumerable: true, value: ctl.dispatch.__stremiosyncOrig });
+        } catch (e) {}
+      }
+      ctl = null;
+      ctlDispatch = null;
+      for (const [obj, name, orig, wrapped] of _wrappedShellChannels) {
+        try {
+          if (obj && obj[name] === wrapped) obj[name] = orig;
+        } catch (e) {}
+      }
+      _wrappedShellChannels.length = 0;
+
+      S.open = false;
+      S.session = null;
+      S.room = null;
+      S.rs = null;
+      removeAllDocks();
+      if (paceEl) { paceEl.remove(); paceEl = null; }
+      if (hostBtn) { hostBtn.remove(); hostBtn = null; }
+      if (hostEl) { hostEl.remove(); hostEl = null; }
+      document.getElementById("stremiosync-root")?.remove();
+      document.getElementById("stremiosync-speed")?.remove();
+      document.getElementById("stremiosync-lock")?.remove();
+      document.getElementById("stremiosync-marks")?.remove();
+      document.getElementById("stremiosync-servers-css")?.remove();
+      document.getElementById(CUSTOM_AVATAR_STYLE_ID)?.remove();
+      document.getElementById("ss-custom-avatar-bar")?.remove();
+      speedStyle = null;
+      lockStyle = null;
+      for (const img of document.querySelectorAll("img[data-ss-orig-src]")) {
+        img.src = img.dataset.ssOrigSrc;
+        delete img.dataset.ssOrigSrc;
+      }
+
+      window.__stremioSync = false;
+      delete window.__imberioStremioSyncClosePanel;
+      delete window.StremioSyncCalendarBridge;
+      delete window.StremioSyncInviteBridge;
+      delete window.StremioSyncChatBridge;
+      delete window.StremioSyncDebug;
+      if (window.__imberioStremioSyncCleanup === cleanup) {
+        delete window.__imberioStremioSyncCleanup;
+      }
+    }
+    window.__imberioStremioSyncCleanup = cleanup;
+    onGlobal(window, "imberio:plugins-changed", (e) => {
+      const d = e && e.detail;
+      if (d && d.pluginName === PLUGIN_FILENAME && d.loaded === false) cleanup();
+    });
+
     function init() {
+      if (!alive) return;
       bootKey = mediaKey() || null;
       buildUI();
       initPrefs();
-      new MutationObserver(enhanceSettingsPage).observe(document.body, { childList: true });
+      trackObserver(new MutationObserver(() => { if (alive) enhanceSettingsPage(); })).observe(document.body, { childList: true });
       let avatarMicroQueued = false;
-      let manageProfilesTimer = 0;
       const queueImmediateAvatarApply = () => {
-        if (avatarMicroQueued) return;
+        if (!alive || avatarMicroQueued) return;
         avatarMicroQueued = true;
         Promise.resolve().then(() => {
           avatarMicroQueued = false;
-          applyCustomAvatarToStremioUI();
+          if (alive) applyCustomAvatarToStremioUI();
         });
       };
-      new MutationObserver((records) => {
+      trackObserver(new MutationObserver((records) => {
+        if (!alive) return;
         if (validCustomAvatar()) {
           let relevant = false;
           for (let i = 0; i < records.length; i++) {
@@ -12933,11 +14760,11 @@ ${SERVERS_CSS}
           if (relevant) queueImmediateAvatarApply();
         }
         if (location.hash.startsWith("#/settings")) {
-          if (!manageProfilesTimer) {
-            manageProfilesTimer = setTimeout(() => { manageProfilesTimer = 0; enhanceManageProfilesPage(); }, 80);
+          if (!manageProfilesTimerRef) {
+            manageProfilesTimerRef = setTimeout(() => { manageProfilesTimerRef = 0; if (alive) enhanceManageProfilesPage(); }, 80);
           }
         }
-      }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+      })).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
       refreshAvatarUI();
       root.addEventListener("click", onClick);
       root.addEventListener("error", (e) => {
@@ -12950,7 +14777,7 @@ ${SERVERS_CSS}
       }));
       render();
       let idleLoopCounter = 0;
-      setInterval(() => {
+      addInterval(() => {
         const activeNow = inRoom() || !!S.session || S.open;
         idleLoopCounter++;
         if (!activeNow && (document.hidden || idleLoopCounter % 10 !== 0)) {
@@ -13008,12 +14835,14 @@ ${SERVERS_CSS}
         save();
       }
       joinFromLink();
-      window.addEventListener("hashchange", () => {
+      onGlobal(window, "hashchange", () => {
+        if (!alive) return;
         syncDock();
         applyCustomAvatarToStremioUI();
         render();
         joinFromLink();
       });
+      syncWatchPollTimer();
       Friends.start();
       log.info("loaded");
     }
@@ -13072,7 +14901,7 @@ ${SERVERS_CSS}
       visit: { title: visit.key, joinedRoomTitle: visit.joined, hostSettled: visit.settled, secondsIn: Math.round((Date.now() - visit.since) / 1e3) }
     });
     if (document.body) init();
-    else document.addEventListener("DOMContentLoaded", init);
+    else onGlobal(document, "DOMContentLoaded", init);
   })();
 })();
 /*! Bundled license information:

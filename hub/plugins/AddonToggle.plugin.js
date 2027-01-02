@@ -1,10 +1,10 @@
 /**
  * @name Addon Toggle
  * @description Adds an inline toggle switch to every installed Stremio addon so you can disable and re-enable addons in 1 click without losing their configuration or API keys. Works with or without Popup Panels.
- * @version 1.0.1
+ * @version 1.1.0
  * @author iiMBdr
  * @default true
- * @changelog Fixed disabled addon cards shrinking (now matches exact native Stremio card dimensions) and fixed active addon toggle switches visually showing OFF when React reuses DOM rows.
+ * @changelog Full multi-language locale-agnostic DOM detection, per-account scoped storage (zero API-key bleed), safe enable/disable confirmation protecting Debrid keys, duplicate-name addon matching, search & type filtering on empty states, 2-step delete confirmation, CSP-safe logo fallback, and async re-entrancy protection.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/AddonToggle.plugin.js
  */
 
@@ -15,14 +15,19 @@
         try { window.__imberioAddonToggleCleanup(); } catch {}
     }
 
-    const STORAGE_KEY = "imberio_disabled_addons_v1";
+    const LEGACY_STORAGE_KEY = "imberio_disabled_addons_v1";
+    const STORAGE_KEY_PREFIX = "imberio_disabled_addons_v1_";
+    const MIGRATED_FLAG_KEY = "imberio_disabled_addons_v1_migrated";
     const STYLE_ID = "imberio-addon-toggle-css";
     const SW_ATTR = "data-imberio-at-sw";
     const DISABLED_CARD_ATTR = "data-imberio-at-disabled-card";
+    const HAS_DISABLED_ATTR = "data-imberio-at-has-disabled";
 
     let alive = true;
     let observer = null;
     let syncTimer = null;
+    let syncGeneration = 0;
+    let currentAccountId = null;
     let busyUrls = new Set();
 
     function getCore() {
@@ -34,9 +39,51 @@
         };
     }
 
-    function loadDisabledAddons() {
+    function sanitizeAccountId(rawId) {
+        const s = String(rawId || "").trim().toLowerCase().replace(/[^a-z0-9._@-]/g, "_");
+        return s || "guest";
+    }
+
+    function extractAccountIdFromProfile(profile) {
+        const user = profile && profile.auth && profile.auth.user ? profile.auth.user : null;
+        const uid = user ? (user._id || user.id || user.email) : null;
+        if (uid) return sanitizeAccountId(uid);
+        if (profile && profile.auth && profile.auth.key) return "authed";
+        return "guest";
+    }
+
+    function resolveAccountIdSync() {
+        if (currentAccountId) return currentAccountId;
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
+            const raw = localStorage.getItem("profile");
+            const parsed = raw ? JSON.parse(raw) : null;
+            if (parsed) return extractAccountIdFromProfile(parsed);
+        } catch {}
+        return "guest";
+    }
+
+    function getScopedStorageKey(accountId) {
+        const acc = sanitizeAccountId(accountId || resolveAccountIdSync());
+        const scopedKey = `${STORAGE_KEY_PREFIX}${acc}`;
+        // Safe one-time migration from legacy unscoped key for current account ONLY
+        try {
+            if (!localStorage.getItem(MIGRATED_FLAG_KEY)) {
+                const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+                if (legacyRaw) {
+                    if (!localStorage.getItem(scopedKey)) {
+                        localStorage.setItem(scopedKey, legacyRaw);
+                    }
+                    localStorage.removeItem(LEGACY_STORAGE_KEY);
+                }
+                localStorage.setItem(MIGRATED_FLAG_KEY, acc);
+            }
+        } catch {}
+        return scopedKey;
+    }
+
+    function loadDisabledAddons(accountId) {
+        try {
+            const raw = localStorage.getItem(getScopedStorageKey(accountId));
             const parsed = raw ? JSON.parse(raw) : [];
             return Array.isArray(parsed) ? parsed.filter((x) => x && x.transportUrl && x.manifest) : [];
         } catch {
@@ -44,28 +91,36 @@
         }
     }
 
-    function saveDisabledAddons(list) {
+    function saveDisabledAddons(list, accountId) {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+            localStorage.setItem(getScopedStorageKey(accountId), JSON.stringify(list));
         } catch {}
     }
 
-    async function getInstalledAddons() {
+    async function getInstalledContext() {
         const core = getCore();
         if (core && core.getState) {
             try {
                 const ctx = await core.getState("ctx");
                 if (ctx && ctx.profile && Array.isArray(ctx.profile.addons)) {
-                    return ctx.profile.addons;
+                    const accountId = extractAccountIdFromProfile(ctx.profile);
+                    return { addons: ctx.profile.addons, accountId };
                 }
             } catch {}
         }
         try {
             const raw = localStorage.getItem("profile");
             const parsed = raw ? JSON.parse(raw) : null;
-            if (parsed && Array.isArray(parsed.addons)) return parsed.addons;
+            if (parsed && Array.isArray(parsed.addons)) {
+                return { addons: parsed.addons, accountId: extractAccountIdFromProfile(parsed) };
+            }
         } catch {}
-        return [];
+        return { addons: [], accountId: resolveAccountIdSync() };
+    }
+
+    async function getInstalledAddons() {
+        const res = await getInstalledContext();
+        return res.addons;
     }
 
     function isAddonsRoute() {
@@ -83,12 +138,9 @@
     }
 
     function injectStyles() {
-        let style = document.getElementById(STYLE_ID);
-        if (!style) {
-            style = document.createElement("style");
-            style.id = STYLE_ID;
-            (document.head || document.documentElement).appendChild(style);
-        }
+        if (document.getElementById(STYLE_ID)) return;
+        const style = document.createElement("style");
+        style.id = STYLE_ID;
         style.textContent = `
             .imberio-at-sw {
                 position: relative;
@@ -127,9 +179,19 @@
             .imberio-at-sw:hover:not(:disabled) {
                 filter: brightness(1.1);
             }
+            .imberio-at-sw:focus-visible,
+            .imberio-at-del:focus-visible {
+                outline: 2px solid #a78bfa;
+                outline-offset: 2px;
+            }
             .imberio-at-sw:disabled {
                 opacity: 0.45;
                 cursor: wait;
+            }
+
+            /* Hide Stremio empty-state placeholder while matching disabled addon cards are displayed */
+            [${HAS_DISABLED_ATTR}="1"] [class*="message-container-"] {
+                display: none !important;
             }
 
             /* Disabled addon card matching Stremio's EXACT native installed addon card dimensions */
@@ -235,7 +297,7 @@
             .imberio-at-del {
                 height: 44px;
                 min-width: 132px;
-                padding: 0 26px;
+                padding: 0 22px;
                 border-radius: 999px;
                 border: 1px solid rgba(255, 255, 255, 0.22);
                 background: transparent;
@@ -244,6 +306,7 @@
                 font-weight: 600;
                 font-family: inherit;
                 cursor: pointer;
+                white-space: nowrap;
                 transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
                 outline: none;
             }
@@ -252,15 +315,26 @@
                 border-color: rgba(248, 113, 113, 0.5);
                 color: #fca5a5;
             }
+            .imberio-at-del.confirm {
+                background: rgba(220, 38, 38, 0.28);
+                border-color: rgba(248, 113, 113, 0.85);
+                color: #fecaca;
+                font-weight: 700;
+            }
         `;
+        (document.head || document.documentElement).appendChild(style);
     }
 
-    async function disableAddon(addon, originalIndex) {
+    async function disableAddon(addon, originalIndex, sw) {
         if (!addon || !addon.transportUrl || busyUrls.has(addon.transportUrl)) return;
         const core = getCore();
         if (!core || !core.dispatch) return;
 
         busyUrls.add(addon.transportUrl);
+        if (sw) {
+            sw.disabled = true;
+            sw.classList.remove("on");
+        }
         try {
             const disabled = loadDisabledAddons().filter((x) => x.transportUrl !== addon.transportUrl);
             disabled.push({
@@ -279,20 +353,40 @@
                     args: addon,
                 },
             });
+
+            // Wait briefly to confirm removal before releasing busy state
+            let removed = false;
+            for (let attempt = 0; attempt < 8; attempt++) {
+                await new Promise((r) => setTimeout(r, 120));
+                if (!alive) return;
+                const latest = await getInstalledAddons();
+                if (!latest.some((x) => x && x.transportUrl === addon.transportUrl)) {
+                    removed = true;
+                    break;
+                }
+            }
+            if (!removed && sw && sw.isConnected) {
+                sw.classList.add("on");
+            }
+        } catch {
+            if (sw && sw.isConnected) sw.classList.add("on");
         } finally {
-            setTimeout(() => {
-                busyUrls.delete(addon.transportUrl);
-                scheduleSync(60);
-            }, 260);
+            busyUrls.delete(addon.transportUrl);
+            if (sw && sw.isConnected) sw.disabled = false;
+            scheduleSync(60);
         }
     }
 
-    async function enableAddon(saved) {
+    async function enableAddon(saved, sw) {
         if (!saved || !saved.transportUrl || busyUrls.has(saved.transportUrl)) return;
         const core = getCore();
         if (!core || !core.dispatch) return;
 
         busyUrls.add(saved.transportUrl);
+        if (sw) {
+            sw.disabled = true;
+            sw.classList.add("on");
+        }
         try {
             core.dispatch({
                 action: "Ctx",
@@ -305,13 +399,30 @@
                     },
                 },
             });
-            const remaining = loadDisabledAddons().filter((x) => x.transportUrl !== saved.transportUrl);
-            saveDisabledAddons(remaining);
+
+            // NEVER delete the saved backup (with private Debrid/API keys) until ctx.profile.addons confirms install!
+            let confirmed = false;
+            for (let attempt = 0; attempt < 10; attempt++) {
+                await new Promise((r) => setTimeout(r, 150));
+                if (!alive) return;
+                const latest = await getInstalledAddons();
+                if (latest.some((x) => x && x.transportUrl === saved.transportUrl)) {
+                    confirmed = true;
+                    break;
+                }
+            }
+            if (confirmed) {
+                const remaining = loadDisabledAddons().filter((x) => x.transportUrl !== saved.transportUrl);
+                saveDisabledAddons(remaining);
+            } else if (sw && sw.isConnected) {
+                sw.classList.remove("on");
+            }
+        } catch {
+            if (sw && sw.isConnected) sw.classList.remove("on");
         } finally {
-            setTimeout(() => {
-                busyUrls.delete(saved.transportUrl);
-                scheduleSync(60);
-            }, 320);
+            busyUrls.delete(saved.transportUrl);
+            if (sw && sw.isConnected) sw.disabled = false;
+            scheduleSync(60);
         }
     }
 
@@ -327,35 +438,134 @@
         return activeRoute;
     }
 
-    function findInstalledCards(root) {
-        // Stremio's installed addon cards each have an Uninstall button/action
-        const allButtons = Array.from(root.querySelectorAll("button, [role='button'], [class*='uninstall-button']"));
-        const uninstallBtns = allButtons.filter((btn) => {
-            if (btn.closest(`[${DISABLED_CARD_ATTR}]`)) return false;
-            const txt = (btn.textContent || "").trim().toLowerCase();
-            return txt === "uninstall";
-        });
+    function normalizeText(str) {
+        return String(str || "").replace(/\s+/g, " ").trim().toLowerCase();
+    }
 
+    function isInsidePopupOrModal(el) {
+        return Boolean(
+            el.closest('.modals-container, [class*="modals-container"], [class*="modal-dialog"], [class*="menu-container"], [role="listbox"], [role="menu"]')
+        );
+    }
+
+    function getAddonsRouteHashInfo() {
+        const clean = (location.hash || "").split("?")[0].toLowerCase().replace(/\/+$/, "");
+        const rest = clean.replace(/^#\/addons\/?/, "");
+        const parts = rest ? rest.split("/").filter(Boolean) : [];
+        const catalogSeg = parts[0] || "";
+        const typeSeg = parts[1] ? decodeURIComponent(parts[1]).toLowerCase() : "";
+        return { clean, catalogSeg, typeSeg };
+    }
+
+    function isInstalledFilterSelected(root) {
+        const { catalogSeg } = getAddonsRouteHashInfo();
+        if (catalogSeg === "installed") return true;
+        if (catalogSeg && catalogSeg !== "installed") return false;
+
+        // Bare #/addons defaults to Installed in Stremio; verify we aren't looking at a remote catalog card list
+        const nativeCards = Array.from(
+            root.querySelectorAll('[class*="addon-container"], [class*="addon-item"]')
+        ).filter((el) => !el.hasAttribute(DISABLED_CARD_ATTR) && !isInsidePopupOrModal(el));
+        if (nativeCards.length > 0) {
+            const hasUninstall = nativeCards.some((c) => Boolean(c.querySelector('[class*="uninstall-button"]')));
+            const hasInstallOnly = nativeCards.every(
+                (c) => Boolean(c.querySelector('[class*="install-button"]')) && !c.querySelector('[class*="uninstall-button"]')
+            );
+            if (hasUninstall) return true;
+            if (hasInstallOnly) return false;
+        }
+        return true;
+    }
+
+    function getActiveTypeFilter(root) {
+        const { catalogSeg, typeSeg } = getAddonsRouteHashInfo();
+        if (catalogSeg === "installed" && typeSeg && typeSeg !== "all") {
+            return typeSeg;
+        }
+        // Fallback: inspect closed select-input trigger buttons (NEVER open dropdown option popups!)
+        const KNOWN_TYPES = new Set(["movie", "series", "channel", "tv", "anime", "other"]);
+        const selectBtns = Array.from(
+            root.querySelectorAll('[class*="select-input-container"] > [class*="label-"], [class*="multiselect-button"]')
+        ).filter((el) => !isInsidePopupOrModal(el));
+        for (const el of selectBtns) {
+            const val = normalizeText(el.getAttribute("data-value") || el.textContent || "");
+            if (KNOWN_TYPES.has(val)) return val;
+        }
+        return "";
+    }
+
+    function matchesTypeFilter(manifest, typeFilter) {
+        if (!typeFilter || typeFilter === "all") return true;
+        const types = Array.isArray(manifest?.types) ? manifest.types.map((t) => String(t).toLowerCase()) : [];
+        if (typeFilter === "other") {
+            return !types.length || types.some((t) => !["movie", "series", "channel", "tv"].includes(t));
+        }
+        return types.includes(typeFilter);
+    }
+
+    function findCardUninstallButton(card, isInstalledView) {
+        // 1. Primary locale-agnostic Stremio class selector
+        const direct = card.querySelector('[class*="uninstall-button"]');
+        if (direct) return direct;
+
+        // 2. Fallback inside card action row: secondary action button that isn't install/configure/share
+        if (!isInstalledView) return null;
+        const actionCandidates = Array.from(
+            card.querySelectorAll('[class*="buttons-container"] button, [class*="buttons-container"] [role="button"], [class*="actions"] button, button, [role="button"]')
+        ).filter((btn) => {
+            if (btn.hasAttribute(SW_ATTR) || btn.closest(`[${DISABLED_CARD_ATTR}]`)) return false;
+            const cls = typeof btn.className === "string" ? btn.className.toLowerCase() : "";
+            if (/install-button|configure-button|share-button/.test(cls)) return false;
+            // Uninstall button in Stremio has visible text (not an icon-only gear/share button)
+            const txt = (btn.textContent || "").trim();
+            return txt.length > 0;
+        });
+        return actionCandidates.length ? actionCandidates[actionCandidates.length - 1] : null;
+    }
+
+    function findInstalledCards(root, isInstalledView) {
         const cards = [];
         const seen = new Set();
+
+        // 1. Locale-agnostic primary pass: locate every native Uninstall button by Stremio class prefix
+        const uninstallBtns = Array.from(root.querySelectorAll('[class*="uninstall-button"]')).filter(
+            (btn) => !btn.closest(`[${DISABLED_CARD_ATTR}]`) && !isInsidePopupOrModal(btn)
+        );
         for (const btn of uninstallBtns) {
             const card =
                 btn.closest('[class*="addon-container"]') ||
                 btn.closest('[class*="addon-item"]') ||
                 btn.parentElement?.parentElement;
-            if (!card || seen.has(card)) continue;
+            if (!card || seen.has(card) || card.hasAttribute(DISABLED_CARD_ATTR) || isInsidePopupOrModal(card)) continue;
             seen.add(card);
             cards.push({ card, uninstallBtn: btn });
+        }
+
+        // 2. Fallback pass for builds where the uninstall button class changed (locale-agnostic structure check)
+        const cardEls = Array.from(
+            root.querySelectorAll('[class*="addon-container"], [class*="addon-item"]')
+        ).filter((card) => !card.hasAttribute(DISABLED_CARD_ATTR) && !isInsidePopupOrModal(card));
+        for (const card of cardEls) {
+            if (seen.has(card)) continue;
+            if (card.parentElement?.closest('[class*="addon-container"], [class*="addon-item"]')) continue;
+            const uninstallBtn = findCardUninstallButton(card, isInstalledView);
+            if (!uninstallBtn) continue;
+            seen.add(card);
+            cards.push({ card, uninstallBtn });
         }
         return cards;
     }
 
-    function getCardTitleAndVersion(card) {
-        const nameEl = card.querySelector('[class*="name-container"], [class*="title-container"], [class*="name"]');
-        const verEl = card.querySelector('[class*="version-container"], [class*="version"]');
+    function getCardSignature(card) {
+        const nameEl = card.querySelector('[class*="name-container"], [class*="title-container"], [class*="name-"]');
+        const verEl = card.querySelector('[class*="version-container"], [class*="version-"]');
+        const descEl = card.querySelector('[class*="description-container"], [class*="description-"]');
+        const imgEl = card.querySelector('[class*="logo"] img, [class*="icon"] img, img');
         const name = (nameEl?.textContent || "").trim();
         const ver = (verEl?.textContent || "").replace(/^v\.?\s*/i, "").trim();
-        return { name, ver };
+        const desc = (descEl?.textContent || "").trim();
+        const logo = (imgEl?.getAttribute("src") || "").trim();
+        return { name, ver, desc, logo };
     }
 
     function formatTypes(manifest) {
@@ -380,9 +590,7 @@
         card.setAttribute(DISABLED_CARD_ATTR, saved.transportUrl);
         card.innerHTML = `
             <div class="imberio-at-left">
-                <div class="imberio-at-ico">
-                    ${logo ? `<img src="${escapeHtml(logo)}" alt="" onerror="this.remove()">` : `<span>${escapeHtml(initials)}</span>`}
-                </div>
+                <div class="imberio-at-ico"></div>
                 <div class="imberio-at-info">
                     <div class="imberio-at-title-row">
                         <span class="imberio-at-name">${escapeHtml(name)}</span>
@@ -395,89 +603,184 @@
             </div>
             <div class="imberio-at-right">
                 <button type="button" class="imberio-at-sw" title="Re-enable addon" aria-label="Re-enable ${escapeHtml(name)}"></button>
-                <button type="button" class="imberio-at-del" title="Remove saved addon permanently">Uninstall</button>
+                <button type="button" class="imberio-at-del" title="Remove saved addon permanently">Remove</button>
             </div>
         `;
+
+        // CSP-safe logo rendering with clean initials fallback (never empty box, no inline onerror!)
+        const icoBox = card.querySelector(".imberio-at-ico");
+        if (icoBox) {
+            const mountInitials = () => {
+                icoBox.innerHTML = "";
+                const sp = document.createElement("span");
+                sp.textContent = initials;
+                icoBox.appendChild(sp);
+            };
+            if (logo) {
+                const img = document.createElement("img");
+                img.src = logo;
+                img.alt = "";
+                img.addEventListener("error", mountInitials, { once: true });
+                icoBox.appendChild(img);
+                if (img.complete && img.naturalWidth === 0) {
+                    mountInitials();
+                }
+            } else {
+                mountInitials();
+            }
+        }
 
         const sw = card.querySelector(".imberio-at-sw");
         if (sw) {
             sw.addEventListener("click", (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                sw.disabled = true;
-                sw.classList.add("on");
-                void enableAddon(saved);
+                if (busyUrls.has(saved.transportUrl)) return;
+                const core = getCore();
+                if (!core || !core.dispatch) return;
+                void enableAddon(saved, sw);
             });
         }
 
+        // 2-step confirmation before permanently deleting a disabled addon & its saved Debrid/config URL
         const del = card.querySelector(".imberio-at-del");
         if (del) {
+            let confirmTimer = 0;
+            const resetConfirm = () => {
+                if (confirmTimer) { clearTimeout(confirmTimer); confirmTimer = 0; }
+                del.classList.remove("confirm");
+                del.dataset.confirming = "";
+                del.textContent = "Remove";
+                del.title = "Remove saved addon permanently";
+            };
             del.addEventListener("click", (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                deleteDisabledAddon(saved.transportUrl);
+                if (del.dataset.confirming === "1") {
+                    resetConfirm();
+                    deleteDisabledAddon(saved.transportUrl);
+                    return;
+                }
+                del.dataset.confirming = "1";
+                del.classList.add("confirm");
+                del.textContent = "Confirm Delete?";
+                del.title = "Click again to permanently delete saved addon & settings URL";
+                if (confirmTimer) clearTimeout(confirmTimer);
+                confirmTimer = setTimeout(resetConfirm, 4000);
             });
         }
 
         return card;
     }
 
-    function isInstalledFilterSelected(root) {
-        // Only show disabled addons when viewing Installed addons (not Community / Official catalog)
-        const selects = Array.from(root.querySelectorAll('[class*="select-input-container"], [class*="multiselect-button"], button'));
-        for (const el of selects) {
-            const txt = (el.textContent || "").trim().toLowerCase();
-            if (txt === "installed") return true;
+    function findSearchQuery(root) {
+        const searchInput = root.querySelector('input[type="search"], input[class*="search"], input[placeholder*="Search" i]');
+        return normalizeText(searchInput?.value || "");
+    }
+
+    function matchAddonForCard(card, sig, installed, claimedUrls, activeQuery, activeType) {
+        const normName = normalizeText(sig.name);
+        const normVer = normalizeText(sig.ver);
+        const normDesc = normalizeText(sig.desc);
+        if (!normName) return -1;
+
+        const existingSw = card.querySelector(`[${SW_ATTR}]`);
+        const existingUrl = existingSw ? existingSw.getAttribute(SW_ATTR) : "";
+
+        const candidates = [];
+        for (let i = 0; i < installed.length; i++) {
+            const a = installed[i];
+            if (!a || !a.transportUrl || claimedUrls.has(a.transportUrl)) continue;
+            const aName = normalizeText(a.manifest?.name);
+            const aVer = normalizeText(a.manifest?.version);
+            if (!aName || aName !== normName) continue;
+            if (normVer && aVer && aVer !== normVer) continue;
+            candidates.push({ idx: i, addon: a });
         }
-        return false;
+        if (!candidates.length) return -1;
+        if (candidates.length === 1) return candidates[0].idx;
+
+        // Disambiguate duplicate-name addons (e.g. two Torrentio / Comet installs!)
+        const score = ({ addon }) => {
+            let s = 0;
+            if (existingUrl && addon.transportUrl === existingUrl) s += 100;
+            const aDesc = normalizeText(addon.manifest?.description);
+            if (normDesc && aDesc && aDesc === normDesc) s += 50;
+            const aLogo = (addon.manifest?.logo || "").trim();
+            if (sig.logo && aLogo && aLogo === sig.logo) s += 25;
+            if (activeType && matchesTypeFilter(addon.manifest, activeType)) s += 15;
+            if (activeQuery) {
+                const hay = normalizeText(
+                    `${addon.manifest?.name || ""} ${addon.manifest?.description || ""} ${(addon.manifest?.types || []).join(" ")}`
+                );
+                if (hay.includes(activeQuery)) s += 15;
+            }
+            return s;
+        };
+
+        let best = candidates[0];
+        let bestScore = score(best);
+        for (let i = 1; i < candidates.length; i++) {
+            const sc = score(candidates[i]);
+            if (sc > bestScore) {
+                bestScore = sc;
+                best = candidates[i];
+            }
+        }
+        return best.idx;
     }
 
     async function syncAddonsUI() {
         if (!alive) return;
+        const myGen = ++syncGeneration;
         injectStyles();
 
         if (!isAddonsRoute()) return;
         const root = findAddonsRoot();
         if (!root) return;
 
-        const installed = await getInstalledAddons();
+        const { addons: installed, accountId } = await getInstalledContext();
+        if (!alive || myGen !== syncGeneration) return;
+
+        // If user switched Stremio accounts, immediately purge any previous account's disabled cards!
+        if (currentAccountId && currentAccountId !== accountId) {
+            root.querySelectorAll(`[${DISABLED_CARD_ATTR}]`).forEach((el) => el.remove());
+        }
+        currentAccountId = accountId;
+
         const installedUrls = new Set(installed.map((a) => a.transportUrl));
 
-        // Clean any disabled entries that were re-installed externally
-        let disabled = loadDisabledAddons();
+        // Clean any disabled entries that were re-installed (or confirmed by enableAddon)
+        let disabled = loadDisabledAddons(accountId);
         const cleaned = disabled.filter((d) => !installedUrls.has(d.transportUrl));
         if (cleaned.length !== disabled.length) {
             disabled = cleaned;
-            saveDisabledAddons(disabled);
+            saveDisabledAddons(disabled, accountId);
         }
 
-        const cardEntries = findInstalledCards(root);
-        const usedAddonIndices = new Set();
+        const installedView = isInstalledFilterSelected(root);
+        const activeQuery = findSearchQuery(root);
+        const activeType = getActiveTypeFilter(root);
+        const cardEntries = findInstalledCards(root, installedView);
+        const claimedUrls = new Set();
 
-        // 1. Inject Option 1 Inline Toggle onto every active installed addon card
+        // 1. Inject inline toggle onto every active installed addon card
         for (const { card, uninstallBtn } of cardEntries) {
-            const { name, ver } = getCardTitleAndVersion(card);
-            let matchIdx = -1;
-            for (let i = 0; i < installed.length; i++) {
-                if (usedAddonIndices.has(i)) continue;
-                const a = installed[i];
-                const aName = (a.manifest?.name || "").trim();
-                const aVer = (a.manifest?.version || "").trim();
-                if (aName && name && aName.toLowerCase() === name.toLowerCase() && (!ver || !aVer || aVer === ver)) {
-                    matchIdx = i;
-                    break;
-                }
-            }
+            const sig = getCardSignature(card);
+            const matchIdx = matchAddonForCard(card, sig, installed, claimedUrls, activeQuery, activeType);
             if (matchIdx === -1) continue;
-            usedAddonIndices.add(matchIdx);
             const addon = installed[matchIdx];
+            claimedUrls.add(addon.transportUrl);
 
-            // Skip core protected addons whose Uninstall button is disabled
+            // Skip core protected addons whose Uninstall button is disabled — AND clean any stale switch on recycled cards!
             const isProtected =
                 Boolean(addon.flags && addon.flags.protected) ||
                 uninstallBtn.hasAttribute("disabled") ||
                 uninstallBtn.classList.contains("disabled");
-            if (isProtected) continue;
+            if (isProtected) {
+                card.querySelectorAll(`[${SW_ATTR}]`).forEach((el) => el.remove());
+                continue;
+            }
 
             // Find the horizontal action row holding the Configure (green gear) & Uninstall buttons
             const actionRow = uninstallBtn.parentElement;
@@ -495,17 +798,19 @@
                     e.preventDefault();
                     e.stopPropagation();
                     const url = sw.getAttribute(SW_ATTR);
+                    if (!url || busyUrls.has(url)) return;
+                    const core = getCore();
+                    if (!core || !core.dispatch) return;
                     const latest = await getInstalledAddons();
-                    const idx = latest.findIndex((x) => x.transportUrl === url);
+                    const idx = latest.findIndex((x) => x && x.transportUrl === url);
                     if (idx === -1) return;
-                    sw.disabled = true;
-                    sw.classList.remove("on");
-                    void disableAddon(latest[idx], idx);
+                    void disableAddon(latest[idx], idx, sw);
                 });
                 actionRow.insertBefore(sw, actionRow.firstChild);
             } else {
                 const isBusy = busyUrls.has(addon.transportUrl);
                 sw.setAttribute(SW_ATTR, addon.transportUrl);
+                sw.setAttribute("aria-label", `Disable ${addon.manifest?.name || "addon"}`);
                 sw.disabled = isBusy;
                 if (!isBusy) {
                     sw.classList.add("on");
@@ -513,39 +818,56 @@
             }
         }
 
-        // 2. Render disabled addon cards in-place inside the Installed list
+        // 2. Render disabled addon cards in-place inside the Installed list (even when Search shows empty state!)
         const listContainer =
             (cardEntries.length && cardEntries[0].card.parentElement) ||
-            root.querySelector('[class*="addons-list-container"]');
+            root.querySelector('[class*="addons-list-container"]') ||
+            root.querySelector('[class*="addons-content"]') ||
+            root.querySelector('[class*="nav-content-container"] [class*="content-"]');
 
-        // Remove stale disabled cards if not on Installed view or list missing
+        const filteredDisabled = installedView
+            ? [...disabled]
+                .filter((saved) => {
+                    if (!matchesTypeFilter(saved.manifest, activeType)) return false;
+                    if (!activeQuery) return true;
+                    const hay = normalizeText(
+                        `${saved.manifest?.name || ""} ${saved.manifest?.description || ""} ${(saved.manifest?.types || []).join(" ")}`
+                    );
+                    return hay.includes(activeQuery);
+                })
+                .sort((a, b) => (a.originalIndex || 0) - (b.originalIndex || 0))
+            : [];
+
+        const allowedDisabledUrls = new Set(filteredDisabled.map((d) => d.transportUrl));
+
+        // Remove stale disabled cards if not on Installed view, list missing, or filtered out by search/type
         root.querySelectorAll(`[${DISABLED_CARD_ATTR}]`).forEach((el) => {
             const url = el.getAttribute(DISABLED_CARD_ATTR);
-            if (!listContainer || !isInstalledFilterSelected(root) || !disabled.some((d) => d.transportUrl === url)) {
+            if (!listContainer || !installedView || !allowedDisabledUrls.has(url) || el.parentElement !== listContainer) {
                 el.remove();
             }
         });
 
-        if (!listContainer || !disabled.length || !isInstalledFilterSelected(root)) return;
-
-        // Filter by active search query if user typed in "Search addons"
-        const searchInput = root.querySelector('input[placeholder*="Search" i]');
-        const q = (searchInput?.value || "").trim().toLowerCase();
-
-        const sortedDisabled = [...disabled].sort((a, b) => (a.originalIndex || 0) - (b.originalIndex || 0));
-
-        for (const saved of sortedDisabled) {
-            const hay = `${saved.manifest?.name || ""} ${saved.manifest?.description || ""} ${(saved.manifest?.types || []).join(" ")}`.toLowerCase();
-            const existing = listContainer.querySelector(`[${DISABLED_CARD_ATTR}="${CSS.escape(saved.transportUrl)}"]`);
-            if (q && !hay.includes(q)) {
-                if (existing) existing.remove();
-                continue;
+        // Toggle empty-state suppression cleanly
+        root.querySelectorAll(`[${HAS_DISABLED_ATTR}]`).forEach((el) => {
+            if (el !== listContainer || !filteredDisabled.length) {
+                el.removeAttribute(HAS_DISABLED_ATTR);
             }
+        });
+
+        if (!listContainer || !filteredDisabled.length || !installedView) return;
+
+        listContainer.setAttribute(HAS_DISABLED_ATTR, "1");
+
+        for (const saved of filteredDisabled) {
+            const existing = listContainer.querySelector(`[${DISABLED_CARD_ATTR}="${CSS.escape(saved.transportUrl)}"]`);
             if (existing) continue;
 
             const cardEl = buildDisabledCard(saved);
             // Insert near its original index so disabled addons stay cleanly in-place
-            const nativeCards = Array.from(listContainer.children).filter((c) => !c.hasAttribute(DISABLED_CARD_ATTR));
+            const nativeCards = Array.from(listContainer.children).filter(
+                (c) => !c.hasAttribute(DISABLED_CARD_ATTR) && !/message-container/i.test(c.className || "")
+            );
             const targetIdx = typeof saved.originalIndex === "number" ? saved.originalIndex : nativeCards.length;
             const refNode = nativeCards[targetIdx] || null;
             if (refNode && refNode.parentElement === listContainer) {
@@ -579,28 +901,56 @@
         }
     }
 
+    let observingAddons = false;
+
+    function syncObserverForRoute() {
+        if (!observer) return;
+        const onAddons = alive && isAddonsRoute();
+        if (onAddons && !observingAddons && document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+            observingAddons = true;
+        } else if (!onAddons && observingAddons) {
+            observer.disconnect();
+            observingAddons = false;
+        }
+    }
+
+    function onRouteChangeWrapped() {
+        syncObserverForRoute();
+        onRouteChange();
+    }
+
+    function onPluginsChanged(e) {
+        if (e?.detail?.pluginName === "AddonToggle.plugin.js" && e.detail.loaded === false) {
+            if (typeof window.__imberioAddonToggleCleanup === "function") {
+                window.__imberioAddonToggleCleanup();
+            }
+        }
+    }
+
     window.__imberioAddonToggleCleanup = function () {
         alive = false;
         if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
         if (observer) { try { observer.disconnect(); } catch {} observer = null; }
-        window.removeEventListener("hashchange", onRouteChange);
+        observingAddons = false;
+        window.removeEventListener("hashchange", onRouteChangeWrapped);
+        window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
         document.removeEventListener("input", onInput, true);
         document.getElementById(STYLE_ID)?.remove();
         document.querySelectorAll(`[${SW_ATTR}]`).forEach((el) => el.remove());
         document.querySelectorAll(`[${DISABLED_CARD_ATTR}]`).forEach((el) => el.remove());
+        document.querySelectorAll(`[${HAS_DISABLED_ATTR}]`).forEach((el) => el.removeAttribute(HAS_DISABLED_ATTR));
     };
 
     function boot() {
         injectStyles();
-        window.addEventListener("hashchange", onRouteChange);
+        window.addEventListener("hashchange", onRouteChangeWrapped);
+        window.addEventListener("imberio:plugins-changed", onPluginsChanged);
         document.addEventListener("input", onInput, true);
         observer = new MutationObserver(() => {
             if (isAddonsRoute()) scheduleSync(90);
         });
-        if (document.body) {
-            observer.observe(document.body, { childList: true, subtree: true });
-        }
-        onRouteChange();
+        onRouteChangeWrapped();
     }
 
     if (document.readyState === "loading") {
